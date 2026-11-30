@@ -350,6 +350,42 @@ try {
     check('below values are exported in red', result.be.color === '991b1b' && result.be.text.includes('↓ (BE)'), JSON.stringify(result.be));
     check('unrated values stay uncoloured', result.none.color === '' && result.none.text.trim() === '92%', JSON.stringify(result.none));
   });
+
+  await run('sanitising a DOCX export twice changes nothing', async () => {
+    await portal();
+    const result = await page.evaluate(() => {
+      const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const title = 'INSIDE SALES REP END OF MONTH &amp; PERFORMANCE ACTION PLAN';
+      const green = '<w:tc><w:tcPr><w:tcW w:type="pct" w:w="2500"/></w:tcPr><w:p><w:r><w:rPr><w:color w:val="166534"/><w:b/></w:rPr><w:t>92%</w:t></w:r></w:p></w:tc>';
+      const red = '<w:tc><w:tcPr><w:tcW w:type="pct" w:w="2500"/></w:tcPr><w:p><w:r><w:rPr><w:color w:val="991b1b"/></w:rPr><w:t>48%</w:t></w:r></w:p></w:tc>';
+      const table = `<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="3000"/></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="2500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>KPI / Measure</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>This Month</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Outbound Calls</w:t></w:r></w:p></w:tc>${green}</w:tr><w:tr><w:tc><w:p><w:r><w:t>% Call Notes</w:t></w:r></w:p></w:tc>${red}</w:tr></w:tbl>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${ns}"><w:body><w:p><w:r><w:t>${title}</w:t></w:r></w:p><w:p><w:r><w:t>${title}</w:t></w:r></w:p>${table}<w:sectPr/></w:body></w:document>`;
+      const first = window.__sanitizeDocxXmlV524102(xml, [], null);
+      const second = window.__sanitizeDocxXmlV524102(first.xml, [], null);
+      const read = xml => {
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        const body = doc.getElementsByTagNameNS(ns, 'body')[0];
+        const tables = [...body.getElementsByTagNameNS(ns, 'tbl')];
+        const width = tables[0]?.getElementsByTagNameNS(ns, 'tblW')[0];
+        const layout = tables[0]?.getElementsByTagNameNS(ns, 'tblLayout')[0];
+        return {
+          lines: [...body.children].filter(node => node.localName === 'p').map(node => [...node.getElementsByTagNameNS(ns, 't')].map(run => run.textContent).join('').trim()).filter(Boolean),
+          tables: tables.length,
+          width: width ? `${width.getAttributeNS(ns, 'type')}:${width.getAttributeNS(ns, 'w')}` : '',
+          layout: layout ? layout.getAttributeNS(ns, 'type') : '',
+          colors: [...body.getElementsByTagNameNS(ns, 'color')].map(node => node.getAttributeNS(ns, 'val')).sort(),
+          text: [...body.getElementsByTagNameNS(ns, 't')].map(node => node.textContent).join('|')
+        };
+      };
+      return { first: { ...read(first.xml), removed: first.duplicateHeadings, masthead: first.masthead }, second: { ...read(second.xml), removed: second.duplicateHeadings, masthead: second.masthead } };
+    });
+    const titles = doc => doc.lines.filter(line => /END OF MONTH/i.test(line));
+    check('the first pass leaves one title', titles(result.first).length === 1 && result.first.masthead === false, JSON.stringify(result.first.lines));
+    check('the second pass still leaves exactly one title', titles(result.second).length === 1 && result.second.removed === 0, JSON.stringify(result.second.lines));
+    check('the tables stay full width on the second pass', result.second.tables === result.first.tables && result.second.width === 'pct:5000' && result.second.width === result.first.width && result.second.layout === 'autofit' && result.second.layout === result.first.layout, JSON.stringify({ first: [result.first.tables, result.first.width, result.first.layout], second: [result.second.tables, result.second.width, result.second.layout] }));
+    check('the KPI colours survive the second pass', result.second.colors.join(',') === '166534,991b1b' && result.second.colors.join(',') === result.first.colors.join(','), JSON.stringify(result.second.colors));
+    check('the second pass leaves the document text untouched', result.second.text === result.first.text, JSON.stringify({ first: result.first.text.length, second: result.second.text.length }));
+  });
 } finally {
   await browser.close();
   await server.close();
