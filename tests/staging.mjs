@@ -39,11 +39,18 @@ export const SETUP = () => {
 
 export async function openPortal(page, baseUrl, { clearStorage = true } = {}) {
   if (clearStorage) {
-    await page.goto(`${baseUrl}/index.html?blank=${Date.now()}`, { waitUntil: 'domcontentloaded' });
+    // 'commit' only waits for the navigation to start: the portal pulls third-party scripts, and
+    // DOMContentLoaded can hang on a runner whose network to those hosts is slow. Every check waits
+    // for the elements it needs instead.
+    await page.goto(`${baseUrl}/index.html?blank=${Date.now()}`, { waitUntil: 'commit', timeout: 60000 });
     await page.evaluate(() => { try { sessionStorage.clear(); } catch (_) {} });
   }
-  await page.goto(`${baseUrl}/index.html?run=${Date.now()}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => !!document.querySelector('#review-type'), null, { timeout: 30000 });
+  await page.goto(`${baseUrl}/index.html?run=${Date.now()}`, { waitUntil: 'commit', timeout: 60000 });
+  await page.waitForFunction(
+    () => !!document.querySelector('#review-type') && typeof window.goToPanel2 === 'function',
+    null,
+    { timeout: 60000 }
+  );
   await page.evaluate(SETUP);
   await page.evaluate(() => window.goToPanel2());
   await page.waitForFunction(() => document.querySelectorAll('tr[data-column-key]').length >= 5, null, { timeout: 45000 });
