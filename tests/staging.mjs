@@ -37,14 +37,9 @@ export const SETUP = () => {
   setText('hire-date', '2024-01-15');
 };
 
-export async function openPortal(page, baseUrl, { clearStorage = true } = {}) {
-  if (clearStorage) {
-    // 'commit' only waits for the navigation to start: the portal pulls third-party scripts, and
-    // DOMContentLoaded can hang on a runner whose network to those hosts is slow. Every check waits
-    // for the elements it needs instead.
-    await page.goto(`${baseUrl}/index.html?blank=${Date.now()}`, { waitUntil: 'commit', timeout: 60000 });
-    await page.evaluate(() => { try { sessionStorage.clear(); } catch (_) {} });
-  }
+// One navigation per test: the caller gives each check a fresh browser context, so the session
+// storage starts empty and there is no need for a throwaway first load.
+export async function openPortal(page, baseUrl) {
   await page.goto(`${baseUrl}/index.html?run=${Date.now()}`, { waitUntil: 'commit', timeout: 60000 });
   await page.waitForFunction(
     () => !!document.querySelector('#review-type') && typeof window.goToPanel2 === 'function',

@@ -3,16 +3,18 @@
 //
 //   npm run test:smoke
 //
-// Each check starts from a clean page. Controls are driven through tests/staging.mjs helpers, which
-// dispatch the same events on the copy of the table that is actually on screen: the portal moves the
-// table between panels and keeps hidden copies, so Playwright actionability waits are unreliable.
+// Each check gets a fresh browser context (so no stored state carries over) and drives the portal
+// through the event helpers in tests/staging.mjs: the portal moves the KPI table between panels and
+// keeps hidden copies, so Playwright actionability waits are unreliable.
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { startServer } from './server.mjs';
 import { openPortal, outboundState, tableState, setAvailabilityDays, setValue, press } from './staging.mjs';
 
 const results = [];
-const EXCEL_LINE = 'tr[data-column-key="outbound calls"] .sbs-current-value';
+const OUTBOUND = 'tr[data-column-key="outbound calls"] .sbs-current-value';
+
+let page;
 
 function check(name, condition, detail = '') {
   if (!condition) throw new Error(detail || 'assertion failed');
@@ -21,8 +23,13 @@ function check(name, condition, detail = '') {
 
 async function run(name, fn) {
   const started = Date.now();
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  page = await context.newPage();
+  page.setDefaultTimeout(30000);
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(String(error)));
   try {
-    await fn();
+    await fn(pageErrors);
     console.log(`  pass  ${results[results.length - 1]}`);
   } catch (error) {
     const message = String(error?.message || error).split('\n').slice(0, 6).join(' / ');
@@ -36,16 +43,14 @@ async function run(name, fn) {
       await page.screenshot({ path: `tests/.cache/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.png` });
     } catch (_) {}
     process.exitCode = 1;
+  } finally {
+    await context.close().catch(() => {});
   }
 }
 
 const server = await startServer();
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-page.setDefaultTimeout(30000);
-const pageErrors = [];
-page.on('pageerror', error => pageErrors.push(String(error)));
-const portal = openPortal.bind(null, page, server.url);
+const portal = () => openPortal(page, server.url);
 
 const addManualRow = async (label, previous, current) => {
   await press(page, '#sbs-add-manual-row');
@@ -61,8 +66,7 @@ const addManualRow = async (label, previous, current) => {
 try {
   console.log('\nPerformance Review portal smoke suite');
 
-  await run('portal loads panel 2 with no page errors', async () => {
-    pageErrors.length = 0;
+  await run('portal loads panel 2 with no page errors', async (pageErrors) => {
     await portal();
     const state = await tableState(page);
     check('portal loads', state.total > 0, `${state.total} KPI rows`);
@@ -76,7 +80,7 @@ try {
   await run('daily averages convert to monthly totals at 21 days', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await setValue(page, EXCEL_LINE, '50');
+    await setValue(page, OUTBOUND, '50');
     await page.waitForTimeout(500);
     const typed = await outboundState(page);
     check('typed value stored', typed.value === '50' && typed.daily === '50' && typed.monthly === '1050', JSON.stringify(typed));
@@ -93,7 +97,7 @@ try {
   await run('aggregation honours a different working-day count', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 20 / 08:02');
-    await setValue(page, EXCEL_LINE, '50');
+    await setValue(page, OUTBOUND, '50');
     await page.waitForTimeout(500);
     const state = await outboundState(page);
     check('20-day monthly total', state.monthly === '1000', JSON.stringify(state));
@@ -102,7 +106,7 @@ try {
   await run('Restore Rows keeps the typed value and its datasets', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await setValue(page, EXCEL_LINE, '50');
+    await setValue(page, OUTBOUND, '50');
     await page.waitForTimeout(400);
     await press(page, '#sbs-restore-rows');
     await page.waitForTimeout(1500);
