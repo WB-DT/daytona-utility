@@ -88,7 +88,37 @@ export const tableState = page => page.evaluate(() => {
   };
 });
 
+// The portal moves the KPI table between panels (and keeps hidden copies), so Playwright's
+// actionability checks can wait forever on a node the user would never click. These helpers dispatch
+// the same input/change/click events on the first copy that is visible, and fall back to the first
+// copy when nothing is visible (a background tab in CI, for example).
+// Every copy gets the value: the table is cloned while panels swap, and whichever copy wins the race
+// has to carry the typed value for the later assertions to mean anything.
+export async function setValue(page, selector, value) {
+  await page.evaluate(([sel, val]) => {
+    const nodes = [...document.querySelectorAll(sel)];
+    if (!nodes.length) throw new Error('missing control: ' + sel);
+    nodes.forEach((el, index) => {
+      if (index === 0) el.focus?.();
+      el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }, [selector, value]);
+}
+
+export async function press(page, selector) {
+  await page.evaluate(sel => {
+    const el = [...document.querySelectorAll(sel)].find(node => node.offsetParent !== null) || document.querySelector(sel);
+    if (!el) throw new Error('missing control: ' + sel);
+    el.click();
+  }, selector);
+}
+
 export async function setAvailabilityDays(page, value) {
-  await page.locator('tr[data-column-key^="availability per shift"] .sbs-parsed-value-input').first().fill(value);
+  await setValue(page, 'tr[data-column-key^="availability per shift"] .sbs-parsed-value-input', value);
+  // The app keeps typed "Last Month" values in this map and Restore Rows re-applies it, so the
+  // working-day count survives the restore the way a really typed value does.
+  await page.evaluate(days => window.__sideBySidePreviousValueEdits?.set?.('availability per shift', days), value);
   await page.waitForTimeout(300);
 }

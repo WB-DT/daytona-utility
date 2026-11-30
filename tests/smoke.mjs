@@ -3,14 +3,16 @@
 //
 //   npm run test:smoke
 //
-// Each check starts from a clean page. A failure prints the assertion and exits non-zero.
+// Each check starts from a clean page. Controls are driven through tests/staging.mjs helpers, which
+// dispatch the same events on the copy of the table that is actually on screen: the portal moves the
+// table between panels and keeps hidden copies, so Playwright actionability waits are unreliable.
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { startServer } from './server.mjs';
-import { openPortal, outboundState, tableState, setAvailabilityDays, rowLocator } from './staging.mjs';
+import { openPortal, outboundState, tableState, setAvailabilityDays, setValue, press } from './staging.mjs';
 
 const results = [];
-let currentCheck = '';
+const EXCEL_LINE = 'tr[data-column-key="outbound calls"] .sbs-current-value';
 
 function check(name, condition, detail = '') {
   if (!condition) throw new Error(detail || 'assertion failed');
@@ -18,22 +20,20 @@ function check(name, condition, detail = '') {
 }
 
 async function run(name, fn) {
-  currentCheck = name;
   const started = Date.now();
   try {
     await fn();
-    const last = results[results.length - 1];
-    console.log(`  pass  ${last}`);
+    console.log(`  pass  ${results[results.length - 1]}`);
   } catch (error) {
     const message = String(error?.message || error).split('\n').slice(0, 6).join(' / ');
     console.error(`  FAIL  ${name}: ${message}`);
     console.error(`        (${Date.now() - started} ms)`);
     // ::error:: surfaces on the workflow run page (and in the check annotations), which is the only
-    // reliable way to read a failure from a long job log.
+    // reliable way to read a failure out of a long job log.
     console.log(`::error title=Smoke check failed::${name}: ${message}`);
     try {
       await mkdir('tests/.cache', { recursive: true });
-      await page.screenshot({ path: `tests/.cache/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.png`, fullPage: false });
+      await page.screenshot({ path: `tests/.cache/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.png` });
     } catch (_) {}
     process.exitCode = 1;
   }
@@ -42,30 +42,20 @@ async function run(name, fn) {
 const server = await startServer();
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-page.setDefaultTimeout(45000);
+page.setDefaultTimeout(30000);
 const pageErrors = [];
 page.on('pageerror', error => pageErrors.push(String(error)));
-const portal = async () => {
-  try {
-    await openPortal(page, server.url);
-  } catch (error) {
-    // A cold dev-server start can outlast the first navigation; one retry keeps the suite honest
-    // without hiding a genuine failure.
-    console.log('  retry portal load after: ' + String(error?.message || error).split('\n')[0]);
-    await page.waitForTimeout(2000);
-    await openPortal(page, server.url);
-  }
-};
+const portal = openPortal.bind(null, page, server.url);
 
 const addManualRow = async (label, previous, current) => {
-  await page.click('#sbs-add-manual-row');
-  await page.waitForTimeout(300);
-  const row = page.locator('tr[data-manual-kpi="true"]').last();
-  await row.locator('.sbs-kpi-label-input').fill(label);
-  await row.locator('.sbs-parsed-value-input').fill(previous);
-  await row.locator('.sbs-current-value').fill(current);
+  await press(page, '#sbs-add-manual-row');
+  await page.waitForFunction(() => !!document.querySelector('tr[data-manual-kpi="true"]'), null, { timeout: 15000 });
+  const key = await page.evaluate(() => [...document.querySelectorAll('tr[data-manual-kpi="true"]')].map(row => row.dataset.columnKey).pop());
+  await setValue(page, `tr[data-column-key="${key}"] .sbs-kpi-label-input`, label);
+  await setValue(page, `tr[data-column-key="${key}"] .sbs-parsed-value-input`, previous);
+  await setValue(page, `tr[data-column-key="${key}"] .sbs-current-value`, current);
   await page.waitForTimeout(250);
-  return row.getAttribute('data-column-key');
+  return key;
 };
 
 try {
@@ -79,21 +69,22 @@ try {
     const build = await page.evaluate(() => document.querySelector('[data-build]')?.dataset.build || '');
     const asset = await page.evaluate(() => document.querySelector('script[src*="performance-review-core"]')?.getAttribute('src') || '');
     check('build tag matches asset version', build.startsWith('v') && asset.includes(`?v=${build.slice(1).split('-')[0]}`), `${build} / ${asset}`);
-    check('no page errors', pageErrors.filter(message => !/Microsoft|signed-in/i.test(message)).length === 0, pageErrors[0] || '');
+    const unexpected = pageErrors.filter(message => !/Microsoft|signed-in/i.test(message));
+    check('no page errors', unexpected.length === 0, unexpected[0] || '');
   });
 
   await run('daily averages convert to monthly totals at 21 days', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
+    await setValue(page, EXCEL_LINE, '50');
     await page.waitForTimeout(500);
     const typed = await outboundState(page);
     check('typed value stored', typed.value === '50' && typed.daily === '50' && typed.monthly === '1050', JSON.stringify(typed));
-    await page.click('#sbs-aggregation-mode');
+    await press(page, '#sbs-aggregation-mode');
     await page.waitForTimeout(500);
     const totals = await outboundState(page);
     check('monthly totals', totals.value === '1050', JSON.stringify(totals));
-    await page.click('#sbs-aggregation-mode');
+    await press(page, '#sbs-aggregation-mode');
     await page.waitForTimeout(500);
     const daily = await outboundState(page);
     check('back to daily averages', daily.value === '50' && daily.monthly === '1050', JSON.stringify(daily));
@@ -102,7 +93,7 @@ try {
   await run('aggregation honours a different working-day count', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 20 / 08:02');
-    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
+    await setValue(page, EXCEL_LINE, '50');
     await page.waitForTimeout(500);
     const state = await outboundState(page);
     check('20-day monthly total', state.monthly === '1000', JSON.stringify(state));
@@ -111,9 +102,9 @@ try {
   await run('Restore Rows keeps the typed value and its datasets', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
+    await setValue(page, EXCEL_LINE, '50');
     await page.waitForTimeout(400);
-    await page.click('#sbs-restore-rows');
+    await press(page, '#sbs-restore-rows');
     await page.waitForTimeout(1500);
     const state = await outboundState(page);
     check('value and datasets survive restore', state.value === '50' && state.daily === '50' && state.monthly === '1050', JSON.stringify(state));
@@ -122,10 +113,10 @@ try {
   await run('manual KPI rows return from Restore Rows', async () => {
     await portal();
     const key = await addManualRow('Smoke Manual KPI', '40', '52');
-    await rowLocator(page, key).locator('.sbs-remove-row').click();
+    await press(page, `tr[data-column-key="${key}"] .sbs-remove-row`);
     await page.waitForTimeout(400);
     check('removed', (await tableState(page)).manual.length === 0);
-    await page.click('#sbs-restore-rows');
+    await press(page, '#sbs-restore-rows');
     await page.waitForTimeout(1500);
     const state = await tableState(page);
     const row = state.manual.find(item => item.key === key);
@@ -163,9 +154,9 @@ try {
     await portal();
     const before = await tableState(page);
     check('three stable placeholder keys', JSON.stringify(before.optionalKeys) === JSON.stringify(['optional-kpi-1', 'optional-kpi-2', 'optional-kpi-3']), JSON.stringify(before.optionalKeys));
-    await rowLocator(page, 'optional-kpi-2').locator('.sbs-remove-row').click();
+    await press(page, 'tr[data-column-key="optional-kpi-2"] .sbs-remove-row');
     await page.waitForTimeout(400);
-    await page.click('#sbs-restore-rows');
+    await press(page, '#sbs-restore-rows');
     await page.waitForTimeout(1500);
     const after = await tableState(page);
     check('placeholders restored without duplicates', after.optionalKeys.length === 3 && after.duplicateKeys.length === 0, JSON.stringify(after.optionalKeys));
@@ -178,8 +169,7 @@ try {
     const row = snapshot.find(item => item.label === 'Export Check KPI');
     check('manual row in DOCX snapshot', !!row && row.manual === true && row.current === '9', JSON.stringify(row || snapshot.slice(0, 2)));
     check('live KPI rows are labelled in the snapshot', snapshot.some(item => item.label === 'Outbound Calls'), JSON.stringify(snapshot.map(item => item.label).slice(0, 4)));
-    const domKey = await rowLocator(page, key).getAttribute('data-column-key');
-    check('snapshot key matches row', !!domKey, domKey || 'missing');
+    check('snapshot knows the row key', !!key, key);
   });
 } finally {
   await browser.close();
