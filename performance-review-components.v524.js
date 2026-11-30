@@ -296,7 +296,7 @@ const boot=()=>{ensureSinglePreview();document.documentElement.dataset.controlle
 if(window.KpiRuntimeAuthorityV52422)return;
 const MODE_KEY='performanceReview.kpiAggregationMode.v399',MIGRATION_KEY='performanceReview.kpiModeDefault.v52412';
 const clean=v=>String(v??'').trim(),number=v=>{const raw=clean(v);if(raw==='')return null;const n=Number(raw.replace(/,/g,''));return Number.isFinite(n)?n:null},precise=n=>Math.round((n+Math.sign(n||1)*Number.EPSILON)*1e9)/1e9,format=n=>{const rounded=Math.round((n+Math.sign(n||1)*Number.EPSILON)*100)/100;return Number.isInteger(rounded)?String(rounded):String(rounded).replace(/\.0+$/,'')},isIncompleteNumeric=raw=>/^(?:[+-]|[+-]?\.|[+-]?\d+\.)$/.test(String(raw??'').trim()),isBlankNumeric=raw=>String(raw??'').trim()==='';
-const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')],key=row=>(row?.dataset?.columnKey||'').toLowerCase(),find=k=>rows().find(r=>key(r)===k||key(r).startsWith(k));
+const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')],key=row=>(row?.dataset?.columnKey||'').toLowerCase(),find=k=>rows().find(r=>key(r)===k||key(r).startsWith(k)),aggKey=row=>{const k=key(row);return k.startsWith('inbound')?'inbound':k.startsWith('outbound')?'outbound':''};
 function normalizeRows(){let created=0;for(const row of rows()){
  const cells=row.cells;if(cells?.[3]&&!cells[3].querySelector('.sbs-current-value')){let value=clean(cells[3].textContent);if(/^(?:—|-|enter value\.\.\.)$/i.test(value))value='';const input=document.createElement('input');input.type='text';input.className='sbs-current-value';input.value=value;input.setAttribute('value',value);input.placeholder='enter value...';input.autocomplete='off';input.dataset.valueKey=key(row);cells[3].replaceChildren(input);created++}
  for(const el of row.querySelectorAll('input,select,textarea')){el.disabled=false;el.readOnly=false;el.removeAttribute('disabled');el.removeAttribute('readonly');el.removeAttribute('aria-disabled');el.tabIndex=0}row.dataset.editable='true'}return created}
@@ -338,9 +338,6 @@ function seedInput(input,m=mode()){
  input.dataset.dailyValue=String(daily);input.dataset.monthlyValue=String(monthly);input.dataset.aggregationMode=m;input.dataset.lastValidValue=raw;
  return{ok:true,daily,monthly};
 }
-function seedFromDisplayed(m){
- for(const k of ['inbound','outbound']){const input=current(find(k));if(input)seedInput(input,m)}
-}
 function ensureInitialDatasets(){const days=daysWorked();for(const k of ['inbound','outbound']){const input=current(find(k));if(!input)continue;if(number(input.dataset.dailyValue)!==null&&number(input.dataset.monthlyValue)!==null)continue;const shown=number(input.value);if(shown===null)continue;input.dataset.monthlyValue=String(precise(shown));input.dataset.dailyValue=String(precise(shown/days));input.dataset.aggregationMode='source-total';input.dataset.kpiDatasetsInitialized='true'}}
 function normalizeDecimalInput(input){
  const raw=String(input?.value??'');
@@ -352,18 +349,47 @@ function normalizeDecimalInput(input){
 }
 function paint(next,reason='apply'){normalizeRows();const days=daysWorked();for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;let daily=number(el.dataset.dailyValue),monthly=number(el.dataset.monthlyValue);if(daily===null||monthly===null){ensureInitialDatasets();daily=number(el.dataset.dailyValue);monthly=number(el.dataset.monthlyValue)}if(daily===null||monthly===null)continue;el.value=format(next==='total'?monthly:daily);el.setAttribute('value',el.value);el.dataset.aggregationMode=next}
  sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const total=next==='total';b.disabled=false;b.setAttribute('aria-pressed',String(total));b.innerHTML=`<i class="fas fa-calculator" aria-hidden="true"></i> ${total?'Use Daily Averages':'Use Monthly Totals'}`;b.title=total?'Showing Monthly Totals. Click to use Daily Averages.':'Showing Daily Averages. Click to use Monthly Totals.'}colorAll();window.KpiPageFamilyV5243?.sync?.();window.dispatchEvent(new CustomEvent('kpi-aggregation-mode-changed',{detail:{mode:next,daysWorked:days,reason}}));return{mode:next,daysWorked:days}}
-function captureActive(){normalizeRows();ensureInitialDatasets();const activeMode=mode();seedFromDisplayed(activeMode);return{mode:activeMode,daysWorked:daysWorked()}}
+function captureActive(){normalizeRows();ensureInitialDatasets();const activeMode=mode();return{mode:activeMode,daysWorked:daysWorked()}}
 function toggle(){captureActive();return paint(mode()==='total'?'daily-average':'total','toggle')}
-function removeRow(row){if(!row||!row.isConnected)return{ok:false,reason:'row-unavailable'};const k=key(row);window.__removedSideBySideKeys?.add?.(k);row.remove();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v52412-remove',removedKey:k}}));return{ok:true,key:k,rowCount:rows().length,restoring}}
+const removedRowState=new Map();
+function captureRemovedRow(row){
+ const controls=[...row.querySelectorAll('input,select,textarea')].map(el=>({value:el.value,className:el.className,style:el.getAttribute('style')||'',dataset:{...el.dataset}}));
+ if(controls.length)removedRowState.set(key(row),{controls,className:row.className,style:row.getAttribute('style')||'',dataset:{...row.dataset}});
+}
+function hydrateRemovedRow(row){
+ const saved=removedRowState.get(key(row)),controls=[...row.querySelectorAll('input,select,textarea')];
+ if(!saved||!controls.length)return false;
+ row.className=saved.className;if(saved.style)row.setAttribute('style',saved.style);for(const name of Object.keys(saved.dataset))row.dataset[name]=saved.dataset[name];
+ saved.controls.forEach((state,index)=>{const el=controls[index];if(!el)return;el.value=state.value;if(el.matches('input,textarea'))el.setAttribute('value',state.value);el.className=state.className;if(state.style)el.setAttribute('style',state.style);for(const name of Object.keys(state.dataset))el.dataset[name]=state.dataset[name]});
+ removedRowState.delete(key(row));
+ return true;
+}
+function removeRow(row){if(!row||!row.isConnected)return{ok:false,reason:'row-unavailable'};const k=key(row);captureRemovedRow(row);window.__removedSideBySideKeys?.add?.(k);row.remove();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v52412-remove',removedKey:k}}));return{ok:true,key:k,rowCount:rows().length,restoring}}
 let restoring=false;
-function snapshotRows(){return new Map(rows().map(row=>[key(row),{previousValue:row.querySelector('.sbs-parsed-value,.sbs-parsed-value-input')?.value||'',previousRating:row.querySelector('.sbs-parsed-rating,.sbs-previous-rating')?.value||'',currentValue:current(row)?.value||'',currentRating:row.querySelector('.sbs-current-rating')?.value||'',daily:current(row)?.dataset.dailyValue||'',monthly:current(row)?.dataset.monthlyValue||''}]))}
-function restoreSnapshot(snapshot){normalizeRows();for(const row of rows()){const state=snapshot.get(key(row));if(!state)continue;const previousValue=row.querySelector('.sbs-parsed-value,.sbs-parsed-value-input'),previousRating=row.querySelector('.sbs-parsed-rating,.sbs-previous-rating'),currentValue=current(row),currentRating=row.querySelector('.sbs-current-rating');if(previousValue)previousValue.value=state.previousValue;if(previousRating){previousRating.value=state.previousRating;colorRating(previousRating)}if(currentValue){currentValue.value=state.currentValue;currentValue.setAttribute('value',state.currentValue);if(state.daily)currentValue.dataset.dailyValue=state.daily;if(state.monthly)currentValue.dataset.monthlyValue=state.monthly}if(currentRating){currentRating.value=state.currentRating;colorRating(currentRating)}}}
-function restoreRows(){const snapshot=snapshotRows(),activeMode=mode(),renderer=window.__v415KpiRenderer;if(!renderer?.restoreRows)return{ok:false,reason:'renderer-unavailable'};restoring=true;try{const result=renderer.restoreRows();normalizeRows();restoreSnapshot(snapshot);paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();return{ok:true,mode:activeMode,rowCount:rows().length,result}}finally{queueMicrotask(()=>{restoring=false})}}
+function restoreRows(){
+ const activeMode=mode(),renderer=window.__v415KpiRenderer,body=document.querySelector('#page2-sbs-grid tbody');
+ if(!renderer?.restoreRows||!body)return{ok:false,reason:'renderer-unavailable'};
+ // v524.98: restore only puts back the rows the user removed. Rebuilding the whole body wiped
+ // typed values, rating paint and the data-* formatting markers on rows that never left, so the
+ // rows already on screen are kept exactly as they are.
+ const before=[...body.children],keep=new Map(before.map(row=>[key(row),row]));
+ restoring=true;
+ try{
+  const result=renderer.restoreRows();normalizeRows();
+  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
+  let index=0;for(const row of before){if(kept.has(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
+  body.replaceChildren(...ordered);
+  paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();
+  return{ok:true,mode:activeMode,rowCount:rows().length,result};
+ }finally{queueMicrotask(()=>{restoring=false})}
+}
 function initialize(reason='initialize'){normalizeRows();syncWorkingDaysPresent();const prior=mode();if(restoring){colorAll();formatPreview();return getState()}ensureInitialDatasets();if(!sessionStorage.getItem(MIGRATION_KEY)){sessionStorage.setItem(MODE_KEY,'daily-average');sessionStorage.setItem(MIGRATION_KEY,'done');paint('daily-average','migration')}else{paint(prior,reason)}colorAll();syncWorkingDaysPresent();formatPreview();return getState()}
 function getState(){return{mode:mode(),daysWorked:daysWorked(),editable:rows().every(r=>[...r.querySelectorAll('input,select,textarea')].every(x=>!x.disabled&&!x.readOnly)),values:Object.fromEntries(['inbound','outbound'].map(k=>[k,current(find(k))?.value||''])),rowCount:rows().length}}
 // Rating persistence and styling are owned by the consolidated core handler (v524.86).
-document.addEventListener('input',e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const k=key(el.closest('tr'));if(k==='inbound'||k==='outbound')seedInput(el,mode());if(k.startsWith('availability per shift')){syncWorkingDaysPresent();formatPreview()}},true);
-for(const eventName of ['change','focusout'])document.addEventListener(eventName,e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const k=key(el.closest('tr'));if(k==='inbound'||k==='outbound')normalizeDecimalInput(el)},true);
+// The v94 page-2 field guard stops input/change/focusout at document capture, so these listen on
+// window capture to still see edits to the inbound/outbound fields as they are typed.
+window.addEventListener('input',e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const row=el.closest('tr'),k=key(row);if(aggKey(row))seedInput(el,mode());if(k.startsWith('availability per shift')){syncWorkingDaysPresent();formatPreview()}},true);
+for(const eventName of ['change','focusout'])window.addEventListener(eventName,e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const row=el.closest('tr'),k=key(row);if(aggKey(row))normalizeDecimalInput(el)},true);
 for(const eventName of ['kpi-table-ready','kpi-refresh-complete','workflow-panel-changed','page2-opened'])window.addEventListener(eventName,()=>requestAnimationFrame(()=>initialize(eventName)),true);
 window.KPIObserverHub?.subscribe?.('v52414-kpi-normalize',records=>{if(restoring)return;const relevant=records.some(record=>record.type==='event'||record.type==='childList');if(relevant)requestAnimationFrame(()=>initialize('observer-hub'))},records=>records.some(record=>record.type==='event'||record.type==='childList'));
 for(const eventName of ['page3-rendered','page3-preview-updated','review-data-loaded'])window.addEventListener(eventName,()=>requestAnimationFrame(formatPreview),true);
