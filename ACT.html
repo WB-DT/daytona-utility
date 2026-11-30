@@ -5810,6 +5810,21 @@ iframe[loading="lazy"]{content-visibility:auto}
     const ACT_AUTHORITY = `https://login.microsoftonline.com/${ACT_TENANT_ID}`;
     const ACT_BUILD = document.querySelector('meta[name="act-build"]')?.content || 'unknown';
     const ACT_ACCOUNT_KEY = 'act.auth.homeAccountId.v1';
+    const ACT_DAILY_LOGIN_KEY = 'act.auth.freshLoginDate.v1';
+    const ACT_SESSION_REFRESH_KEY = 'daytona_session_tokens_refreshed';
+    window.getActLocalDateKey = function(date = new Date()) {
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    };
+    window.hasActFreshLoginToday = function() {
+        try { return localStorage.getItem(ACT_DAILY_LOGIN_KEY) === window.getActLocalDateKey(); }
+        catch (_) { return false; }
+    };
+    window.markActFreshLoginToday = function() {
+        try { localStorage.setItem(ACT_DAILY_LOGIN_KEY, window.getActLocalDateKey()); } catch (_) {}
+    };
     const ACT_DIAGNOSTICS_KEY = 'act.auth.diagnostics.v1';
     const msalConfig = {
         auth: { clientId: ACT_CLIENT_ID, authority: ACT_AUTHORITY, redirectUri: "https://WB-DT.github.io/daytona-utility/" },
@@ -5948,9 +5963,14 @@ iframe[loading="lazy"]{content-visibility:auto}
                 throw error;
             }
         }
+        const interactiveRequest = {
+            ...request,
+            prompt: request.prompt || 'select_account'
+        };
+        delete interactiveRequest.forceFreshLogin;
         const operation = mode === 'login'
-            ? msalInstance.loginPopup({ ...request, prompt: 'select_account' })
-            : msalInstance.acquireTokenPopup({ ...request, prompt: 'select_account' });
+            ? msalInstance.loginPopup(interactiveRequest)
+            : msalInstance.acquireTokenPopup(interactiveRequest);
         actInteractiveAuthPromise = operation.then(result => {
             if (result?.account) window.activateActAccount(result.account);
             window.recordActAuthDiagnostic('interactive_auth_success', { resource: (request.scopes || []).join(' ') });
@@ -6118,7 +6138,7 @@ iframe[loading="lazy"]{content-visibility:auto}
                 return false;
             }
 
-            sessionStorage.setItem('daytona_session_tokens_refreshed', new Date().toISOString());
+            sessionStorage.setItem(ACT_SESSION_REFRESH_KEY, new Date().toISOString());
             window.setConnectionStatus('connected', 'Connected - session refreshed');
             return true;
         } catch (e) {
@@ -6204,12 +6224,29 @@ window.preloadTemplateImages = async function() {
         });
     }
 
-    window.login = function() {
-        window.runActInteractiveAuth({ scopes: ["User.Read", "Mail.Send"], authority: ACT_AUTHORITY }, 'login').then(resp => {
+    window.login = async function() {
+        const errorEl = document.getElementById('login-error');
+        try {
+            // The first ACT login of each local calendar day must be interactive and fresh.
+            if (!window.hasActFreshLoginToday()) await window.clearActAuthentication('daily-login');
+            const resp = await window.runActInteractiveAuth({
+                scopes: ["User.Read", "Mail.Send"],
+                authority: ACT_AUTHORITY,
+                prompt: 'login',
+                maxAge: 0
+            }, 'login');
             const account = window.activateActAccount(resp.account);
-            currentUserRepName = account?.name || account?.username || '';
-            window.initializeApp();
-        }).catch(e => { console.error(e); document.getElementById('login-error').innerText = e.message; });
+            if (!account) throw new Error('A valid W.B. Mason work account was not selected.');
+            window.markActFreshLoginToday();
+            currentUserRepName = account.name || account.username || '';
+            await window.initializeApp();
+        } catch (e) {
+            console.error(e);
+            if (errorEl) {
+                errorEl.innerText = e.message || String(e);
+                errorEl.classList.remove('hidden');
+            }
+        }
     };
 
     window.fetchGraphProfile = async function() {
@@ -8075,22 +8112,57 @@ const selectedTemplate = document.getElementById('email-template-dropdown')?.val
         try{window.__actDatasetLoadController?.abort('cache-cleared');window.__actDatasetMemoryCache?.clear();window.__actDatasetInflight?.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('act.dv.cache.v1:'))sessionStorage.removeItem(key)}}catch(error){console.warn('Unable to clear ACT dataset cache',error)}
     };
 
+    window.clearActAuthentication = async function(reason = 'manual') {
+        const account = window.resolveActAccount?.() || msalInstance.getActiveAccount?.() || null;
+        window.recordActAuthDiagnostic?.('auth_cache_clear_started', { message: reason });
+        try {
+            if (typeof msalInstance.clearCache === 'function') {
+                await msalInstance.clearCache(account ? { account } : undefined);
+            } else {
+                // Fallback for older MSAL Browser builds: clear only this application's MSAL entries.
+                for (const storage of [localStorage, sessionStorage]) {
+                    for (let i = storage.length - 1; i >= 0; i--) {
+                        const key = storage.key(i) || '';
+                        const lower = key.toLowerCase();
+                        if (lower.includes(ACT_CLIENT_ID.toLowerCase()) || lower.startsWith('msal.')) storage.removeItem(key);
+                    }
+                }
+            }
+        } finally {
+            msalAccount = null;
+            msalInstance.setActiveAccount?.(null);
+            try {
+                localStorage.removeItem(ACT_ACCOUNT_KEY);
+                localStorage.removeItem(ACT_DAILY_LOGIN_KEY);
+                sessionStorage.removeItem(ACT_SESSION_REFRESH_KEY);
+            } catch (_) {}
+            window.recordActAuthDiagnostic?.('auth_cache_cleared', { message: reason });
+        }
+    };
+
     window.reconnectAct = async function() {
         if (!confirm('Reconnect ACT now? Your ACT preferences, audit history, saved app data, and Microsoft 365 session will be preserved. You may be asked to select your work account.')) return;
-        const priorAccount = window.resolveActAccount();
         window.clearActDatasetCache?.();
         window.showToast && window.showToast('Reconnecting ACT...', 'processing');
         window.recordActAuthDiagnostic('reconnect_started');
         try {
-            const result = await window.runActInteractiveAuth({ scopes: ['User.Read', 'Mail.Send'], authority: ACT_AUTHORITY }, 'login');
+            // Reconnect must discard ACT's cached account/tokens before opening Microsoft sign-in.
+            await window.clearActAuthentication('reconnect');
+            const result = await window.runActInteractiveAuth({
+                scopes: ['User.Read', 'Mail.Send'],
+                authority: ACT_AUTHORITY,
+                prompt: 'login',
+                maxAge: 0
+            }, 'login');
             const selected = window.activateActAccount(result?.account);
             if (!selected) throw Object.assign(new Error('A valid W.B. Mason work account was not selected.'), { errorCode: 'invalid_act_account' });
             currentUserRepName = selected.name || selected.username || '';
-            sessionStorage.removeItem('daytona_session_tokens_refreshed');
+            window.markActFreshLoginToday();
+            sessionStorage.removeItem(ACT_SESSION_REFRESH_KEY);
             window.recordActAuthDiagnostic('reconnect_completed');
             location.reload();
         } catch (error) {
-            if (priorAccount) window.activateActAccount(priorAccount);
+            // Do not restore the old cached account. A failed reconnect remains signed out by design.
             window.recordActAuthDiagnostic('reconnect_failed', { code: error?.errorCode, message: error?.message });
             window.setConnectionStatus?.('warning', priorAccount ? 'Connected - reconnect cancelled' : 'Reconnect required');
             window.showToast && window.showToast(`Reconnect did not complete: ${error.message || error}`, 'error');
@@ -10536,16 +10608,26 @@ window.openDieselSurchargeScript = function() {
             document.getElementById('login-error').classList.remove('hidden');
             return;
         }
-        msalInstance.handleRedirectPromise().then(resp => {
-            const account = resp?.account ? window.activateActAccount(resp.account) : window.resolveActAccount();
+        msalInstance.handleRedirectPromise().then(async resp => {
+            const freshToday = window.hasActFreshLoginToday();
+            const account = freshToday
+                ? (resp?.account ? window.activateActAccount(resp.account) : window.resolveActAccount())
+                : null;
             if (account) {
                 currentUserRepName = account.name || account.username || '';
-                window.initializeApp();
+                await window.initializeApp();
             } else {
+                if (!freshToday) await window.clearActAuthentication('daily-startup');
                 document.getElementById('global-loader').style.display='none';
                 document.getElementById('login-container').classList.remove('hidden');
                 document.getElementById('login-container').style.display='flex';
-                if ((msalInstance.getAllAccounts?.() || []).length > 1) document.getElementById('login-error').innerText = 'Select your W.B. Mason work account to continue.';
+                const loginError = document.getElementById('login-error');
+                if (loginError) {
+                    loginError.innerText = freshToday && (msalInstance.getAllAccounts?.() || []).length > 1
+                        ? 'Select your W.B. Mason work account to continue.'
+                        : 'A fresh Microsoft sign-in is required for ACT today.';
+                    loginError.classList.remove('hidden');
+                }
             }
             window.checkActBuildVersion();
             setInterval(window.checkActBuildVersion, 15 * 60 * 1000);
