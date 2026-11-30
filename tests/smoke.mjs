@@ -4,6 +4,7 @@
 //   npm run test:smoke
 //
 // Each check starts from a clean page. A failure prints the assertion and exits non-zero.
+import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { startServer } from './server.mjs';
 import { openPortal, outboundState, tableState, setAvailabilityDays, rowLocator } from './staging.mjs';
@@ -24,8 +25,16 @@ async function run(name, fn) {
     const last = results[results.length - 1];
     console.log(`  pass  ${last}`);
   } catch (error) {
-    console.error(`  FAIL  ${name}: ${error.message}`);
+    const message = String(error?.message || error).split('\n').slice(0, 6).join(' / ');
+    console.error(`  FAIL  ${name}: ${message}`);
     console.error(`        (${Date.now() - started} ms)`);
+    // ::error:: surfaces on the workflow run page (and in the check annotations), which is the only
+    // reliable way to read a failure from a long job log.
+    console.log(`::error title=Smoke check failed::${name}: ${message}`);
+    try {
+      await mkdir('tests/.cache', { recursive: true });
+      await page.screenshot({ path: `tests/.cache/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 60)}.png`, fullPage: false });
+    } catch (_) {}
     process.exitCode = 1;
   }
 }
@@ -33,15 +42,25 @@ async function run(name, fn) {
 const server = await startServer();
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-page.setDefaultTimeout(20000);
+page.setDefaultTimeout(45000);
 const pageErrors = [];
 page.on('pageerror', error => pageErrors.push(String(error)));
-const portal = () => openPortal(page, server.url);
+const portal = async () => {
+  try {
+    await openPortal(page, server.url);
+  } catch (error) {
+    // A cold dev-server start can outlast the first navigation; one retry keeps the suite honest
+    // without hiding a genuine failure.
+    console.log('  retry portal load after: ' + String(error?.message || error).split('\n')[0]);
+    await page.waitForTimeout(2000);
+    await openPortal(page, server.url);
+  }
+};
 
 const addManualRow = async (label, previous, current) => {
   await page.click('#sbs-add-manual-row');
   await page.waitForTimeout(300);
-  const row = page.locator('#page2-sbs-grid tbody tr[data-manual-kpi="true"]').last();
+  const row = page.locator('tr[data-manual-kpi="true"]').last();
   await row.locator('.sbs-kpi-label-input').fill(label);
   await row.locator('.sbs-parsed-value-input').fill(previous);
   await row.locator('.sbs-current-value').fill(current);
@@ -66,7 +85,7 @@ try {
   await run('daily averages convert to monthly totals at 21 days', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await page.locator('#page2-sbs-grid tbody tr[data-column-key="outbound calls"] .sbs-current-value').fill('50');
+    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
     await page.waitForTimeout(500);
     const typed = await outboundState(page);
     check('typed value stored', typed.value === '50' && typed.daily === '50' && typed.monthly === '1050', JSON.stringify(typed));
@@ -83,7 +102,7 @@ try {
   await run('aggregation honours a different working-day count', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 20 / 08:02');
-    await page.locator('#page2-sbs-grid tbody tr[data-column-key="outbound calls"] .sbs-current-value').fill('50');
+    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
     await page.waitForTimeout(500);
     const state = await outboundState(page);
     check('20-day monthly total', state.monthly === '1000', JSON.stringify(state));
@@ -92,7 +111,7 @@ try {
   await run('Restore Rows keeps the typed value and its datasets', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
-    await page.locator('#page2-sbs-grid tbody tr[data-column-key="outbound calls"] .sbs-current-value').fill('50');
+    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-value').first().fill('50');
     await page.waitForTimeout(400);
     await page.click('#sbs-restore-rows');
     await page.waitForTimeout(1500);

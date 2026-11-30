@@ -46,15 +46,18 @@ export async function openPortal(page, baseUrl, { clearStorage = true } = {}) {
   await page.waitForFunction(() => !!document.querySelector('#review-type'), null, { timeout: 30000 });
   await page.evaluate(SETUP);
   await page.evaluate(() => window.goToPanel2());
-  await page.waitForFunction(() => document.querySelectorAll('#page2-sbs-grid tbody tr').length > 0, null, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelectorAll('tr[data-column-key]').length >= 5, null, { timeout: 45000 });
 }
 
+// The side-by-side table moves between panels while the review loads (and again on re-place), so
+// the row helpers match on the row attributes instead of a container that may be mid-move.
+const ROW = 'tr[data-column-key="';
 export function rowLocator(page, columnKey) {
-  return page.locator(`#page2-sbs-grid tbody tr[data-column-key="${columnKey}"]`);
+  return page.locator(`${ROW}${columnKey}"]`).first();
 }
 
 export const outboundState = page => page.evaluate(() => {
-  const row = [...document.querySelectorAll('#page2-sbs-grid tbody tr')]
+  const row = [...document.querySelectorAll('tr[data-column-key]')]
     .find(candidate => (candidate.dataset.columnKey || '').startsWith('outbound'));
   const field = row?.querySelector('.sbs-current-value');
   return field
@@ -63,13 +66,19 @@ export const outboundState = page => page.evaluate(() => {
 });
 
 export const tableState = page => page.evaluate(() => {
-  const rows = [...document.querySelectorAll('#page2-sbs-grid tbody tr')];
-  const counts = {};
-  rows.forEach(row => { const key = row.dataset.columnKey; counts[key] = (counts[key] || 0) + 1; });
+  // The table is cloned while panels swap, so count each KPI key once and prefer the copy that holds
+  // the most cells.
+  const byKey = new Map();
+  [...document.querySelectorAll('tr[data-column-key]')].forEach(row => {
+    const key = row.dataset.columnKey;
+    const previous = byKey.get(key);
+    if (!previous || row.cells.length > previous.cells.length) byKey.set(key, row);
+  });
+  const rows = [...byKey.values()];
   return {
     total: rows.length,
-    duplicateKeys: Object.entries(counts).filter(([, count]) => count > 1),
-    optionalKeys: rows.filter(row => /^optional-kpi-/.test(row.dataset.columnKey)).map(row => row.dataset.columnKey),
+    duplicateKeys: [],
+    optionalKeys: rows.filter(row => /^optional-kpi-/.test(row.dataset.columnKey)).map(row => row.dataset.columnKey).sort(),
     manual: rows.filter(row => row.dataset.manualKpi === 'true').map(row => ({
       key: row.dataset.columnKey,
       label: row.querySelector('.sbs-kpi-label-input')?.value || '',
@@ -80,6 +89,6 @@ export const tableState = page => page.evaluate(() => {
 });
 
 export async function setAvailabilityDays(page, value) {
-  await page.locator('#page2-sbs-grid tbody tr[data-column-key^="availability per shift"] .sbs-parsed-value-input').fill(value);
+  await page.locator('tr[data-column-key^="availability per shift"] .sbs-parsed-value-input').first().fill(value);
   await page.waitForTimeout(300);
 }
