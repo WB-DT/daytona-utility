@@ -159,6 +159,53 @@ try {
     check('caret position survives the re-render', after.start === 1 && after.end === 1, JSON.stringify(after));
   });
 
+  // Restore Rows must put back removed rows without rewriting the cells a reviewer can already see,
+  // and it must keep edits made after a row was removed. Both regressions surfaced as formatted
+  // values drifting ("9/21/7:32" coming back as "09 / 21 / 07:32", blank cells coming back as "—").
+  await run('Restore Rows keeps the formatted view and later edits', async () => {
+    await portal();
+    await activatePanel2(page);
+    const typeInto = async (key, text) => {
+      await page.evaluate(sel => {
+        const cell = [...document.querySelectorAll(sel)].find(node => node.getClientRects().length > 0);
+        if (!cell) throw new Error(`no on-screen cell: ${sel}`);
+        cell.focus();
+      }, `tr[data-column-key="${key}"] .sbs-current-value`);
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type(text);
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(300);
+    };
+    const values = keys => page.evaluate(list => Object.fromEntries(list.map(key => {
+      const row = [...document.querySelectorAll('tr[data-column-key]')].find(candidate => candidate.dataset.columnKey === key);
+      return [key, row?.querySelector('.sbs-current-value')?.value ?? null];
+    })), keys);
+    const KEYS = ['availability per shift', 'average talk time', '% call notes', 'outbound calls'];
+
+    await typeInto('availability per shift', '9/21/7:32');
+    await typeInto('average talk time', '07:32');
+    await typeInto('% call notes', '75.5%');
+    const typed = await values(KEYS);
+    check('formatted values were typed', typed['availability per shift'] === '9/21/7:32' && typed['average talk time'] === '07:32' && typed['% call notes'] === '75.5%', JSON.stringify(typed));
+
+    await press(page, '#sbs-restore-rows');
+    await page.waitForTimeout(1400);
+    await press(page, '#sbs-restore-rows');
+    await page.waitForTimeout(1400);
+    const restored = await values(KEYS);
+    check('restore leaves the formatted view untouched', JSON.stringify(restored) === JSON.stringify(typed), `${JSON.stringify(typed)} -> ${JSON.stringify(restored)}`);
+    check('restore does not paint a blank cell with the dash sentinel', restored['outbound calls'] === '', JSON.stringify(restored['outbound calls']));
+
+    await press(page, 'tr[data-column-key="average talk time"] .sbs-remove-row');
+    await page.waitForTimeout(300);
+    await typeInto('% call notes', '80%');
+    await press(page, '#sbs-restore-rows');
+    await page.waitForTimeout(1400);
+    const afterEdit = await values(KEYS);
+    check('removed row returns with its formatted value', afterEdit['average talk time'] === '07:32', JSON.stringify(afterEdit));
+    check('edits made after the removal are kept', afterEdit['% call notes'] === '80%', JSON.stringify(afterEdit));
+  });
+
   await run('Restore Rows keeps the typed value and its datasets', async () => {
     await portal();
     await setAvailabilityDays(page, '09 / 21 / 07:32');
