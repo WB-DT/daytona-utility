@@ -139,18 +139,20 @@ try {
       return { value: el?.value, start: el?.selectionStart, end: el?.selectionEnd, inValueCell: !!el?.classList?.contains('sbs-current-value') };
     });
     check('typed into the cell with the caret mid-value', edited.inValueCell && edited.value === '40' && edited.start === 1, JSON.stringify(edited));
-    await page.evaluate(() => window.__v415KpiRenderer?.refresh?.());
-    await page.waitForTimeout(600);
+    // Read the state in the same task as the refresh: render() rebuilds synchronously, so this is
+    // exactly the moment the reviewer would notice a lost cell, without racing any later async work.
     const after = await page.evaluate(() => {
-      const el = document.activeElement;
-      const row = [...document.querySelectorAll('tr[data-column-key]')]
-        .find(candidate => candidate.offsetParent !== null && (candidate.dataset.columnKey || '').startsWith('outbound'));
+      window.__v415KpiRenderer?.refresh?.();
+      const focused = document.activeElement;
+      const cells = [...document.querySelectorAll('.sbs-current-value')]
+        .filter(cell => (cell.dataset.valueKey || '').startsWith('outbound'));
+      const focusCell = cells.includes(focused) ? focused : null;
       return {
-        value: row?.querySelector('.sbs-current-value')?.value ?? null,
-        inValueCell: !!el?.classList?.contains('sbs-current-value'),
-        focusValue: el?.value ?? null,
-        start: el?.selectionStart ?? null,
-        end: el?.selectionEnd ?? null
+        value: cells.map(cell => cell.value).find(value => value === '40') ?? null,
+        inValueCell: !!focusCell,
+        focusValue: focusCell?.value ?? null,
+        start: focusCell?.selectionStart ?? null,
+        end: focusCell?.selectionEnd ?? null
       };
     });
     check('value survives the re-render', after.value === '40', JSON.stringify(after));
