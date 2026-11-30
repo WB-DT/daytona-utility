@@ -9,7 +9,7 @@
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { startServer } from './server.mjs';
-import { openPortal, outboundState, tableState, setAvailabilityDays, setValue, press } from './staging.mjs';
+import { activatePanel2, openPortal, outboundState, tableState, setAvailabilityDays, setValue, press } from './staging.mjs';
 
 const results = [];
 const OUTBOUND = 'tr[data-column-key="outbound calls"] .sbs-current-value';
@@ -117,6 +117,45 @@ try {
     await page.waitForTimeout(500);
     const state = await outboundState(page);
     check('20-day monthly total', state.monthly === '1000', JSON.stringify(state));
+  });
+
+  // v524.100 re-renders the KPI table by keeping the row nodes already on screen and copying their
+  // state, so a refresh must not disturb the cell the reviewer is typing in. Type with the real
+  // keyboard (so focus and caret are genuine) and force the refresh the portal itself uses.
+  await run('a forced re-render keeps the value, focus and caret being edited', async () => {
+    await portal();
+    await activatePanel2(page);
+    await page.evaluate(() => {
+      const row = [...document.querySelectorAll('tr[data-column-key]')]
+        .find(candidate => candidate.offsetParent !== null && (candidate.dataset.columnKey || '').startsWith('outbound'));
+      const input = row?.querySelector('.sbs-current-value');
+      if (!input) throw new Error('no on-screen outbound value cell');
+      input.focus();
+    });
+    await page.keyboard.type('40');
+    await page.keyboard.press('ArrowLeft');
+    const edited = await page.evaluate(() => {
+      const el = document.activeElement;
+      return { value: el?.value, start: el?.selectionStart, end: el?.selectionEnd, inValueCell: !!el?.classList?.contains('sbs-current-value') };
+    });
+    check('typed into the cell with the caret mid-value', edited.inValueCell && edited.value === '40' && edited.start === 1, JSON.stringify(edited));
+    await page.evaluate(() => window.__v415KpiRenderer?.refresh?.());
+    await page.waitForTimeout(600);
+    const after = await page.evaluate(() => {
+      const el = document.activeElement;
+      const row = [...document.querySelectorAll('tr[data-column-key]')]
+        .find(candidate => candidate.offsetParent !== null && (candidate.dataset.columnKey || '').startsWith('outbound'));
+      return {
+        value: row?.querySelector('.sbs-current-value')?.value ?? null,
+        inValueCell: !!el?.classList?.contains('sbs-current-value'),
+        focusValue: el?.value ?? null,
+        start: el?.selectionStart ?? null,
+        end: el?.selectionEnd ?? null
+      };
+    });
+    check('value survives the re-render', after.value === '40', JSON.stringify(after));
+    check('focus stays in the edited cell', after.inValueCell && after.focusValue === '40', JSON.stringify(after));
+    check('caret position survives the re-render', after.start === 1 && after.end === 1, JSON.stringify(after));
   });
 
   await run('Restore Rows keeps the typed value and its datasets', async () => {

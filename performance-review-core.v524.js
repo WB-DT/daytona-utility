@@ -6446,6 +6446,28 @@ function copyKpiRowStateV524100(source,target){
  const from=[...source.querySelectorAll('input,select,textarea')],to=[...target.querySelectorAll('input,select,textarea')];
  from.forEach((el,index)=>{const into=to[index];if(!into)return;if('value' in into)into.value=el.value;for(const name of Object.keys(el.dataset))if(into.dataset[name]!==el.dataset[name])into.dataset[name]=el.dataset[name]});
 }
+// v524.101: the rebuild reuses the row nodes, but replaceChildren detaches them first, so the browser
+// blurs the focused cell and the caret is lost. Remember which field was being edited and where its
+// caret sat, then put both back on the cell that now represents the same KPI.
+const KPI_FOCUS_KEYS_V524101=['data-value-key','data-label-key','data-previous-key','data-rating-key'];
+function captureKpiFocusV524101(body){
+ const el=document.activeElement;
+ if(!el||!body.contains(el))return null;
+ const attr=KPI_FOCUS_KEYS_V524101.find(name=>el.hasAttribute?.(name));
+ if(!attr)return null;
+ const snapshot={attr,value:el.getAttribute(attr),className:el.className};
+ if(typeof el.selectionStart==='number'){snapshot.start=el.selectionStart;snapshot.end=el.selectionEnd}
+ return snapshot;
+}
+function restoreKpiFocusV524101(body,snapshot){
+ if(!snapshot)return;
+ const match=[...body.querySelectorAll('input,select,textarea')].find(el=>el.getAttribute(snapshot.attr)===snapshot.value&&el.className===snapshot.className);
+ if(!match)return;
+ if(document.activeElement!==match)match.focus({preventScroll:true});
+ if(typeof snapshot.start==='number'&&typeof match.setSelectionRange==='function'){
+  try{match.setSelectionRange(snapshot.start,snapshot.end)}catch(_){/* not a text field */}
+ }
+}
 function render(force=false,reason='auto'){
  const tableBody=document.querySelector('#page2-sbs-grid tbody');
  // v524.96: a blank table is always allowed to render. Second consecutive reviews blank the
@@ -6495,6 +6517,7 @@ function render(force=false,reason='auto'){
  const holder=document.createElement('tbody');
  holder.innerHTML=pieces.map(piece=>piece.html).join('');
  const rendered=[...holder.children];
+ const focusSnapshot=captureKpiFocusV524101(body);
  body.replaceChildren(...pieces.map((piece,index)=>{
   const kept=existing.get(piece.key);
   if(!kept)return rendered[index];
@@ -6525,6 +6548,7 @@ function render(force=false,reason='auto'){
  syncAllSideBySideRatings(body);
  body.querySelectorAll('[data-remove-key]:not([data-remove-wired])').forEach(btn=>{btn.dataset.removeWired='true';btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();validate()})});
  appendManualKpiRowsV52499(body);
+ restoreKpiFocusV524101(body,focusSnapshot);
  if(source)source.textContent=selected?'Loaded automatically from "'+clean(selected.heading||'This month')+'" on PDF page '+(selected.page||'—')+'. '+rows.length+' KPI rows.':'Showing '+rows.length+' KPI rows from parsed Flow data. The PDF viewer is optional.';
 }
 // v524.91: complete two-page rating controller. Replaces all prior rating change/paint logic.

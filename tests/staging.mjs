@@ -51,6 +51,18 @@ export async function openPortal(page, baseUrl) {
   await page.waitForFunction(() => document.querySelectorAll('tr[data-column-key]').length >= 5, null, { timeout: 45000 });
 }
 
+// Panel 2 stays inert behind the sign-in gate, and an inert subtree cannot take focus. A check that
+// asserts focus or caret behaviour has to make the panel a real, focusable page first.
+export async function activatePanel2(page) {
+  await page.evaluate(() => {
+    const panel = document.getElementById('panel-2');
+    if (!panel) throw new Error('missing #panel-2');
+    panel.style.setProperty('display', 'block', 'important');
+    panel.removeAttribute('inert');
+    panel.removeAttribute('aria-hidden');
+  });
+}
+
 // The side-by-side table moves between panels while the review loads (and again on re-place), so
 // the row helpers match on the row attributes instead of a container that may be mid-move.
 const ROW = 'tr[data-column-key="';
