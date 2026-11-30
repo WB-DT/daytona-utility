@@ -386,6 +386,83 @@ try {
     check('the KPI colours survive the second pass', result.second.colors.join(',') === '166534,991b1b' && result.second.colors.join(',') === result.first.colors.join(','), JSON.stringify(result.second.colors));
     check('the second pass leaves the document text untouched', result.second.text === result.first.text, JSON.stringify({ first: result.first.text.length, second: result.second.text.length }));
   });
+
+  await run('the prior review KPI values survive a reload from the cache', async () => {
+    await portal();
+    const result = await page.evaluate(async () => {
+      const cache = window.__priorReviewFileCacheV524104;
+      await cache.clear();
+      const keyNow = cache.key();
+      await cache.write({ key: keyNow, fileName: 'September 2026 Review.pdf', extension: 'pdf', contentType: 'application/pdf', base64: 'JVBERi0xLjQK' });
+      const text = ['Last Month - September 2026', 'Outbound Calls', '120', 'Average Talk Time', '04:12', '% Call Notes', '88%', 'This Month - October 2026', 'Outbound Calls', '130'].join('\n');
+      window.previousReviewSnapshot = null;
+      window.parseLastMonthMetrics(text, 'September 2026 Review.pdf');
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const stored = await cache.read();
+      const parsedMetrics = JSON.stringify(window.previousReviewSnapshot?.metrics || {});
+      window.previousReviewSnapshot = null;
+      let fired = 0;
+      const onParsed = () => { fired += 1; };
+      window.addEventListener('previous-review-parsed', onParsed);
+      const restored = await window.__restorePriorReviewSnapshotV524106();
+      window.removeEventListener('previous-review-parsed', onParsed);
+      const metrics = window.previousReviewSnapshot?.metrics || {};
+      return {
+        key: stored?.key || '',
+        fileKept: !!stored?.base64,
+        stored: Object.keys(stored?.snapshot?.metrics || {}),
+        restored,
+        fired,
+        restoredFile: window.previousReviewSnapshot?.fileName || '',
+        restoredMetrics: Object.keys(metrics),
+        parsedMetrics,
+        restoredMetricsJson: JSON.stringify(metrics),
+        outbound: String(Object.entries(metrics).find(([name]) => /outbound/i.test(name))?.[1] || '')
+      };
+    });
+    check('parsing a prior review stores its file and KPI values together', result.fileKept && result.stored.length >= 2, JSON.stringify({ fileKept: result.fileKept, stored: result.stored }));
+    check('the cached KPI values come back when the page reloads', result.restored === true && result.restoredMetrics.join(',') === result.stored.join(',') && result.restoredFile === 'September 2026 Review.pdf', JSON.stringify({ restored: result.restored, metrics: result.restoredMetrics, file: result.restoredFile }));
+    check('the restored values are the ones that were parsed', result.restoredMetricsJson === result.parsedMetrics && result.outbound !== '', JSON.stringify({ outbound: result.outbound, parsed: result.parsedMetrics, restored: result.restoredMetricsJson }));
+    check('restoring announces the parsed prior review again', result.fired >= 1, String(result.fired));
+    await page.evaluate(() => window.__priorReviewFileCacheV524104.clear());
+  });
+
+  await run('the DOCX KPI table keeps its page geometry', async () => {
+    await portal();
+    const result = await page.evaluate(() => {
+      const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const cell = (text, width = '50%') => `<w:tc><w:tcPr><w:tcW w:type="pct" w:w="${width}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+      const band = text => `<w:tr>${cell(text, '100%')}</w:tr>`;
+      const pair = (left, right) => `<w:tr>${cell(left)}${cell(right)}</w:tr>`;
+      const table = `<w:tbl><w:tblPr><w:tblW w:type="pct" w:w="100%"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>${band('Last month - September 2026')}${pair('Days Worked', 'Availability Per Shift')}${pair('—', '—')}${band('This month - October 2026')}${pair('Days Worked', 'Availability Per Shift')}${pair('—', '—')}</w:tbl>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${ns}"><w:body>${table}<w:sectPr/></w:body></w:document>`;
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const snapshot = [
+        { label: 'Outbound Calls', previous: '10', current: '12', previousRating: 'EE', currentRating: 'ME' },
+        { label: 'Average Talk Time', previous: '04:00', current: '04:12', previousRating: '', currentRating: '' },
+        { label: '% Call Notes', previous: '80%', current: '88%', previousRating: '', currentRating: '' }
+      ];
+      const patched = window.__applyLiveKpisToDocxV524107(doc, ns, snapshot);
+      const kpi = doc.getElementsByTagNameNS(ns, 'tbl')[0];
+      const rows = [...kpi.children].filter(node => node.localName === 'tr');
+      const cellsOf = row => [...row.children].filter(node => node.localName === 'tc');
+      const widthOf = node => node.getElementsByTagNameNS(ns, 'tcW')[0]?.getAttributeNS(ns, 'w') || '';
+      const grid = [...kpi.getElementsByTagNameNS(ns, 'gridCol')].map(node => Number(node.getAttributeNS(ns, 'w')));
+      return {
+        patched,
+        grid,
+        bands: rows.filter((row, index) => index === 0 || index === 3).map(row => ({ cells: cellsOf(row).length, span: cellsOf(row)[0]?.getElementsByTagNameNS(ns, 'gridSpan')[0]?.getAttributeNS(ns, 'val') || '', width: widthOf(cellsOf(row)[0]) })),
+        header: cellsOf(rows[1]).map(widthOf),
+        values: cellsOf(rows[2]).map(widthOf),
+        labels: cellsOf(rows[1]).map(node => [...node.getElementsByTagNameNS(ns, 't')].map(run => run.textContent).join(''))
+      };
+    });
+    check('the KPI table gets one column per metric that fits the page', result.grid.length === 3 && result.grid.reduce((sum, width) => sum + width, 0) === 9360, JSON.stringify(result.grid));
+    check('the month bands stay a single merged cell', result.bands.every(band => band.cells === 1 && band.span === '3' && band.width === '5000'), JSON.stringify(result.bands));
+    check('every KPI cell shares the page width instead of overflowing', result.header.join(',') === '1667,1667,1667' && result.values.join(',') === '1667,1667,1667', JSON.stringify({ header: result.header, values: result.values }));
+    check('each metric label appears once in the table', result.labels.join('|') === 'Outbound Calls|Average Talk Time|% Call Notes', JSON.stringify(result.labels));
+    check('the KPI table is populated', result.patched === 6, String(result.patched));
+  });
 } finally {
   await browser.close();
   await server.close();

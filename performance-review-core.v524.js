@@ -4663,6 +4663,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       parserAudit:{version:'v52441-cell-alignment-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
     };
     window.previousReviewSnapshot=snapshot;
+    try{window.__priorReviewFileCacheV524104?.writeSnapshot?.(snapshot);}catch(_){ }
     try{window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:snapshot}));}catch(_){ }
     return snapshot;
   };
@@ -10225,7 +10226,7 @@ async function write(entry){
   const db=await open();
   await new Promise((resolve,reject)=>{
    const tx=db.transaction(STORE,'readwrite');
-   tx.objectStore(STORE).put({key:target,fileName:clean(entry.fileName)||'Previous Review',contentType:clean(entry.contentType),extension:clean(entry.extension),base64:String(entry.base64),cachedAt:Date.now()});
+   tx.objectStore(STORE).put({key:target,fileName:clean(entry.fileName)||'Previous Review',contentType:clean(entry.contentType),extension:clean(entry.extension),base64:String(entry.base64),snapshot:entry.snapshot||null,cachedAt:Date.now()});
    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('write aborted'));
   });
   db.close();return true;
@@ -10245,6 +10246,37 @@ async function read(target){
 }
 async function clear(){
  try{const db=await open();await new Promise((resolve,reject)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();return true;}catch(_){return false;}
+}
+// v524.106: the parsed prior-review KPI values are as important as the file itself.
+// Store them beside the cached document and replay them when the page reloads.
+async function writeSnapshot(snapshot){
+ try{
+  const target=key();
+  if(!target||!snapshot)return false;
+  const db=await open();
+  const existing=await new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readonly'),request=tx.objectStore(STORE).get(target);
+   request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);
+  });
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readwrite');
+   tx.objectStore(STORE).put({...(existing||{}),key:target,fileName:clean(snapshot.fileName)||clean(existing?.fileName)||'Previous Review',snapshot,cachedAt:Date.now()});
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('snapshot write aborted'));
+  });
+  db.close();return true;
+ }catch(error){console.warn('[prior review cache snapshot write]',error);return false;}
+}
+async function restoreSnapshot(){
+ try{
+  const current=window.previousReviewSnapshot;
+  if(current&&Object.keys(current.metrics||{}).length)return false;
+  const entry=await read();
+  if(!entry?.snapshot)return false;
+  window.previousReviewSnapshot=entry.snapshot;
+  window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:entry.snapshot}));
+  window.dispatchEvent(new CustomEvent('prior-review-snapshot-restored',{detail:{fileName:entry.snapshot.fileName||'',cachedAt:entry.cachedAt||0}}));
+  return true;
+ }catch(error){console.warn('[prior review cache snapshot restore]',error);return false;}
 }
 function decode(base64){
  let b64=String(base64||'').trim();const comma=b64.indexOf(',');
@@ -10294,7 +10326,12 @@ async function renderCached(){
  window.dispatchEvent(new CustomEvent('prior-review-cache-rendered',{detail:{fileName,cachedAt:entry.cachedAt}}));
  return true;
 }
-window.__priorReviewFileCacheV524104=Object.freeze({version:'v524.104',key,write,read,clear});
+window.__priorReviewFileCacheV524104=Object.freeze({version:'v524.106',key,write,read,clear,writeSnapshot,restoreSnapshot});
 window.__renderCachedPriorReviewV524104=renderCached;
+window.__restorePriorReviewSnapshotV524106=restoreSnapshot;
 window.addEventListener('review-selection-changed',()=>{window.__comparisonPreviewRendered=false;},{passive:true});
+const restoreCachedSnapshot=()=>{restoreSnapshot();};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restoreCachedSnapshot,{once:true});
+else setTimeout(restoreCachedSnapshot,0);
+document.addEventListener('change',event=>{if(event.target?.matches?.('#employee-name,#review-type'))setTimeout(restoreCachedSnapshot,0);},true);
 })();

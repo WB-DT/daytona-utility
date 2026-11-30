@@ -91,7 +91,7 @@ window.__kpiSnapshotV524100=snapshotLiveKpisV449;
 const kpiCellColorsV524105={EE:'166534',ME:'854d0e',BE:'991b1b'};
 function setKpiCellV449(cell,value,rating,ns){
  const doc=cell.ownerDocument,code=/^(EE|ME|BE)$/.test(rating)?rating:'',hex=kpiCellColorsV524105[code];
- while(cell.firstChild)cell.removeChild(cell.firstChild);
+ [...cell.children].forEach(child=>{if(child.localName!=='tcPr')cell.removeChild(child)});
  const paint=(run,bold)=>{if(!hex&&!bold)return;const props=doc.createElementNS(ns,'w:rPr');if(hex){const color=doc.createElementNS(ns,'w:color');color.setAttributeNS(ns,'w:val',hex);props.appendChild(color)}if(bold)props.appendChild(doc.createElementNS(ns,'w:b'));run.insertBefore(props,run.firstChild)};
  const valueRun=doc.createElementNS(ns,'w:r'),valueText=doc.createElementNS(ns,'w:t');
  valueText.textContent=clean(value)||'—';valueRun.appendChild(valueText);paint(valueRun,false);
@@ -100,7 +100,74 @@ function setKpiCellV449(cell,value,rating,ns){
  cell.appendChild(paragraph);
 }
 window.__setKpiCellColorV524105=setKpiCellV449;
-function applyLiveKpisToDocxV449(doc,ns,snapshot){if(!snapshot?.length)return 0;let patched=0;const direct=row=>[...row.children].filter(node=>node.localName==='tc'),text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' ')),cloneCell=(template)=>template.cloneNode(true),replaceCells=(row,template,count,writer)=>{direct(row).forEach(cell=>cell.remove());for(let index=0;index<count;index++){const cell=cloneCell(template);row.appendChild(cell);writer(cell,index)}};const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});const table=candidates[0];if(!table)return 0;const rows=[...table.children].filter(node=>node.localName==='tr'),rowText=rows.map(text),previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value)),currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));if(previousBand<0||currentBand<0)return 0;const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;const templates={previousBand:direct(rows[previousBand])[0],previousHeader:direct(previousHeader)[0],previousValue:direct(previousValues)[0],currentBand:direct(rows[currentBand])[0],currentHeader:direct(currentHeader)[0],currentValue:direct(currentValues)[0]};if(Object.values(templates).some(value=>!value))return 0;const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';replaceCells(rows[previousBand],templates.previousBand,snapshot.length,cell=>setText(cell,previousTitle));replaceCells(previousHeader,templates.previousHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(previousValues,templates.previousValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].previous,snapshot[index].previousRating,ns));replaceCells(rows[currentBand],templates.currentBand,snapshot.length,cell=>setText(cell,currentTitle));replaceCells(currentHeader,templates.currentHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(currentValues,templates.currentValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].current,snapshot[index].currentRating,ns));const grid=[...table.children].find(node=>node.localName==='tblGrid');if(grid){const template=[...grid.children].find(node=>node.localName==='gridCol');if(template){[...grid.children].forEach(node=>node.remove());for(let i=0;i<snapshot.length;i++)grid.appendChild(template.cloneNode(true))}}patched=snapshot.length*2;candidates.slice(1).forEach(extra=>extra.remove());return patched}
+window.__applyLiveKpisToDocxV524107=applyLiveKpisToDocxV449;
+// v524.107: the KPI block is rebuilt as one column per metric. The old rewrite cloned
+// the template cell (width 50% of the page) for every metric, so a 13-row review produced
+// a 13-column table whose cells summed to 650% of the page width and whose grid columns
+// were 100 twips wide; Word stretched it off the page and the table looked missing.
+// Cells and grid columns now share the page width, and band rows stay one merged cell.
+function applyLiveKpisToDocxV449(doc,ns,snapshot){
+ if(!snapshot?.length)return 0;
+ const children=(node,name)=>[...node.children].filter(child=>child.localName===name);
+ const text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' '));
+ const setWidth=(cell,percent)=>{
+  const props=children(cell,'tcPr')[0];
+  if(!props)return;
+  children(props,'tcW').forEach(node=>props.removeChild(node));
+  const width=doc.createElementNS(ns,'w:tcW');
+  width.setAttributeNS(ns,'w:type','pct');
+  width.setAttributeNS(ns,'w:w',String(percent));
+  props.insertBefore(width,props.firstChild);
+ };
+ const rebuild=(row,template,count,writer)=>{
+  children(row,'tc').forEach(cell=>row.removeChild(cell));
+  const width=Math.max(1,Math.round(5000/count));
+  for(let index=0;index<count;index++){const cell=template.cloneNode(true);setWidth(cell,width);writer(cell,index);row.appendChild(cell)}
+ };
+ const rebuildBand=(row,template,count,title)=>{
+  children(row,'tc').forEach(cell=>row.removeChild(cell));
+  const cell=template.cloneNode(true);
+  setText(cell,title);
+  setWidth(cell,5000);
+  const props=children(cell,'tcPr')[0];
+  if(props){
+   children(props,'gridSpan').forEach(node=>props.removeChild(node));
+   const span=doc.createElementNS(ns,'w:gridSpan');
+   span.setAttributeNS(ns,'w:val',String(count));
+   props.appendChild(span);
+  }
+  row.appendChild(cell);
+ };
+ const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});
+ const table=candidates[0];
+ if(!table)return 0;
+ const rows=children(table,'tr'),rowText=rows.map(text);
+ const previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value));
+ const currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));
+ if(previousBand<0||currentBand<0)return 0;
+ const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];
+ if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;
+ const templates={previousBand:children(rows[previousBand],'tc')[0],previousHeader:children(previousHeader,'tc')[0],previousValue:children(previousValues,'tc')[0],currentBand:children(rows[currentBand],'tc')[0],currentHeader:children(currentHeader,'tc')[0],currentValue:children(currentValues,'tc')[0]};
+ if(Object.values(templates).some(value=>!value))return 0;
+ const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';
+ rebuildBand(rows[previousBand],templates.previousBand,snapshot.length,previousTitle);
+ rebuild(previousHeader,templates.previousHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));
+ rebuild(previousValues,templates.previousValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].previous,snapshot[index].previousRating,ns));
+ rebuildBand(rows[currentBand],templates.currentBand,snapshot.length,currentTitle);
+ rebuild(currentHeader,templates.currentHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));
+ rebuild(currentValues,templates.currentValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].current,snapshot[index].currentRating,ns));
+ const grid=children(table,'tblGrid')[0];
+ if(grid){
+  const template=children(grid,'gridCol')[0];
+  if(template){
+   const width=Math.max(200,Math.floor(9360/snapshot.length));
+   children(grid,'gridCol').forEach(node=>grid.removeChild(node));
+   for(let index=0;index<snapshot.length;index++){const column=template.cloneNode(true);column.setAttributeNS(ns,'w:w',String(width));grid.appendChild(column)}
+  }
+ }
+ candidates.slice(1).forEach(extra=>extra.remove());
+ return snapshot.length*2;
+}
 
 const ratingArrows={EE:'↑',ME:'→',BE:'↓'};
 function stageKpiRatingCells(){const undo=[];document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{for(const period of ['previous','current']){const select=row.querySelector(period==='previous'?'.sbs-parsed-rating':'.sbs-current-rating'),code=clean(select?.value).toUpperCase();if(!select||!/^(EE|ME|BE)$/.test(code))continue;const option=select.selectedOptions?.[0],cell=row.cells?.[period==='previous'?1:3],value=clean(cell?.querySelector('input,textarea')?.value||cell?.textContent)||'—';if(!option)continue;const old=option.textContent;option.textContent=`${value} ${ratingArrows[code]} (${code})`;undo.push(()=>option.textContent=old)}});return()=>undo.reverse().forEach(fn=>fn())}
