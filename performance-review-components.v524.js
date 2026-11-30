@@ -25,7 +25,8 @@ function context(){return`${period()}|${canonicalName(employee())}`}
 function mode(){return sessionStorage.getItem(MODE_KEY)==='total'?'total':'daily-average'}
 function setMode(next){next=next==='daily-average'?'daily-average':'total';sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const average=next==='daily-average';b.setAttribute('aria-pressed',String(average));b.innerHTML=average?'<i aria-hidden="true" class="fas fa-calculator"></i> Use Monthly Totals':'<i aria-hidden="true" class="fas fa-calculator"></i> Use Daily Averages'}return next}
 function rows(){return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')]}
-function rowLabel(row){return clean(row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row.cells?.[0]?.textContent)}
+var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
+function rowLabel(row){return kpiLabelV524100(row)}
 function currentInput(row){return row.querySelector('.sbs-current-value')}
 function findRow(re){return rows().find(row=>re.test(rowLabel(row)))}
 function setValue(re,value,source='dataverse-avaya'){const row=findRow(re);if(!row)return false;const input=currentInput(row);if(!input||input.dataset.userEdited==='true'||input.dataset.currentSource==='manager')return false;const raw=clean(value);if(!raw)return false;const display=zeroLike(raw)?'—':raw;input.value=display;input.setAttribute('value',display);input.placeholder='';input.dataset.sourceValue=raw;input.dataset.effectiveValue=display;input.dataset.currentSource=source;input.dataset.userEdited='false';delete input.dataset.managerValue;delete input.dataset.dirty;return true}
@@ -64,19 +65,21 @@ document.documentElement.dataset.kpiController='v399-single-controller';
 
 
 /* ===== source-script: v429-docx-xml-authority ===== */
+var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
 (()=>{'use strict';if(window.__v429DocxXmlAuthority)return;window.__v429DocxXmlAuthority=true;
 const MASTHEAD='WB Mason | Daytona One on One / End of Month Document';
 const AVAILABILITY='Availability Per Shift Total Working Days / Days Worked / Average Hours';
 const v449Arrows={EE:'↑',ME:'→',BE:'↓'};
 function v449Key(value){return clean(value).toLowerCase().replace(/%/g,' percent ').replace(/[^a-z0-9]+/g,' ').trim()}
-function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=clean(row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.textContent||row.cells?.[0]?.textContent);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
+function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
+window.__kpiSnapshotV524100=snapshotLiveKpisV449;
 function setKpiCellV449(cell,value,rating,ns){while(cell.firstChild)cell.removeChild(cell.firstChild);const p=cell.ownerDocument.createElementNS(ns,'w:p'),r=cell.ownerDocument.createElementNS(ns,'w:r'),t=cell.ownerDocument.createElementNS(ns,'w:t');t.textContent=clean(value)||'—';r.appendChild(t);if(/^(EE|ME|BE)$/.test(rating)){const br=cell.ownerDocument.createElementNS(ns,'w:br'),rt=cell.ownerDocument.createElementNS(ns,'w:t');rt.textContent=` ${v449Arrows[rating]} (${rating})`;r.append(br,rt)}p.appendChild(r);cell.appendChild(p)}
 function applyLiveKpisToDocxV449(doc,ns,snapshot){if(!snapshot?.length)return 0;let patched=0;const direct=row=>[...row.children].filter(node=>node.localName==='tc'),text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' ')),cloneCell=(template)=>template.cloneNode(true),replaceCells=(row,template,count,writer)=>{direct(row).forEach(cell=>cell.remove());for(let index=0;index<count;index++){const cell=cloneCell(template);row.appendChild(cell);writer(cell,index)}};const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});const table=candidates[0];if(!table)return 0;const rows=[...table.children].filter(node=>node.localName==='tr'),rowText=rows.map(text),previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value)),currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));if(previousBand<0||currentBand<0)return 0;const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;const templates={previousBand:direct(rows[previousBand])[0],previousHeader:direct(previousHeader)[0],previousValue:direct(previousValues)[0],currentBand:direct(rows[currentBand])[0],currentHeader:direct(currentHeader)[0],currentValue:direct(currentValues)[0]};if(Object.values(templates).some(value=>!value))return 0;const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';replaceCells(rows[previousBand],templates.previousBand,snapshot.length,cell=>setText(cell,previousTitle));replaceCells(previousHeader,templates.previousHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(previousValues,templates.previousValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].previous,snapshot[index].previousRating,ns));replaceCells(rows[currentBand],templates.currentBand,snapshot.length,cell=>setText(cell,currentTitle));replaceCells(currentHeader,templates.currentHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(currentValues,templates.currentValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].current,snapshot[index].currentRating,ns));const grid=[...table.children].find(node=>node.localName==='tblGrid');if(grid){const template=[...grid.children].find(node=>node.localName==='gridCol');if(template){[...grid.children].forEach(node=>node.remove());for(let i=0;i<snapshot.length;i++)grid.appendChild(template.cloneNode(true))}}patched=snapshot.length*2;candidates.slice(1).forEach(extra=>extra.remove());return patched}
 
 const ratingArrows={EE:'↑',ME:'→',BE:'↓'};
 function stageKpiRatingCells(){const undo=[];document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{for(const period of ['previous','current']){const select=row.querySelector(period==='previous'?'.sbs-parsed-rating':'.sbs-current-rating'),code=clean(select?.value).toUpperCase();if(!select||!/^(EE|ME|BE)$/.test(code))continue;const option=select.selectedOptions?.[0],cell=row.cells?.[period==='previous'?1:3],value=clean(cell?.querySelector('input,textarea')?.value||cell?.textContent)||'—';if(!option)continue;const old=option.textContent;option.textContent=`${value} ${ratingArrows[code]} (${code})`;undo.push(()=>option.textContent=old)}});return()=>undo.reverse().forEach(fn=>fn())}
 const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
-function availability(){const row=[...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(r=>/availability per shift/i.test(clean(r.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||r.cells?.[0]?.textContent)));const prev=clean(row?.cells?.[1]?.querySelector('input,textarea')?.value||row?.cells?.[1]?.textContent)||'—',current=clean(row?.cells?.[3]?.querySelector('input,textarea')?.value||row?.cells?.[3]?.textContent)||'—';return{previous:prev,current}}
+function availability(){const row=[...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(r=>/availability per shift/i.test(kpiLabelV524100(r)));const prev=clean(row?.cells?.[1]?.querySelector('input,textarea')?.value||row?.cells?.[1]?.textContent)||'—',current=clean(row?.cells?.[3]?.querySelector('input,textarea')?.value||row?.cells?.[3]?.textContent)||'—';return{previous:prev,current}}
 function textOf(node){return clean([...node.getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main','t')].map(n=>n.textContent).join(' '))}
 function setText(cell,value){const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main',texts=[...cell.getElementsByTagNameNS(ns,'t')];if(texts.length){texts[0].textContent=value;texts.slice(1).forEach(n=>n.textContent='')}else{const p=cell.ownerDocument.createElementNS(ns,'w:p'),r=cell.ownerDocument.createElementNS(ns,'w:r'),t=cell.ownerDocument.createElementNS(ns,'w:t');t.textContent=value;r.appendChild(t);p.appendChild(r);cell.appendChild(p)}}
 function styleShiftTypeStatusesV52424(doc,ns){
@@ -151,6 +154,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 
 
 /* ===== source-script: v439-single-renderer-authority ===== */
+var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
 (()=>{'use strict';if(window.PerformanceReviewWorkflow?.version==='v439')return;
 const legacy={
  buildSummaryPreview:typeof window.__legacyV439BuildSummaryPreview==='function'?window.__legacyV439BuildSummaryPreview:null,
@@ -184,7 +188,7 @@ document.documentElement.dataset.workflowController='v439-single-renderer-author
 const MODE_KEY='performanceReview.kpiAggregationMode.v399',clean=v=>String(v??'').replace(/\s+/g,' ').trim();
 const mode=()=>sessionStorage.getItem(MODE_KEY)==='total'?'total':'daily-average';
 const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')];
-const label=row=>clean(row?.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row?.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.textContent||row?.cells?.[0]?.textContent);
+const label=row=>kpiLabelV524100(row);
 const input=row=>row?.querySelector('.sbs-current-value')||row?.cells?.[3]?.querySelector('input,textarea');
 const find=pattern=>rows().find(row=>pattern.test(label(row)));
 const toSeconds=value=>{const raw=clean(value);let m=raw.match(/^(\d+):(\d{1,2}):(\d{1,2})$/);if(m)return +m[1]*3600 + +m[2]*60 + +m[3];m=raw.match(/^(\d+):(\d{1,2})$/);if(m)return +m[1]*60 + +m[2];const n=Number(raw);return Number.isFinite(n)?Math.round(n*60):0};
@@ -205,25 +209,6 @@ function install(){const aggregation=window.__v416Aggregation,renderer=window.__
 function boot(){if(!install())setTimeout(boot,100)}
 window.applyKpiModeV456=apply;window.auditKpiModeV456=()=>({installed:!!window.__v416Aggregation?.__v456Wrapped,mode:mode(),button:clean(document.getElementById('sbs-aggregation-mode')?.textContent),last:window.__v456Last||null,values:rows().map(row=>({label:label(row),value:clean(input(row)?.value),source:input(row)?.dataset.currentSource||''}))});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
-})();
-
-
-/* ===== source-script: v461-kpi-renderer-bootstrap ===== */
-(()=>{'use strict';
-const grid=()=>document.querySelector('#page2-sbs-grid');
-const body=()=>grid()?.querySelector('tbody');
-const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
-let baseline=null;
-function cloneLiveRow(row){const clone=row.cloneNode(true),from=[...row.querySelectorAll('input,textarea,select')],to=[...clone.querySelectorAll('input,textarea,select')];from.forEach((el,i)=>{if(!to[i])return;to[i].value=el.value;if(el.tagName==='INPUT'||el.tagName==='TEXTAREA')to[i].setAttribute('value',el.value);if(el.tagName==='SELECT')[...to[i].options].forEach(o=>o.selected=o.value===el.value)});return clone}
-function captureBaseline(){const b=body();if(b&&!baseline)baseline=[...b.children].map(cloneLiveRow);return !!baseline}
-function notify(source){window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source}}));return{ok:true,source,rowCount:body()?.children.length||0}}
-function wire(row){const remove=row.querySelector('.sbs-remove-row,[data-action="remove-kpi"]');if(remove&&!remove.dataset.v461Wired){remove.dataset.v461Wired='true';remove.addEventListener('click',e=>{if(window.KpiTableApi)return;e.preventDefault();row.remove();notify('v461-remove')})}return row}
-function addManual(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');const key='manual-v461-'+Date.now();const row=document.createElement('tr');row.dataset.columnKey=key;row.dataset.manualKpi='true';row.innerHTML='<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" placeholder="KPI / Measure" aria-label="KPI or measure"></td><td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" placeholder="Previous value" aria-label="Previous value"></td><td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'"><option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option></select></td><td><input class="sbs-current-value" type="text" value="" placeholder="enter value..." data-value-key="'+key+'" autocomplete="off"></td><td><select class="sbs-current-rating" data-rating-key="current:'+key+'"><option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option></select></td><td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+key+'" aria-label="Remove manual KPI row" title="Remove this row"><span class="sbs-remove-text">Remove</span></button></td>';b.appendChild(wire(row));row.querySelector('.sbs-kpi-label-input')?.focus();notify('v461-add-manual');return{ok:true,key,rowCount:b.children.length}}
-function restoreRows(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');if(!baseline)captureBaseline();b.replaceChildren(...baseline.map(r=>wire(cloneLiveRow(r))));window.__removedSideBySideKeys?.clear?.();return notify('v461-restore')}
-function refresh(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');[...b.children].forEach(wire);return notify('v461-refresh')}
-function install(){if(!grid()||!body())return false;captureBaseline();const existing=window.__v415KpiRenderer||{};window.__v415KpiRenderer={refresh:typeof existing.refresh==='function'?existing.refresh.bind(existing):refresh,restoreRows:typeof existing.restoreRows==='function'?existing.restoreRows.bind(existing):restoreRows,addManual:typeof existing.addManual==='function'?existing.addManual.bind(existing):addManual,__v461Bootstrap:true};notify('v461-renderer-initialized');return true}
-let attempts=0;function start(){if(install())return;if(++attempts<240)setTimeout(start,25);else window.dispatchEvent(new CustomEvent('kpi-renderer-failed',{detail:{source:'v461',reason:'grid-unavailable'}}))}
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
 
 
@@ -372,16 +357,12 @@ function restoreRows(){
  // v524.98: restore only puts back the rows the user removed. Rebuilding the whole body wiped
  // typed values, rating paint and the data-* formatting markers on rows that never left, so the
  // rows already on screen are kept exactly as they are.
- const before=[...body.children];
- // Optional placeholder rows get a fresh random key on every render, so they are never kept by key:
- // the render's new placeholders replace them instead of being re-inserted beside them as duplicates.
- const isOptional=row=>/^optional-kpi-/.test(key(row));
- const keep=new Map(before.filter(row=>!isOptional(row)).map(row=>[key(row),row]));
+ const before=[...body.children],keep=new Map(before.map(row=>[key(row),row]));
  restoring=true;
  try{
   const result=renderer.restoreRows();normalizeRows();
-  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=isOptional(row)?null:keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
-  let index=0;for(const row of before){if(kept.has(row)||isOptional(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
+  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
+  let index=0;for(const row of before){if(kept.has(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
   body.replaceChildren(...ordered);
   paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();
   return{ok:true,mode:activeMode,rowCount:rows().length,result};

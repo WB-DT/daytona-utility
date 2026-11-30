@@ -6440,6 +6440,12 @@ function selectedRows(){
  return {selected,rows:rows.filter(r=>!removed.has(canonical(r.label)))};
 }
 let lastRenderedSignature='';
+// v524.100: write freshly rendered values onto a row node that is already on screen, so the same
+// KPI keeps its listeners, rating paint and any in-flight edit across a re-render.
+function copyKpiRowStateV524100(source,target){
+ const from=[...source.querySelectorAll('input,select,textarea')],to=[...target.querySelectorAll('input,select,textarea')];
+ from.forEach((el,index)=>{const into=to[index];if(!into)return;if('value' in into)into.value=el.value;for(const name of Object.keys(el.dataset))if(into.dataset[name]!==el.dataset[name])into.dataset[name]=el.dataset[name]});
+}
 function render(force=false,reason='auto'){
  const tableBody=document.querySelector('#page2-sbs-grid tbody');
  // v524.96: a blank table is always allowed to render. Second consecutive reviews blank the
@@ -6465,44 +6471,59 @@ function render(force=false,reason='auto'){
   if(source)source.textContent='No KPI table was parsed. Standard Power BI KPIs and three optional removable rows were added automatically.';
  }
  const options=value=>'<option value="">—</option>'+['EE','ME','BE'].map(v=>'<option value="'+v+'"'+(clean(value).toUpperCase()===v?' selected':'')+'>'+({EE:'EE',ME:'ME',BE:'BE'}[v])+'</option>').join('');
- // v524.99: capture manual rows before the rebuild wipes them; they are put back afterwards.
+ // v524.100: keep the row nodes already on screen for the same KPI instead of replacing the whole
+ // body, so listeners, rating paint and in-progress edits survive a re-render.
  snapshotManualKpiRowsV52499(body);
- body.innerHTML=rows.map(r=>{
-  const originalLabel=normalizeKpiLabel(r.label),key=r.extra?('optional-kpi-'+Math.random().toString(36).slice(2,9)):canonical(originalLabel),label=labelEdits.has(key)?labelEdits.get(key):originalLabel,parsed=normalizeParsedValue(label,r.prior),currentRaw=normalizeParsedValue(label,currentValueForPage2(label));
+ let optionalIndex=0;
+ const pieces=rows.map(r=>{
+  const originalLabel=normalizeKpiLabel(r.label),key=r.extra?('optional-kpi-'+(++optionalIndex)):canonical(originalLabel),label=labelEdits.has(key)?labelEdits.get(key):originalLabel,parsed=normalizeParsedValue(label,r.prior),currentRaw=normalizeParsedValue(label,currentValueForPage2(label));
   // v61: Parsed is previous-review history only. This Month is sourced from Power BI-backed live fields or a deliberate user edit.
   let currentValue=valueEdits.has(key)?valueEdits.get(key):currentRaw.value;
   if(key==='availability-per-shift'&&currentValue&&!/(?:^|\/)\s*[—-]\s*(?:\/|$)/.test(currentValue))valueEdits.set(key,currentValue);
   let previousValue=previousValueEdits.has(key)?previousValueEdits.get(key):parsed.value;if(/^availability per shift/i.test(label)){const raw=clean(previousValue);let m=raw.match(/^(\d{2})(\d{2})(\d{1,2}):(\d{2})(?::\d{2})?/);if(!m)m=raw.match(/^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{1,2}):(\d{2})(?::\d{2})?/);if(m){previousValue=`${m[1].padStart(2,'0')} / ${m[2].padStart(2,'0')} / ${m[3].padStart(2,'0')}:${m[4]}`;previousValueEdits.set(key,previousValue)}}
   const parsedRating=ratingEdits.has('parsed:'+key)?ratingEdits.get('parsed:'+key):parsed.rating;
   const currentRating=ratingEdits.has('current:'+key)?ratingEdits.get('current:'+key):(comparisonRating(label,parsed.value,currentValue)||currentRatingFor(label)||currentRaw.rating);
-  return '<tr data-column-key="'+esc(key)+'">'+
+  return {key,html:'<tr data-column-key="'+esc(key)+'">'+
    '<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(label)+'" placeholder="'+esc(r.placeholder||'KPI / Measure')+'" aria-label="Editable KPI or measure" data-label-key="'+esc(key)+'"></td>'+
    '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Previous value" aria-label="Editable last month value" data-previous-key="'+esc(key)+'"></td>'+
    '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'">'+options(parsedRating)+'</select></td>'+
    '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="enter value..." data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
    '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'">'+options(currentRating)+'</select></td>'+
-   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>';
- }).join('');
+   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>'};
+ });
+ const existing=new Map([...body.children].map(row=>[row.dataset.columnKey,row]).filter(item=>item[0]));
+ const holder=document.createElement('tbody');
+ holder.innerHTML=pieces.map(piece=>piece.html).join('');
+ const rendered=[...holder.children];
+ body.replaceChildren(...pieces.map((piece,index)=>{
+  const kept=existing.get(piece.key);
+  if(!kept)return rendered[index];
+  copyKpiRowStateV524100(rendered[index],kept);
+  return kept;
+ }));
  function syncPage3Row(row,field,value){
   const id=row?.dataset?.columnKey;if(!id)return;
   if(window.KPIState?.update)window.KPIState.update(id,{[field]:value});
   window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;
   window.dispatchEvent(new CustomEvent('review-file-composition-changed',{detail:{source:'all-kpi-column-edit',id,field}}));
  }
- body.querySelectorAll('[data-label-key]').forEach(el=>el.addEventListener('input',()=>{labelEdits.set(el.dataset.labelKey,el.value);syncPage3Row(el.closest('tr'),'label',el.value);},{passive:true}));
- body.querySelectorAll('[data-previous-key]').forEach(el=>el.addEventListener('input',()=>{previousValueEdits.set(el.dataset.previousKey,el.value);syncPage3Row(el.closest('tr'),'previous',el.value);},{passive:true}));
- body.querySelectorAll('[data-value-key]').forEach(el=>el.addEventListener('input',()=>{
-  valueEdits.set(el.dataset.valueKey,el.value);
-  const row=el.closest('tr'),parsedValue=clean(row?.querySelector('.sbs-parsed-value-input')?.value),rating=row?.querySelector('.sbs-current-rating');
-  syncPage3Row(row,'current',el.value);
-  if(rating&&!ratingEdits.has('current:'+el.dataset.valueKey)){
-   const auto=comparisonRating(row?.querySelector('.sbs-kpi-label-input')?.value,parsedValue,el.value);
-   if(auto){rating.value=auto;syncSideBySideRatingStyle(rating);ratingEdits.set('current:'+el.dataset.valueKey,auto);syncPage3Row(row,'currentRating',auto)}
-  }
- },{passive:true}));
- body.querySelectorAll('.sbs-kpi-label-input,.sbs-parsed-value-input,.sbs-parsed-rating,.sbs-current-value,.sbs-current-rating').forEach(function(control){control.disabled=false;control.readOnly=false;control.removeAttribute('disabled');control.removeAttribute('readonly');control.tabIndex=0;control.style.pointerEvents='auto';});
+ body.querySelectorAll(':scope > tr:not([data-kpi-wired])').forEach(row=>{
+  row.dataset.kpiWired='true';
+  const label=row.querySelector('[data-label-key]');if(label)label.addEventListener('input',()=>{labelEdits.set(label.dataset.labelKey,label.value);syncPage3Row(row,'label',label.value)},{passive:true});
+  const previous=row.querySelector('[data-previous-key]');if(previous)previous.addEventListener('input',()=>{previousValueEdits.set(previous.dataset.previousKey,previous.value);syncPage3Row(row,'previous',previous.value)},{passive:true});
+  const value=row.querySelector('[data-value-key]');if(value)value.addEventListener('input',()=>{
+   valueEdits.set(value.dataset.valueKey,value.value);
+   const parsedValue=clean(row.querySelector('.sbs-parsed-value-input')?.value),rating=row.querySelector('.sbs-current-rating');
+   syncPage3Row(row,'current',value.value);
+   if(rating&&!ratingEdits.has('current:'+value.dataset.valueKey)){
+    const auto=comparisonRating(row.querySelector('.sbs-kpi-label-input')?.value,parsedValue,value.value);
+    if(auto){rating.value=auto;syncSideBySideRatingStyle(rating);ratingEdits.set('current:'+value.dataset.valueKey,auto);syncPage3Row(row,'currentRating',auto)}
+   }
+  },{passive:true});
+  row.querySelectorAll('.sbs-kpi-label-input,.sbs-parsed-value-input,.sbs-parsed-rating,.sbs-current-value,.sbs-current-rating').forEach(function(control){control.disabled=false;control.readOnly=false;control.removeAttribute('disabled');control.removeAttribute('readonly');control.tabIndex=0;control.style.pointerEvents='auto';});
+ });
  syncAllSideBySideRatings(body);
- body.querySelectorAll('[data-remove-key]').forEach(btn=>btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();validate()}));
+ body.querySelectorAll('[data-remove-key]:not([data-remove-wired])').forEach(btn=>{btn.dataset.removeWired='true';btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();validate()})});
  appendManualKpiRowsV52499(body);
  if(source)source.textContent=selected?'Loaded automatically from "'+clean(selected.heading||'This month')+'" on PDF page '+(selected.page||'—')+'. '+rows.length+' KPI rows.':'Showing '+rows.length+' KPI rows from parsed Flow data. The PDF viewer is optional.';
 }
@@ -6591,6 +6612,33 @@ function syncAllSideBySideRatings(root){(root||document).querySelectorAll('#page
 // used to drop it for good. Remember each manual row and re-create it after the rebuild; Restore
 // Rows clears the removed-row keys first, so a removed manual row returns with its values.
 const manualKpiRowsV52499=new Map();
+// v524.100: manual rows survive a reload (Start Over / Reset local data reload the page). The
+// registry is session-scoped, so a new browser session still starts with none.
+const MANUAL_KPI_STORE='performanceReview.manualKpiRows.v524100';
+// Employee identity only: the review-type/period fields are blanked by some re-render paths, and a
+// momentarily empty field must never look like a different review.
+function reviewKeyV524100(){const value=id=>String(document.getElementById(id)?.value||'').trim();const key=value('employee-id')+'|'+value('employee-name');return key==='|'?'':key}
+function saveManualKpiRowsV524100(){try{sessionStorage.setItem(MANUAL_KPI_STORE,JSON.stringify({review:reviewKeyV524100(),rows:[...manualKpiRowsV52499.values()]}))}catch(_){}}
+// v524.100: the row elements are the source of truth while the row is on screen. Capture from the
+// elements the listener already holds: querying the table is unreliable because the table is moved
+// between panels (and re-rendered) while the user types.
+function syncManualKpiStateV524100(key,label,previous,current,ratings){
+ const state=manualKpiRowsV52499.get(key)||{key};
+ state.key=key;state.label=label?.value||'';state.previous=previous?.value||'';state.current=current?.value||'';
+ state.previousRating=ratings?.[0]?.value||'';state.currentRating=ratings?.[1]?.value||'';
+ manualKpiRowsV52499.set(key,state);saveManualKpiRowsV524100();
+}
+// Rows are only restored for the review they were typed into: switching employee starts clean, so a
+// stale row can never leak into somebody else's review.
+let pendingManualRowsV524100=null;
+function loadManualKpiRowsV524100(){try{const saved=JSON.parse(sessionStorage.getItem(MANUAL_KPI_STORE)||'null');if(saved&&Array.isArray(saved.rows))pendingManualRowsV524100=saved}catch(_){pendingManualRowsV524100=null}}
+function applyPendingManualKpiRowsV524100(){
+ const saved=pendingManualRowsV524100;if(!saved)return;
+ pendingManualRowsV524100=null;
+ if(saved.review!==reviewKeyV524100()||manualKpiRowsV52499.size)return;
+ saved.rows.forEach(state=>{if(state&&state.key)manualKpiRowsV52499.set(state.key,state)});
+}
+loadManualKpiRowsV524100();
 function snapshotManualKpiRowsV52499(body){
  body.querySelectorAll('tr[data-manual-kpi="true"]').forEach(row=>{
   const key=row.dataset.columnKey;if(!key)return;
@@ -6601,6 +6649,7 @@ function snapshotManualKpiRowsV52499(body){
    previousRating:row.querySelector('.sbs-parsed-rating')?.value||'',
    currentRating:row.querySelector('.sbs-current-rating')?.value||''});
  });
+ saveManualKpiRowsV524100();
 }
 function createManualKpiRowV52499(state){
  const key=state.key,row=document.createElement('tr');
@@ -6629,16 +6678,39 @@ function createManualKpiRowV52499(state){
  row.querySelector('.sbs-remove-row')?.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys?.add?.(key);row.remove();validate()});
  return row;
 }
+let manualRowsOwnerV524100='';
 function appendManualKpiRowsV52499(body){
+ // Switching employee / review type starts a different review: drop the previous reviewer's rows.
+ const owner=reviewKeyV524100();
+ if(owner&&manualRowsOwnerV524100&&owner!==manualRowsOwnerV524100){
+  manualKpiRowsV52499.clear();pendingManualRowsV524100=null;
+  try{sessionStorage.removeItem(MANUAL_KPI_STORE)}catch(_){}
+ }
+ if(owner)manualRowsOwnerV524100=owner;
+ applyPendingManualKpiRowsV524100();
  manualKpiRowsV52499.forEach((state,key)=>{if(!window.__removedSideBySideKeys?.has?.(key))body.appendChild(createManualKpiRowV52499(state))});
 }
 // v524.99: Start Over / a new review clears this registry, so the next review starts with no manual rows.
-window.__clearManualKpiRowsV52499=()=>{manualKpiRowsV52499.clear();document.querySelectorAll('#page2-sbs-grid tbody tr[data-manual-kpi="true"]').forEach(row=>row.remove())};
+// v524.100: capture manual-row edits through one delegated listener. The table (and its rows) is
+// moved and cloned between panels, so per-row listeners miss edits made to the copy on screen.
+['input','change'].forEach(type=>document.addEventListener(type,event=>{
+ // composedPath(): the table can live inside a shadow root, where document-level events are
+ // retargeted to the host and a plain closest() lookup would not find the row.
+ const path=typeof event.composedPath==='function'?event.composedPath():[];
+ const row=path.find(node=>node?.matches?.('tr[data-manual-kpi="true"]'))||event.target?.closest?.('tr[data-manual-kpi="true"]');
+ if(!row||row.isConnected===false)return;
+ // A stale copy of the table can still emit change events after its review was cleared; only sync
+ // keys the current review knows about.
+ const key=row.dataset.columnKey;if(!key||!manualKpiRowsV52499.has(key))return;
+ syncManualKpiStateV524100(key,row.querySelector('.sbs-kpi-label-input'),row.querySelector('.sbs-parsed-value-input'),row.querySelector('.sbs-current-value'),[row.querySelector('.sbs-parsed-rating'),row.querySelector('.sbs-current-rating')]);
+},{passive:true,capture:true}));
+window.__clearManualKpiRowsV52499=()=>{manualKpiRowsV52499.clear();try{sessionStorage.removeItem(MANUAL_KPI_STORE)}catch(_){}document.querySelectorAll('tr[data-manual-kpi="true"]').forEach(row=>row.remove())};
 function addManualSideBySideRow(){
  const body=document.querySelector('#page2-sbs-grid tbody');
  if(!body)return false;
  const state={key:'manual-kpi-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),label:'',previous:'',current:'',previousRating:'',currentRating:''};
  manualKpiRowsV52499.set(state.key,state);
+ saveManualKpiRowsV524100();
  const row=createManualKpiRowV52499(state);
  body.appendChild(row);
  row.querySelector('.sbs-kpi-label-input')?.focus();
