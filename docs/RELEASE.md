@@ -24,8 +24,13 @@ minute or two — there is no staging environment, so validation happens before 
 3. **Validate a branch without publishing** — run the *Candidate check* workflow
    (Actions → Candidate check → Run workflow) on the branch or commit. It runs the same checks and
    never deploys.
-4. Merge and push to `main`. The *Portal checks* workflow runs on the push; Pages rebuilds in
-   parallel.
+4. Merge and push to `main`. The *Portal checks* workflow runs on the push, and `static.yml`
+   deploys only after its own `checks` job passes.
+
+> **Pages source:** the repository currently publishes from the `main` branch, and a branch-source
+> Pages build deploys on every push without consulting workflows. Until Pages is switched to
+> **Settings → Pages → Source: GitHub Actions**, the checks report on a push but cannot hold a
+> deployment back. Switch the source and `static.yml` becomes the gate.
 
 ## After the push
 
