@@ -88,7 +88,18 @@ const v449Arrows={EE:'↑',ME:'→',BE:'↓'};
 function v449Key(value){return clean(value).toLowerCase().replace(/%/g,' percent ').replace(/[^a-z0-9]+/g,' ').trim()}
 function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
 window.__kpiSnapshotV524100=snapshotLiveKpisV449;
-function setKpiCellV449(cell,value,rating,ns){while(cell.firstChild)cell.removeChild(cell.firstChild);const p=cell.ownerDocument.createElementNS(ns,'w:p'),r=cell.ownerDocument.createElementNS(ns,'w:r'),t=cell.ownerDocument.createElementNS(ns,'w:t');t.textContent=clean(value)||'—';r.appendChild(t);if(/^(EE|ME|BE)$/.test(rating)){const br=cell.ownerDocument.createElementNS(ns,'w:br'),rt=cell.ownerDocument.createElementNS(ns,'w:t');rt.textContent=` ${v449Arrows[rating]} (${rating})`;r.append(br,rt)}p.appendChild(r);cell.appendChild(p)}
+const kpiCellColorsV524105={EE:'166534',ME:'854d0e',BE:'991b1b'};
+function setKpiCellV449(cell,value,rating,ns){
+ const doc=cell.ownerDocument,code=/^(EE|ME|BE)$/.test(rating)?rating:'',hex=kpiCellColorsV524105[code];
+ while(cell.firstChild)cell.removeChild(cell.firstChild);
+ const paint=(run,bold)=>{if(!hex&&!bold)return;const props=doc.createElementNS(ns,'w:rPr');if(hex){const color=doc.createElementNS(ns,'w:color');color.setAttributeNS(ns,'w:val',hex);props.appendChild(color)}if(bold)props.appendChild(doc.createElementNS(ns,'w:b'));run.insertBefore(props,run.firstChild)};
+ const valueRun=doc.createElementNS(ns,'w:r'),valueText=doc.createElementNS(ns,'w:t');
+ valueText.textContent=clean(value)||'—';valueRun.appendChild(valueText);paint(valueRun,false);
+ const paragraph=doc.createElementNS(ns,'w:p');paragraph.appendChild(valueRun);
+ if(code){const ratingRun=doc.createElementNS(ns,'w:r'),breakRun=doc.createElementNS(ns,'w:br'),ratingText=doc.createElementNS(ns,'w:t');ratingText.textContent=` ${v449Arrows[code]} (${code})`;ratingRun.appendChild(breakRun);ratingRun.appendChild(ratingText);paint(ratingRun,true);paragraph.appendChild(ratingRun)}
+ cell.appendChild(paragraph);
+}
+window.__setKpiCellColorV524105=setKpiCellV449;
 function applyLiveKpisToDocxV449(doc,ns,snapshot){if(!snapshot?.length)return 0;let patched=0;const direct=row=>[...row.children].filter(node=>node.localName==='tc'),text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' ')),cloneCell=(template)=>template.cloneNode(true),replaceCells=(row,template,count,writer)=>{direct(row).forEach(cell=>cell.remove());for(let index=0;index<count;index++){const cell=cloneCell(template);row.appendChild(cell);writer(cell,index)}};const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});const table=candidates[0];if(!table)return 0;const rows=[...table.children].filter(node=>node.localName==='tr'),rowText=rows.map(text),previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value)),currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));if(previousBand<0||currentBand<0)return 0;const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;const templates={previousBand:direct(rows[previousBand])[0],previousHeader:direct(previousHeader)[0],previousValue:direct(previousValues)[0],currentBand:direct(rows[currentBand])[0],currentHeader:direct(currentHeader)[0],currentValue:direct(currentValues)[0]};if(Object.values(templates).some(value=>!value))return 0;const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';replaceCells(rows[previousBand],templates.previousBand,snapshot.length,cell=>setText(cell,previousTitle));replaceCells(previousHeader,templates.previousHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(previousValues,templates.previousValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].previous,snapshot[index].previousRating,ns));replaceCells(rows[currentBand],templates.currentBand,snapshot.length,cell=>setText(cell,currentTitle));replaceCells(currentHeader,templates.currentHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(currentValues,templates.currentValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].current,snapshot[index].currentRating,ns));const grid=[...table.children].find(node=>node.localName==='tblGrid');if(grid){const template=[...grid.children].find(node=>node.localName==='gridCol');if(template){[...grid.children].forEach(node=>node.remove());for(let i=0;i<snapshot.length;i++)grid.appendChild(template.cloneNode(true))}}patched=snapshot.length*2;candidates.slice(1).forEach(extra=>extra.remove());return patched}
 
 const ratingArrows={EE:'↑',ME:'→',BE:'↓'};
@@ -153,13 +164,63 @@ function removeUncheckedReportTablesV52431(doc,ns,selection){
  });
  return result;
 }
+// v524.102: exports were arriving with the title block repeated (template heading plus the inserted
+// masthead), which shrank the KPI tables below it. Collapse adjacent duplicate heading paragraphs and
+// make sure every table keeps the full page width.
+function hasDocumentTitleV524102(body,ns){
+ const titlePattern=/END OF MONTH|PERFORMANCE ACTION PLAN|ONE ON ONE|WB MASON/i;
+ let seen=0;
+ for(const node of [...body.children]){
+  if(node.localName!=='p')continue;
+  const text=clean(textOf(node));
+  if(!text)continue;
+  if(titlePattern.test(text))return true;
+  if(++seen>=3)break;
+ }
+ return false;
+}
+function collapseDuplicateHeadingsV524102(doc,ns){
+ const body=doc.getElementsByTagNameNS(ns,'body')[0];if(!body)return 0;
+ let removed=0,previous='';
+ for(const node of [...body.children]){
+  if(node.localName!=='p'){previous='';continue}
+  const text=clean(textOf(node));
+  if(!text){previous='';continue}
+  if(text===previous&&text.length<=140){node.remove();removed++;continue}
+  previous=text;
+ }
+ return removed;
+}
+function ensureFullWidthTablesV524102(doc,ns){
+ const props=table=>[...table.children].find(child=>child.localName==='tblPr');
+ let fixed=0;
+ for(const table of doc.getElementsByTagNameNS(ns,'tbl')){
+  const tblPr=props(table);if(!tblPr)continue;
+  const widths=[...tblPr.children].filter(child=>child.localName==='tblW');
+  const width=widths[widths.length-1];
+  const type=width?.getAttributeNS(ns,'type'),value=Number(width?.getAttributeNS(ns,'w'));
+  const full=width&&((type==='pct'&&value>=100)||(type==='dxa'&&value>=9000)||value>=5000);
+  if(!full){
+   widths.forEach(node=>tblPr.removeChild(node));
+   const tblW=doc.createElementNS(ns,'w:tblW');
+   tblW.setAttributeNS(ns,'w:w','5000');tblW.setAttributeNS(ns,'w:type','pct');
+   tblPr.insertBefore(tblW,tblPr.firstChild);
+   fixed++;
+  }
+  if(![...tblPr.children].some(child=>child.localName==='tblLayout')){
+   const layout=doc.createElementNS(ns,'w:tblLayout');layout.setAttributeNS(ns,'w:type','autofit');tblPr.appendChild(layout);
+  }
+ }
+ return fixed;
+}
 function sanitizeDocumentXml(xml,v449Snapshot,reportSelection){const parser=new DOMParser(),doc=parser.parseFromString(xml,'application/xml'),ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main',body=doc.getElementsByTagNameNS(ns,'body')[0],a=availability(),optionalReports=removeUncheckedReportTablesV52431(doc,ns,reportSelection||{login:true,avaya:true});let tablesChanged=optionalReports.loginRemoved+optionalReports.avayaRemoved;
  [...doc.getElementsByTagNameNS(ns,'tbl')].forEach(table=>{const tableText=textOf(table);const obsolete=/Average Lunch/i.test(tableText)&&/Average Personal/i.test(tableText)&&/(?:Availability Per Shift|Days Worked|Average Hours)/i.test(tableText)&&!/\bInbound\b/i.test(tableText)&&!/\bOutbound\b/i.test(tableText)&&!/% Call Linking/i.test(tableText);if(obsolete){table.remove();tablesChanged++}});
- const allText=textOf(body);if(!allText.includes(MASTHEAD)){const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r'),t=doc.createElementNS(ns,'w:t');t.textContent=MASTHEAD;r.appendChild(t);p.appendChild(r);body.insertBefore(p,body.firstChild)}
+ const allText=textOf(body),ownTitle=hasDocumentTitleV524102(body,ns);let mastheadAdded=false;if(!allText.includes(MASTHEAD)&&!ownTitle){const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r'),t=doc.createElementNS(ns,'w:t');t.textContent=MASTHEAD;r.appendChild(t);p.appendChild(r);body.insertBefore(p,body.firstChild);mastheadAdded=true}
  const runs=[...doc.getElementsByTagNameNS(ns,'t')];for(let i=0;i<runs.length;i++){if(!/^Days Worked$/i.test(clean(runs[i].textContent)))continue;const avg=runs.slice(i+1,i+5).findIndex(n=>/^Average Hours$/i.test(clean(n.textContent)));if(avg<0)continue;const avgIndex=i+1+avg;runs[i].textContent=AVAILABILITY;runs[avgIndex].textContent='';const values=[];for(let k=avgIndex+1;k<runs.length&&values.length<2;k++){if(clean(runs[k].textContent))values.push(runs[k])}if(values[0])values[0].textContent=(tablesChanged===0?a.previous:a.current);if(values[1])values[1].textContent='';tablesChanged++}[...doc.getElementsByTagNameNS(ns,'tbl')].forEach(tbl=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headers=[...rows[0].children].filter(n=>n.localName==='tc').map(textOf),bad=headers.map((h,i)=>/^(?:Days Worked|Average Hours)$/i.test(clean(h))?i:-1).filter(i=>i>=0);bad.sort((a,b)=>b-a).forEach(index=>rows.forEach(row=>{const cells=[...row.children].filter(n=>n.localName==='tc');cells[index]?.remove()}))});
  const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(tbl=>{const x=textOf(tbl);return /Days Worked/i.test(x)&&/Average Hours/i.test(x)});
  candidates.forEach((tbl,tableIndex)=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headerCells=[...rows[0].children].filter(n=>n.localName==='tc'),labels=headerCells.map(textOf),day=labels.findIndex(x=>/^Days Worked$/i.test(x)),avg=labels.findIndex(x=>/^Average Hours$/i.test(x));if(day<0||avg<0)return;rows.forEach((row,rowIndex)=>{const cells=[...row.children].filter(n=>n.localName==='tc');if(!cells[day]||!cells[avg])return;if(rowIndex===0)setText(cells[day],AVAILABILITY);else setText(cells[day],tableIndex===0?a.previous:a.current);cells[avg].remove()});tablesChanged++});
- const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:true,patchedLiveKpis,shiftTypes,optionalReports}}
+ const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns),duplicateHeadings=collapseDuplicateHeadingsV524102(doc,ns),fullWidthTables=ensureFullWidthTablesV524102(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:mastheadAdded,patchedLiveKpis,shiftTypes,optionalReports,duplicateHeadings,fullWidthTables}}
+window.__sanitizeDocxXmlV524102=sanitizeDocumentXml;
 async function sanitize(blob,v449Snapshot,reportSelection){if(!(blob instanceof Blob))return blob;if(!window.JSZip)throw new Error('JSZip is unavailable for DOCX sanitization.');const zip=await window.JSZip.loadAsync(blob),file=zip.file('word/document.xml');if(!file)throw new Error('word/document.xml is missing.');const result=sanitizeDocumentXml(await file.async('string'),v449Snapshot,reportSelection);zip.file('word/document.xml',result.xml);const output=await zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',compression:'DEFLATE'});output.__v429Audit={tablesChanged:result.tablesChanged,optionalReports:result.optionalReports};return output}
 let installed=false,original=null;
 function install(){const candidate=window.exportCompletedReviewDocx;if(typeof candidate!=='function'||candidate.__v429Wrapped)return false;original=candidate;const wrapped=async function(){const v449Snapshot=snapshotLiveKpisV449(),reportSelection=optionalReportSelectionV52431(),restoreKpiCells=stageKpiRatingCells(),livePreview=document.getElementById('summary-preview'),previewSnapshot=livePreview?.innerHTML||'';let captured=null,capturedName='Performance Review.docx';const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;URL.createObjectURL=function(blob){if(blob instanceof Blob)captured=blob;return create.call(URL,blob)};HTMLAnchorElement.prototype.click=function(){if(this.download&&/\.docx$/i.test(this.download)){capturedName=this.download;return}return click.call(this)};try{const result=await original.apply(this,arguments);const source=captured||(result instanceof Blob?result:window.__reviewDocxBlob);const fixed=await sanitize(source,v449Snapshot,reportSelection);window.__reviewDocxBlob=fixed;window.__reviewDocxAttachment=fixed;const url=create.call(URL,fixed),a=document.createElement('a');a.href=url;a.download=capturedName;document.body.appendChild(a);click.call(a);a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);window.__v429LastExport={size:fixed.size,name:capturedName,tablesChanged:fixed.__v429Audit?.tablesChanged||0,liveKpis:v449Snapshot,optionalReports:fixed.__v429Audit?.optionalReports||null,reportSelection};window.__v449LastSnapshot=v449Snapshot;return fixed}finally{restoreKpiCells();URL.createObjectURL=create;HTMLAnchorElement.prototype.click=click;if(livePreview&&previewSnapshot)livePreview.innerHTML=previewSnapshot;requestAnimationFrame(()=>{window.syncCanonicalPage3KpisV445?.('post-export');window.removeOrphanKpiPreviewV447?.('post-export')})}};wrapped.__v429Wrapped=true;wrapped.__v429Original=original;window.exportCompletedReviewDocx=wrapped;window.generateCompletedReviewDocx=wrapped;installed=true;return true}

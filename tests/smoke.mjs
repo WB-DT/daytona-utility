@@ -278,6 +278,78 @@ try {
     check('live KPI rows are labelled in the snapshot', snapshot.some(item => item.label === 'Outbound Calls'), JSON.stringify(snapshot.map(item => item.label).slice(0, 4)));
     check('snapshot knows the row key', !!key, key);
   });
+
+  await run('DOCX sanitizer keeps one title and full-width KPI tables', async () => {
+    await portal();
+    const docx = await page.evaluate(() => {
+      const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const title = 'INSIDE SALES REP END OF MONTH &amp; PERFORMANCE ACTION PLAN';
+      const table = '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="3000"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>KPI / Measure</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>This Month</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+      const build = body => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${ns}"><w:body>${body}<w:sectPr/></w:body></w:document>`;
+      const withTitle = build(`<w:p><w:r><w:t>${title}</w:t></w:r></w:p><w:p><w:r><w:t>${title}</w:t></w:r></w:p>${table}`);
+      const withoutTitle = build(table);
+      const read = xml => {
+        const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+        const body = parsed.getElementsByTagNameNS(ns, 'body')[0];
+        const lines = [...body.children].filter(node => node.localName === 'p')
+          .map(node => [...node.getElementsByTagNameNS(ns, 't')].map(run => run.textContent).join('').trim()).filter(Boolean);
+        const tblW = body.getElementsByTagNameNS(ns, 'tblW')[0];
+        const layout = body.getElementsByTagNameNS(ns, 'tblLayout')[0];
+        return {
+          lines,
+          width: tblW ? `${tblW.getAttributeNS(ns, 'type')}:${tblW.getAttributeNS(ns, 'w')}` : '',
+          layout: layout ? layout.getAttributeNS(ns, 'type') : ''
+        };
+      };
+      const kept = window.__sanitizeDocxXmlV524102(withTitle, [], null);
+      const added = window.__sanitizeDocxXmlV524102(withoutTitle, [], null);
+      return { kept: { ...read(kept.xml), removed: kept.duplicateHeadings, masthead: kept.masthead }, added: { ...read(added.xml), masthead: added.masthead } };
+    });
+    const titles = docx.kept.lines.filter(line => /END OF MONTH/i.test(line));
+    check('the duplicate title is collapsed to one line', titles.length === 1 && docx.kept.removed === 1, JSON.stringify(docx.kept.lines));
+    check('no second masthead is stacked on top of an existing title', docx.kept.masthead === false && !docx.kept.lines.some(line => /Daytona One on One/i.test(line)), JSON.stringify(docx.kept.lines.slice(0, 3)));
+    check('the KPI table is widened to the full page', docx.kept.width === 'pct:5000' && docx.kept.layout === 'autofit', `${docx.kept.width} ${docx.kept.layout}`);
+    check('a document with no title still gets the masthead', docx.added.masthead === true && docx.added.lines[0] === 'WB Mason | Daytona One on One / End of Month Document', JSON.stringify(docx.added.lines.slice(0, 2)));
+  });
+
+  await run('the page 3 comparison modal reopens the cached prior review file', async () => {
+    await portal();
+    const result = await page.evaluate(async () => {
+      const cache = window.__priorReviewFileCacheV524104;
+      await cache.clear();
+      const cacheKey = cache.key();
+      const pdf = 'JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PC9UeXBlL0NhdGFsb2c+PgplbmRvYmoKdHJhaWxlcgo8PC9Sb290IDEgMCBSPj4KJSVFT0YK';
+      await cache.write({ key: cacheKey, fileName: 'September 2026 Review.pdf', extension: 'pdf', contentType: 'application/pdf', base64: pdf });
+      const stored = await cache.read();
+      window.__comparisonPreviewRendered = true;
+      document.getElementById('comparison-docx')?.replaceChildren();
+      document.getElementById('comparison-iframe')?.removeAttribute('src');
+      const opened = await window.runPendingComparisonPreview();
+      const iframe = document.getElementById('comparison-iframe');
+      return { storedBase64: !!stored?.base64, key: stored?.key || '', opened, src: iframe?.getAttribute('src') || '', display: iframe?.style.display || '' };
+    });
+    check('the prior review file is cached under employee and review type', result.storedBase64 && /\|/.test(result.key), JSON.stringify(result));
+    check('an empty viewer re-renders the cached file instead of staying blank', result.opened === true && result.src.startsWith('blob:') && result.display === 'block', JSON.stringify(result));
+    await page.evaluate(() => window.__priorReviewFileCacheV524104.clear());
+  });
+
+  await run('DOCX KPI cells keep the rating colours', async () => {
+    await portal();
+    const result = await page.evaluate(() => {
+      const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const cell = new DOMParser().parseFromString(`<w:tc xmlns:w="${ns}"><w:p><w:r><w:t>—</w:t></w:r></w:p></w:tc>`, 'application/xml').documentElement;
+      const read = rating => {
+        window.__setKpiCellColorV524105(cell, '92%', rating, ns);
+        const xml = new XMLSerializer().serializeToString(cell);
+        return { color: (xml.match(/w:color w:val="([0-9A-Fa-f]{6})"/) || [])[1] || '', text: [...cell.getElementsByTagNameNS(ns, 't')].map(t => t.textContent).join(' ') };
+      };
+      return { ee: read('EE'), me: read('ME'), be: read('BE'), none: read('') };
+    });
+    check('exceeds values are exported in green', result.ee.color === '166534' && result.ee.text.includes('↑ (EE)'), JSON.stringify(result.ee));
+    check('meets values are exported in amber', result.me.color === '854d0e' && result.me.text.includes('→ (ME)'), JSON.stringify(result.me));
+    check('below values are exported in red', result.be.color === '991b1b' && result.be.text.includes('↓ (BE)'), JSON.stringify(result.be));
+    check('unrated values stay uncoloured', result.none.color === '' && result.none.text.trim() === '92%', JSON.stringify(result.none));
+  });
 } finally {
   await browser.close();
   await server.close();

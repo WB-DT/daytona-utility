@@ -304,12 +304,29 @@ if(!window.KPIObserverHub){
   };
   window.__comparisonPreviewRendered = false;
   window.__pendingComparisonRender = null;
+  window.__comparisonViewerHasContentV524104 = function() {
+    const box = document.getElementById('comparison-docx');
+    const iframe = document.getElementById('comparison-iframe');
+    const boxShown = !!(box && box.isConnected && box.children.length && getComputedStyle(box).display !== 'none' && box.textContent.trim());
+    const frameShown = !!(iframe && iframe.getAttribute('src'));
+    return boxShown || frameShown;
+  };
   window.runPendingComparisonPreview = async function() {
-    if (window.__comparisonPreviewRendered || typeof window.__pendingComparisonRender !== 'function') return;
+    // v524.104: the modal is reopened from page 3 after the viewer was emptied, and the
+    // in-memory Flow response may be gone. Re-render instead of trusting the old flag.
+    if (window.__comparisonViewerHasContentV524104()) { window.__comparisonPreviewRendered = true; return true; }
     const iframeLoader = document.getElementById('iframe-loader');
     if (iframeLoader) iframeLoader.style.display = 'flex';
-    try { await window.__pendingComparisonRender(); }
-    finally { window.__comparisonPreviewRendered = true; }
+    try {
+      if (typeof window.__pendingComparisonRender === 'function') await window.__pendingComparisonRender();
+      if (!window.__comparisonViewerHasContentV524104()) await window.__renderCachedPriorReviewV524104?.();
+    } catch (error) {
+      console.error('Comparison render failed', error);
+    } finally {
+      window.__comparisonPreviewRendered = true;
+      if (iframeLoader) iframeLoader.style.display = 'none';
+    }
+    return window.__comparisonViewerHasContentV524104();
   };
 
 
@@ -2167,6 +2184,8 @@ if(!window.KPIObserverHub){
                   try {
                       const bytes = decodeBase64ToBytes(fileContentBase64);
                       if (!bytes) throw new Error('Flow returned file content, but it was not valid base64.');
+                      // v524.104: keep the saved prior review so page 3 can reopen it without another Flow call.
+                      window.__priorReviewFileCacheV524104?.write({ fileName, base64: fileContentBase64, contentType: returnedContentType, extension: returnedExtension });
 
                       if (fileNameLower.endsWith('.pdf') || returnedExtension === 'pdf' || String(returnedContentType).toLowerCase().includes('pdf')) {
                           const pdfLibraryPromise = window.ensureDocumentLibraries('pdf');
@@ -2335,6 +2354,12 @@ if(!window.KPIObserverHub){
               }
           } else {
               if (linksBox) linksBox.innerHTML = '<div style="padding:10px; font-size:0.85rem; color:var(--text-muted);">No archived reviews found for this name.</div>';
+              const cachedPriorReview = await window.__priorReviewFileCacheV524104?.read?.();
+              if (cachedPriorReview?.base64) {
+                  window.__comparisonPreviewRendered = false;
+                  window.__pendingComparisonRender = function() { return window.__renderCachedPriorReviewV524104(); };
+                  document.querySelectorAll('.btn-show-comparison').forEach(btn => btn.style.display = 'inline-flex');
+              }
               const histTextEl = document.getElementById('sp-history-summary-text'); if (histTextEl) histTextEl.innerText = "No Historical Reviews Found";
               if (historyRequestId === window.__historyRequestSequence && !historyController.signal.aborted) {
                   setLastReviewStatus('warning', 'No prior review found');
@@ -5655,16 +5680,20 @@ function schedule(){if(queued)return;queued=true;queueMicrotask(()=>{queued=fals
  if(window.__sideBySideFreezeRepairV126)return;window.__sideBySideFreezeRepairV126=true;
  let flight=null;
  const originalRun=window.runPendingComparisonPreview;
+ const viewerHasContent=()=>typeof window.__comparisonViewerHasContentV524104==='function'?window.__comparisonViewerHasContentV524104():false;
  window.runPendingComparisonPreview=function(){
-  if(window.__comparisonPreviewRendered)return Promise.resolve(true);
+  // v524.104: the rendered flag only counts while the viewer really shows a document.
+  // Reopening the side-by-side on page 3 after the viewer was emptied now re-renders,
+  // and falls back to the cached prior-review file when the Flow response is gone.
+  if(window.__comparisonPreviewRendered&&viewerHasContent())return Promise.resolve(true);
   if(flight)return flight;
-  if(typeof window.__pendingComparisonRender!=='function')return Promise.resolve(false);
   const loader=document.getElementById('iframe-loader');
   if(loader)loader.style.display='flex';
   document.body.classList.add('comparison-rendering');
   flight=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
-   .then(()=>window.__pendingComparisonRender())
-   .then(result=>{window.__comparisonPreviewRendered=true;return result})
+   .then(()=>typeof window.__pendingComparisonRender==='function'?window.__pendingComparisonRender():false)
+   .then(result=>viewerHasContent()?result:Promise.resolve(window.__renderCachedPriorReviewV524104?.()).then(()=>result))
+   .then(result=>{const shown=viewerHasContent();if(shown)window.__comparisonPreviewRendered=true;return shown||result})
    .catch(err=>{console.error('On-demand comparison render failed:',err);throw err})
    .finally(()=>{flight=null;document.body.classList.remove('comparison-rendering');if(loader)loader.style.display='none'});
   return flight;
@@ -10168,4 +10197,104 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
     const observer = new ResizeObserver(scheduleSync);
     document.querySelectorAll('.review-existing-content-v52446').forEach(element => observer.observe(element));
   }
+})();
+
+/* ===== source-script: v524.104-prior-review-file-cache ===== */
+(()=>{'use strict';
+if(window.__priorReviewFileCacheV524104)return;
+const DB='PerformanceReviewPortalPriorFileV524104',STORE='priorFiles';
+const clean=value=>String(value??'').trim();
+function key(){
+ const employee=clean(document.getElementById('employee-name')?.value||'').toLowerCase().replace(/\s+/g,' ');
+ const type=clean(document.getElementById('review-type')?.value||'').toLowerCase();
+ return employee?`${employee}|${type}`:'';
+}
+function open(){
+ return new Promise((resolve,reject)=>{
+  if(!('indexedDB' in window)){reject(new Error('IndexedDB unavailable'));return;}
+  const request=indexedDB.open(DB,1);
+  request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains(STORE))db.createObjectStore(STORE,{keyPath:'key'});};
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>reject(request.error);
+ });
+}
+async function write(entry){
+ try{
+  const target=clean(entry?.key||'')||key();
+  if(!target||!entry?.base64)return false;
+  const db=await open();
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readwrite');
+   tx.objectStore(STORE).put({key:target,fileName:clean(entry.fileName)||'Previous Review',contentType:clean(entry.contentType),extension:clean(entry.extension),base64:String(entry.base64),cachedAt:Date.now()});
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('write aborted'));
+  });
+  db.close();return true;
+ }catch(error){console.warn('[prior review cache write]',error);return false;}
+}
+async function read(target){
+ try{
+  const wanted=clean(target||'')||key();
+  if(!wanted)return null;
+  const db=await open();
+  const value=await new Promise((resolve,reject)=>{
+   const tx=db.transaction(STORE,'readonly'),request=tx.objectStore(STORE).get(wanted);
+   request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);
+  });
+  db.close();return value;
+ }catch(error){console.warn('[prior review cache read]',error);return null;}
+}
+async function clear(){
+ try{const db=await open();await new Promise((resolve,reject)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();return true;}catch(_){return false;}
+}
+function decode(base64){
+ let b64=String(base64||'').trim();const comma=b64.indexOf(',');
+ if(/^data:/i.test(b64)&&comma>=0)b64=b64.slice(comma+1);
+ b64=b64.replace(/-/g,'+').replace(/_/g,'/').replace(/\s/g,'');
+ while(b64.length%4)b64+='=';
+ try{const binary=atob(b64),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes;}catch(_){return null;}
+}
+function viewer(){
+ let box=document.getElementById('comparison-docx');
+ if(!box){
+  box=document.createElement('div');box.id='comparison-docx';
+  box.style.cssText='display:block;flex:0 0 auto;padding:0;overflow-y:visible;background:transparent;position:relative;z-index:2;line-height:1.6;font-size:.95rem';
+  (document.getElementById('comparison-zoom-stage')||document.getElementById('comparison-modal-body'))?.appendChild(box);
+ }
+ return box;
+}
+async function renderCached(){
+ const entry=await read();
+ if(!entry?.base64)return false;
+ const bytes=decode(entry.base64);
+ if(!bytes)return false;
+ const fileName=entry.fileName||'Previous Review';
+ const lower=fileName.toLowerCase();
+ const extension=clean(entry.extension).toLowerCase()||(lower.endsWith('.pdf')?'pdf':'docx');
+ const isPdf=extension==='pdf'||String(entry.contentType||'').toLowerCase().includes('pdf');
+ const iframe=document.getElementById('comparison-iframe');
+ const box=viewer();
+ if(isPdf){
+  box.style.display='none';box.replaceChildren();
+  if(window.__historyObjectUrl){try{URL.revokeObjectURL(window.__historyObjectUrl);}catch(_){}}
+  const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+  window.__historyObjectUrl=url;
+  if(iframe){iframe.src=url;iframe.style.display='block';}
+ }else{
+  if(iframe){iframe.removeAttribute('src');iframe.style.display='none';}
+  await window.ensureDocumentLibraries?.('docx');
+  box.style.display='block';box.replaceChildren();
+  if(typeof window.renderCompletePriorReviewDocx==='function'){
+   await window.renderCompletePriorReviewDocx(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),box,fileName);
+  }else{
+   box.textContent=`Cached prior review: ${fileName}`;
+  }
+ }
+ const loader=document.getElementById('iframe-loader');if(loader)loader.style.display='none';
+ window.__comparisonPreviewRendered=true;
+ window.dispatchEvent(new CustomEvent('prior-review-cache-rendered',{detail:{fileName,cachedAt:entry.cachedAt}}));
+ return true;
+}
+window.__priorReviewFileCacheV524104=Object.freeze({version:'v524.104',key,write,read,clear});
+window.__renderCachedPriorReviewV524104=renderCached;
+window.addEventListener('review-selection-changed',()=>{window.__comparisonPreviewRendered=false;},{passive:true});
 })();
