@@ -26,7 +26,23 @@ async function run(name, fn) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
   page = await context.newPage();
   page.setDefaultTimeout(30000);
-  const pageErrors = [];
+  // index.html loads msal and pdf.js with blocking <script> tags. On a runner whose egress is slow or
+// blocked those scripts stall the parser, so the app never defines goToPanel2 and every check times
+// out. Serve minimal stubs for exactly those two libraries and drop the rest of the third-party
+// traffic: the suite only exercises the KPI table, not sign-in or PDF parsing.
+const STUBS = {
+  'msal-browser': `window.msal={PublicClientApplication:function(){this.getAllAccounts=function(){return []};this.getAccountByHomeId=function(){return null};this.getAccountByLocalId=function(){return null};this.acquireTokenSilent=function(){return Promise.reject(new Error('No signed-in Microsoft account is available.'))};this.acquireTokenPopup=this.acquireTokenSilent;this.loginRedirect=this.acquireTokenSilent;this.loginPopup=this.acquireTokenSilent;this.logout=function(){return Promise.resolve()};this.handleRedirectPromise=function(){return Promise.resolve(null)};this.addEventCallback=function(){}} ,InteractionRequiredAuthError:function(){},BrowserAuthError:function(){}};`,
+  'pdf.min': `window.pdfjsLib={GlobalWorkerOptions:{},getDocument:function(){return {promise:Promise.reject(new Error('PDF parsing is disabled in the smoke suite.'))}}};`
+};
+await page.route('**/*', route => {
+  const url = route.request().url();
+  if (url.startsWith(server.url)) return route.continue();
+  for (const [needle, body] of Object.entries(STUBS)) {
+    if (url.includes(needle)) return route.fulfill({ status: 200, contentType: 'text/javascript', body });
+  }
+  return route.abort();
+});
+const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(String(error)));
   try {
     await fn(pageErrors);
