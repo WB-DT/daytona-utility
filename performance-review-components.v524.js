@@ -372,12 +372,16 @@ function restoreRows(){
  // v524.98: restore only puts back the rows the user removed. Rebuilding the whole body wiped
  // typed values, rating paint and the data-* formatting markers on rows that never left, so the
  // rows already on screen are kept exactly as they are.
- const before=[...body.children],keep=new Map(before.map(row=>[key(row),row]));
+ const before=[...body.children];
+ // Optional placeholder rows get a fresh random key on every render, so they are never kept by key:
+ // the render's new placeholders replace them instead of being re-inserted beside them as duplicates.
+ const isOptional=row=>/^optional-kpi-/.test(key(row));
+ const keep=new Map(before.filter(row=>!isOptional(row)).map(row=>[key(row),row]));
  restoring=true;
  try{
   const result=renderer.restoreRows();normalizeRows();
-  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
-  let index=0;for(const row of before){if(kept.has(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
+  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=isOptional(row)?null:keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
+  let index=0;for(const row of before){if(kept.has(row)||isOptional(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
   body.replaceChildren(...ordered);
   paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();
   return{ok:true,mode:activeMode,rowCount:rows().length,result};
