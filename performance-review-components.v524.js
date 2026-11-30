@@ -3,6 +3,23 @@
 'use strict';
 if (!window) { throw new Error('Browser runtime required.'); }
 
+/* v524.100: the single KPI label reader, shared by the DOCX snapshot, the aggregation maths and the
+   label repair paths. The label cell itself carries class .sbs-kpi-label and comes before its input,
+   so a plain `.sbs-kpi-label-input,.sbs-kpi-label` lookup resolved to the <td> and read an empty
+   label, which silently dropped every row from the DOCX payload. Read the input first (live value,
+   then the rendered attribute), then the cell text. */
+function kpiLabelV524100(row){
+ if(!row)return '';
+ const input=row.querySelector?.('.sbs-kpi-label-input');
+ const norm=value=>String(value??'').replace(/\s+/g,' ').trim();
+ const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));
+ if(typed)return typed;
+ const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);
+ if(fallback)return fallback;
+ const placeholder=norm(input?.getAttribute?.('placeholder'));
+ return /^Optional KPI$/i.test(placeholder)?'':placeholder;
+}
+
 /* ===== source-script: v399-single-kpi-controller ===== */
 (()=>{
 'use strict';
@@ -25,7 +42,6 @@ function context(){return`${period()}|${canonicalName(employee())}`}
 function mode(){return sessionStorage.getItem(MODE_KEY)==='total'?'total':'daily-average'}
 function setMode(next){next=next==='daily-average'?'daily-average':'total';sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const average=next==='daily-average';b.setAttribute('aria-pressed',String(average));b.innerHTML=average?'<i aria-hidden="true" class="fas fa-calculator"></i> Use Monthly Totals':'<i aria-hidden="true" class="fas fa-calculator"></i> Use Daily Averages'}return next}
 function rows(){return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')]}
-var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
 function rowLabel(row){return kpiLabelV524100(row)}
 function currentInput(row){return row.querySelector('.sbs-current-value')}
 function findRow(re){return rows().find(row=>re.test(rowLabel(row)))}
@@ -65,7 +81,6 @@ document.documentElement.dataset.kpiController='v399-single-controller';
 
 
 /* ===== source-script: v429-docx-xml-authority ===== */
-var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
 (()=>{'use strict';if(window.__v429DocxXmlAuthority)return;window.__v429DocxXmlAuthority=true;
 const MASTHEAD='WB Mason | Daytona One on One / End of Month Document';
 const AVAILABILITY='Availability Per Shift Total Working Days / Days Worked / Average Hours';
@@ -154,7 +169,6 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 
 
 /* ===== source-script: v439-single-renderer-authority ===== */
-var kpiLabelV524100=row=>{if(!row)return '';const input=row.querySelector?.('.sbs-kpi-label-input');const norm=v=>String(v??'').replace(/\s+/g,' ').trim();const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));if(typed)return typed;const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);if(fallback)return fallback;const placeholder=norm(input?.getAttribute?.('placeholder'));return /^Optional KPI$/i.test(placeholder)?'':placeholder};
 (()=>{'use strict';if(window.PerformanceReviewWorkflow?.version==='v439')return;
 const legacy={
  buildSummaryPreview:typeof window.__legacyV439BuildSummaryPreview==='function'?window.__legacyV439BuildSummaryPreview:null,
