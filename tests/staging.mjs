@@ -51,16 +51,31 @@ export async function openPortal(page, baseUrl) {
   await page.waitForFunction(() => document.querySelectorAll('tr[data-column-key]').length >= 5, null, { timeout: 45000 });
 }
 
-// Panel 2 stays inert behind the sign-in gate, and an inert subtree cannot take focus. A check that
-// asserts focus or caret behaviour has to make the panel a real, focusable page first.
+// Panel 2 stays inert and hidden behind the sign-in gate, and an inert subtree cannot take focus. A
+// check that asserts focus or caret behaviour needs a real, focusable page, so reveal every ancestor
+// of the KPI grid and keep it revealed: the portal's own startup sequence hides panels again on a
+// timer, which made a single reveal race the reset on slower machines.
 export async function activatePanel2(page) {
   await page.evaluate(() => {
-    const panel = document.getElementById('panel-2');
-    if (!panel) throw new Error('missing #panel-2');
-    panel.style.setProperty('display', 'block', 'important');
-    panel.removeAttribute('inert');
-    panel.removeAttribute('aria-hidden');
+    const reveal = () => {
+      let node = document.getElementById('page2-sbs-grid');
+      if (!node) return;
+      for (; node && node !== document.documentElement; node = node.parentElement) {
+        node.removeAttribute?.('inert');
+        if (node.getAttribute?.('aria-hidden') === 'true') node.removeAttribute('aria-hidden');
+        if (node.nodeType === 1 && getComputedStyle(node).display === 'none') node.style.setProperty('display', 'block', 'important');
+      }
+    };
+    reveal();
+    if (window.__stagingRevealTimerV524101) return;
+    window.__stagingRevealTimerV524101 = setInterval(reveal, 100);
+    new MutationObserver(reveal).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['style', 'inert', 'aria-hidden', 'class'] });
   });
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('#page2-sbs-grid .sbs-current-value')].some(cell => cell.getClientRects().length > 0),
+    null,
+    { timeout: 20000 }
+  );
 }
 
 // The side-by-side table moves between panels while the review loads (and again on re-place), so

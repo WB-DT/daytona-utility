@@ -126,11 +126,10 @@ try {
     await portal();
     await activatePanel2(page);
     await page.evaluate(() => {
-      const row = [...document.querySelectorAll('tr[data-column-key]')]
-        .find(candidate => candidate.offsetParent !== null && (candidate.dataset.columnKey || '').startsWith('outbound'));
-      const input = row?.querySelector('.sbs-current-value');
-      if (!input) throw new Error('no on-screen outbound value cell');
-      input.focus();
+      const cell = [...document.querySelectorAll('.sbs-current-value')]
+        .find(candidate => candidate.getClientRects().length > 0 && (candidate.dataset.valueKey || '').startsWith('outbound'));
+      if (!cell) throw new Error('no on-screen outbound value cell');
+      cell.focus();
     });
     await page.keyboard.type('40');
     await page.keyboard.press('ArrowLeft');
