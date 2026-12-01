@@ -70,7 +70,7 @@ function range(ym){const [y,m]=ym.split('-').map(Number),next=new Date(Date.UTC(
 function xhrJson(url,bearer){return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('GET',url,true);x.setRequestHeader('Authorization',`Bearer ${bearer}`);x.setRequestHeader('Accept','application/json');x.setRequestHeader('OData-MaxVersion','4.0');x.setRequestHeader('OData-Version','4.0');x.timeout=30000;x.onload=()=>{if(x.status>=200&&x.status<300){try{resolve(JSON.parse(x.responseText||'{}'))}catch(e){reject(e)}}else reject(new Error(`Dataverse request failed: ${x.status} ${x.statusText}`))};x.onerror=()=>reject(new Error('Dataverse network request failed. Check the Dataverse connection and sign-in token.'));x.ontimeout=()=>reject(new Error('Dataverse request timed out after 30 seconds.'));x.send()})}
 async function requestJson(url,bearer){const options={headers:{Authorization:`Bearer ${bearer}`,Accept:'application/json','OData-MaxVersion':'4.0','OData-Version':'4.0'}};try{const response=await fetch(url,options);if(!response.ok)throw new Error(`Dataverse request failed: ${response.status} ${response.statusText}`);return await response.json()}catch(firstError){console.warn('[v483 KPI fetch] fetch failed; retrying with XMLHttpRequest.',firstError);return xhrJson(url,bearer)}}
 async function fetchAll(entity,ym,bearer){const responseFixture=window.__v496ResponseData;if(responseFixture?.period===ym){if(entity==='cr714_avayacalldata_eoms')return responseFixture.avayaRows||[];if(entity==='cr714_loginlogouteomapptables')return responseFixture.loginRows||[]}const fixture=window.__v490HarKpiData;if(fixture&&fixture.period===ym){if(entity==='cr714_avayacalldata_eoms'&&fixture.avayaRows?.length)return fixture.avayaRows;if(entity==='cr714_loginlogouteomapptables'&&Array.isArray(fixture.loginRows))return fixture.loginRows}const r=range(ym),filter=encodeURIComponent(`cr714_reportdate ge ${r.start} and cr714_reportdate lt ${r.end}`);let url=`${ROOT}/${entity}?$filter=${filter}&$orderby=cr714_reportdate asc`,all=[];while(url){const json=await requestJson(url,bearer);all=all.concat(Array.isArray(json.value)?json.value:[]);url=json['@odata.nextLink']||''}return all}
-function publish(login,avaya,ym){window.pbiCache=window.pbiCache||{};window.pbiCache.loginLogoutData=login;window.pbiCache.avayaData=avaya;window.__latestLoginLogoutRows=login;window.__latestAvayaRows=avaya;const detail={source:'v399-single-kpi-controller',period:ym,loginRows:login,avayaRows:avaya,loginCount:login.length,avayaCount:avaya.length};window.dispatchEvent(new CustomEvent('dataverse-daily-data-loaded',{detail}));window.dispatchEvent(new CustomEvent('current-month-data-ready',{detail}));for(const fn of ['generateMetrics','renderAbbreviatedCards','renderVisibleReportTables']){try{if(typeof window[fn]==='function')window[fn](detail)}catch(error){console.warn(`[v399] ${fn} skipped`,error)}}}
+function publish(login,avaya,ym){window.pbiCache=window.pbiCache||{};window.pbiCache.loginLogoutData=login;window.pbiCache.loginData=login;window.pbiCache.avayaData=avaya;window.__latestLoginLogoutRows=login;window.__latestAvayaRows=avaya;const detail={source:'v399-single-kpi-controller',period:ym,loginRows:login,avayaRows:avaya,loginCount:login.length,avayaCount:avaya.length};window.dispatchEvent(new CustomEvent('dataverse-daily-data-loaded',{detail}));window.dispatchEvent(new CustomEvent('current-month-data-ready',{detail}));for(const fn of ['generateMetrics','renderAbbreviatedCards','renderVisibleReportTables']){try{if(typeof window[fn]==='function')window[fn](detail)}catch(error){console.warn(`[v399] ${fn} skipped`,error)}}}
 async function load(reason='page2-entry',force=false){if(!page2Active())return{ok:false,reason:'page2-not-active'};const key=context();if(!key.includes('|')||key.startsWith('|')||key.endsWith('|'))return{ok:false,reason:'missing-context',context:key};if(inFlight)return inFlight;const id=++runId;clearMappedPlaceholders();document.documentElement.dataset.kpiRenderPhase='v399-loading';document.documentElement.dataset.kpiDataReady='false';inFlight=(async()=>{try{const ym=period(),fixture=window.__v496ResponseData,bearer=fixture?.period===ym?'RESPONSE_FIXTURE':await token(),[loginAll,avayaAll]=await Promise.all([fetchAll('cr714_loginlogouteomapptables',ym,bearer),fetchAll('cr714_avayacalldata_eoms',ym,bearer)]);if(id!==runId||context()!==key)return{ok:false,reason:'context-changed'};const login=loginAll.filter(sameEmployee),avaya=avayaAll.filter(sameEmployee),calculated=calculate(avaya,ym);publish(login,avaya,ym);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let applied=apply(calculated);if(avaya.length&&applied.length===0){await new Promise(r=>setTimeout(r,200));applied=apply(calculated)}const ok=avaya.length>0&&applied.length>0;lastContext=key;lastResult={ok,reason:ok?'loaded':(avaya.length?'mapped-kpi-rows-not-found':'no-matching-avaya-rows'),trigger:reason,context:key,period:ym,employee:employee(),loginCount:login.length,avayaCount:avaya.length,mode:mode(),calculated,applied,completedAt:new Date().toISOString()};window.__v399LastLoad=lastResult;document.documentElement.dataset.kpiRenderPhase=ok?'v399-rendered':'v399-no-values';document.documentElement.dataset.kpiDataReady=String(ok);document.documentElement.dataset.kpiDataReadyReason=ok?'matched-avaya-rows-applied':avaya.length?'mapped-kpi-rows-not-found':'no-matching-avaya-rows';return lastResult}catch(error){lastResult={ok:false,reason,error:String(error?.message||error),context:key};window.__v399LastLoad=lastResult;document.documentElement.dataset.kpiRenderPhase='v399-error';document.documentElement.dataset.kpiDataReady='false';document.documentElement.dataset.kpiDataReadyReason='load-error';console.error('[v399 KPI load]',lastResult.error,error);window.showError?.(lastResult.error);return lastResult}finally{inFlight=null}})();return inFlight}
 function bind(){setMode(mode());window.__v416Aggregation={toggle:async()=>{setMode(mode()==='daily-average'?'total':'daily-average');const cached=(window.__latestAvayaRows||window.pbiCache?.avayaData||[]).filter(sameEmployee),calculated=calculate(cached,period()),applied=apply(calculated);window.__v399LastModeChange={mode:mode(),count:cached.length,calculated,applied};if(!cached.length)await load('mode-no-cache',true);window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v416-aggregation'}}));return window.__v399LastModeChange;},refresh:async()=>{const result=await load('sbs-refresh',true);window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v416-refresh'}}));return result;}}}
 function schedule(reason){setTimeout(()=>load(reason),60)}
@@ -118,6 +118,35 @@ function kpiCellStyleV524(cell,ns){
  const paragraph=children(cell,'p')[0],run=paragraph&&[...paragraph.getElementsByTagNameNS(ns,'r')][0];
  return{pPr:paragraph&&children(paragraph,'pPr')[0],rPr:run&&children(run,'rPr')[0]};
 }
+function kpiNormalizeRunV524(props,doc,ns,size,bold){
+ const {sized}=kpiMakeV524(doc,ns);
+ // Remove visual effects inherited from template runs. Bold and rating colour are added
+ // deliberately by the caller; all other effects must be neutral and predictable.
+ const reset=['rFonts','sz','szCs','rStyle','highlight','shd','u','strike','dstrike','caps','smallCaps','outline','shadow','emboss','imprint','vanish','position','vertAlign','w','kern','lang','rtl','cs'];
+ for(const name of reset)[...props.children].filter(child=>child.localName===name).forEach(child=>props.removeChild(child));
+ props.insertBefore(sized('rFonts',{ascii:'Aptos',hAnsi:'Aptos',eastAsia:'Aptos',cs:'Aptos'}),props.firstChild);
+ props.appendChild(sized('lang',{val:'en-US',eastAsia:'en-US',bidi:'en-US'}));
+ props.appendChild(sized('sz',{val:size}));
+ props.appendChild(sized('szCs',{val:size}));
+ if(bold&&![...props.children].some(child=>child.localName==='b'))props.appendChild(sized('b',{}));
+ return props;
+}
+function kpiFormatCellBoxV524(cell,ns){
+ const doc=cell.ownerDocument,{sized}=kpiMakeV524(doc,ns);
+ let props=[...cell.children].find(child=>child.localName==='tcPr');
+ if(!props){props=doc.createElementNS(ns,'w:tcPr');cell.insertBefore(props,cell.firstChild)}
+ [...props.children].filter(child=>['tcMar','vAlign','textDirection','noWrap','fitText','hideMark'].includes(child.localName)).forEach(child=>props.removeChild(child));
+ const margins=doc.createElementNS(ns,'w:tcMar');
+ for(const [name,width] of [['top',90],['left',110],['bottom',90],['right',110]])margins.appendChild(sized(name,{w:width,type:'dxa'}));
+ props.appendChild(margins);props.appendChild(sized('vAlign',{val:'center'}));
+}
+function kpiSetCellWidthV524(cell,ns,percent){
+ const props=[...cell.children].find(child=>child.localName==='tcPr');
+ if(!props)return;
+ const {node,sized}=kpiMakeV524(cell.ownerDocument,ns);
+ [...props.children].filter(child=>child.localName==='tcW').forEach(child=>props.removeChild(child));
+ props.insertBefore(sized('tcW',{type:'pct',w:percent}),props.firstChild);
+}
 // Shared cell setup: drop the old paragraph(s), (optionally) all non-tcPr children, set the
 // width, and return a fresh paragraph carrying the template's pPr/rPr so both writers reuse it.
 function kpiPrepareCellV524(cell,ns,percent,removeAll){
@@ -126,9 +155,13 @@ function kpiPrepareCellV524(cell,ns,percent,removeAll){
  const {pPr,rPr}=kpiCellStyleV524(cell,ns);
  if(removeAll)[...cell.children].forEach(child=>{if(child.localName!=='tcPr')cell.removeChild(child)});
  else [...cell.children].filter(child=>child.localName==='p').forEach(child=>cell.removeChild(child));
- if(percent!==undefined){const props=[...cell.children].find(child=>child.localName==='tcPr');if(props){const {sized}=kpiMakeV524(cell.ownerDocument,ns);[...props.children].filter(child=>child.localName==='tcW').forEach(child=>props.removeChild(child));props.insertBefore(sized('tcW',{type:'pct',w:percent}),props.firstChild)}}
+ if(percent!==undefined)kpiSetCellWidthV524(cell,ns,percent);
+ kpiFormatCellBoxV524(cell,ns);
  const paragraph=node('p');
- if(pPr)paragraph.appendChild(pPr.cloneNode(true));
+ const paragraphProps=pPr?pPr.cloneNode(true):node('pPr');
+ [...paragraphProps.children].filter(child=>child.localName==='spacing').forEach(child=>paragraphProps.removeChild(child));
+ paragraphProps.appendChild(kpiMakeV524(doc,ns).sized('spacing',{before:0,after:0,line:240,lineRule:'auto'}));
+ paragraph.appendChild(paragraphProps);
  return {doc,node,paragraph,rPr,commit:()=>cell.appendChild(paragraph)};
 }
 function kpiWriteCellV524(cell,ns,lines,percent,sizes){
@@ -138,10 +171,7 @@ function kpiWriteCellV524(cell,ns,lines,percent,sizes){
   const run=node('r');
   const props=rPr?rPr.cloneNode(true):node('rPr');
   const size=sizes&&sizes[index];
-  if(size!==undefined){
-   [...props.children].filter(child=>child.localName==='sz').forEach(child=>props.removeChild(child));
-   props.appendChild(kpiMakeV524(cell.ownerDocument,ns).sized('sz',{val:size}));
-  }
+  kpiNormalizeRunV524(props,cell.ownerDocument,ns,size===undefined?18:size,false);
   run.appendChild(props);
   const text=node('t');text.textContent=line;run.appendChild(text);
   paragraph.appendChild(run);
@@ -152,6 +182,7 @@ function setKpiCellV449(cell,value,rating,ns,percent){
  const doc=cell.ownerDocument,code=/^(EE|ME|BE)$/.test(rating)?rating:'',hex=kpiCellColorsV524105[code];
  const {node,paragraph,rPr,commit}=kpiPrepareCellV524(cell,ns,percent,true);
  const props=rPr?rPr.cloneNode(true):node('rPr');
+ kpiNormalizeRunV524(props,doc,ns,18,false);
  [...props.children].filter(child=>child.localName==='color').forEach(child=>props.removeChild(child));
  if(hex)props.appendChild(kpiMakeV524(doc,ns).sized('color',{val:hex}));
  const paint=(run,bold)=>{const own=props.cloneNode(true);if(bold&&![...own.children].some(child=>child.localName==='b'))own.appendChild(node('b'));run.insertBefore(own,run.firstChild)};
@@ -180,7 +211,7 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
   kpiWriteCellV524(cell,ns,Array.isArray(title)?title:[title],5000);
   const props=children(cell,'tcPr')[0];
   if(props){
-   children(props,'gridSpan').forEach(other=>props.removeChild(other));
+   for(const mergeName of ['gridSpan','vMerge','hMerge'])children(props,mergeName).forEach(other=>props.removeChild(other));
    const width=children(props,'tcW')[0];
    props.insertBefore(sized('gridSpan',{val:count}),width?width.nextSibling:props.firstChild);
   }
@@ -196,23 +227,33 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];
  if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;
  const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';
- const count=snapshot.length,pageTwips=15000,pagePercent=5000;
+ const count=snapshot.length,pagePercent=5000;
+ const section=[...doc.getElementsByTagNameNS(ns,'sectPr')].slice(-1)[0];
+ const pageSize=section&&children(section,'pgSz')[0],pageMargins=section&&children(section,'pgMar')[0];
+ const attr=(node,name,fallback)=>{const value=Number(node?.getAttributeNS(ns,name)||node?.getAttribute('w:'+name)||node?.getAttribute(name));return Number.isFinite(value)&&value>0?value:fallback};
+ const pageWidth=attr(pageSize,'w',12240),marginLeft=attr(pageMargins,'left',1440),marginRight=attr(pageMargins,'right',1440);
+ const pageTwips=Math.max(5000,pageWidth-marginLeft-marginRight);
  // Widen the Availability Per Shift column so its header and value fit on fewer lines.
- const availabilityIndex=snapshot.findIndex(item=>item.key==='availability per shift');
+ const availabilityIndex=snapshot.findIndex(item=>/availability per shift/i.test(item.key||'')||/availability/i.test(item.label||''));
  // The wider Availability column only reserves space when that metric is present; otherwise the
  // columns share the full page width evenly and still total 100% / 15000 twips.
  const hasAvailability=availabilityIndex>=0;
- const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?10000:0;
+ const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?reservedPercent*3:0;
  const otherCount=hasAvailability?count-1:count;
  const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
  const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
  const columnPercent=index=>hasAvailability&&index===availabilityIndex?reservedPercent:index===count-1?pagePercent-reservedPercent-basePercent*(otherCount-1):basePercent;
  const columnTwips=index=>hasAvailability&&index===availabilityIndex?reservedTwips:index===count-1?pageTwips-reservedTwips-baseTwips*(otherCount-1):baseTwips;
+ const ungroupKpiCell=(cell)=>{
+  const props=children(cell,'tcPr')[0];
+  if(props)for(const mergeName of ['gridSpan','vMerge','hMerge'])children(props,mergeName).forEach(node=>props.removeChild(node));
+  return cell;
+ };
  const buildRow=(row,write)=>{
   const template=children(row,'tc')[0];
   if(!template)return;
   children(row,'tc').forEach(cell=>row.removeChild(cell));
-  snapshot.forEach((item,index)=>{const cell=template.cloneNode(true);write(cell,item,index);row.appendChild(cell)});
+  snapshot.forEach((item,index)=>{const cell=ungroupKpiCell(template.cloneNode(true));write(cell,item,index);row.appendChild(cell)});
  };
  const header=(cell,item,index)=>{const lines=kpiDisplayLabel(item).split('\n');kpiWriteCellV524(cell,ns,lines,columnPercent(index),lines.map((_,i)=>i===0?undefined:10))};
  rebuildBand(rows[previousBand],count,previousTitle);
@@ -231,11 +272,72 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  }
  const tableProps=children(table,'tblPr')[0];
  if(tableProps){
-  children(tableProps,'tblLayout').forEach(layout=>tableProps.removeChild(layout));
-  const anchor=children(tableProps,'tblCellMar')[0]||children(tableProps,'tblLook')[0]||null;
-  tableProps.insertBefore(sized('tblLayout',{type:'fixed'}),anchor);
+  // Use one deterministic border model. Template leftovers can otherwise produce doubled,
+  // missing, or mismatched edges after cells are cloned and the grid is resized.
+  for(const name of ['tblW','tblLayout','jc','tblInd','tblCellSpacing','tblBorders','tblLook'])children(tableProps,name).forEach(item=>tableProps.removeChild(item));
+  tableProps.insertBefore(sized('tblW',{type:'pct',w:pagePercent}),tableProps.firstChild);
+  tableProps.appendChild(sized('jc',{val:'center'}));
+  tableProps.appendChild(sized('tblInd',{w:0,type:'dxa'}));
+  tableProps.appendChild(sized('tblCellSpacing',{w:0,type:'dxa'}));
+  tableProps.appendChild(sized('tblLayout',{type:'fixed'}));
+  // Disable conditional Word table-style banding/first-column effects. The KPI table is styled
+  // explicitly, so theme-level tblLook overrides would make results vary by template or machine.
+  tableProps.appendChild(sized('tblLook',{val:'0000',firstRow:0,lastRow:0,firstColumn:0,lastColumn:0,noHBand:1,noVBand:1}));
+  const borders=make('tblBorders');
+  for(const edge of ['top','left','bottom','right'])borders.appendChild(sized(edge,{val:'single',sz:8,space:0,color:'7F8C8D'}));
+  for(const edge of ['insideH','insideV'])borders.appendChild(sized(edge,{val:'single',sz:4,space:0,color:'B8C2CC'}));
+  tableProps.appendChild(borders);
  }
+ // Clear per-cell borders so the table-level outside/inside rules are the sole border source.
+ children(table,'tr').forEach(row=>children(row,'tc').forEach(cell=>{
+  const props=children(cell,'tcPr')[0];
+  if(props)children(props,'tcBorders').forEach(item=>props.removeChild(item));
+ }));
+ // Center every KPI paragraph explicitly rather than inheriting alignment from whichever
+ // template cell was cloned first.
+ [...table.getElementsByTagNameNS(ns,'p')].forEach(paragraph=>{
+  let props=children(paragraph,'pPr')[0];
+  if(!props){props=make('pPr');paragraph.insertBefore(props,paragraph.firstChild)}
+  for(const name of ['jc','ind','tabs','textAlignment','bidi','pageBreakBefore','keepNext'])children(props,name).forEach(item=>props.removeChild(item));
+  props.appendChild(sized('jc',{val:'center'}));
+  props.appendChild(sized('textAlignment',{val:'center'}));
+ });
+ // Normalize row geometry after rebuilding. Any template trHeight values are removed first,
+ // because an inherited exact height can clip wrapped KPI headings or leave oversized blank rows.
+ const rowHeights=new Map([
+  [rows[previousBand],360],[rows[currentBand],360],
+  [previousHeader,720],[currentHeader,720],
+  [previousValues,420],[currentValues,420]
+ ]);
+ children(table,'tr').forEach(row=>{
+  let props=children(row,'trPr')[0];
+  if(!props){props=make('trPr');row.insertBefore(props,row.firstChild)}
+  children(props,'trHeight').forEach(item=>props.removeChild(item));
+  const minimum=rowHeights.get(row);
+  if(minimum)props.appendChild(sized('trHeight',{val:minimum,hRule:'atLeast'}));
+  if(!children(props,'cantSplit').length)props.appendChild(make('cantSplit'));
+ });
+ // Eliminate paragraph-level spacing variants inherited from title/header/value templates.
+ // Header text may wrap naturally, while zero before/after spacing prevents artificial row growth.
+ [...table.getElementsByTagNameNS(ns,'p')].forEach(paragraph=>{
+  let props=children(paragraph,'pPr')[0];
+  if(!props){props=make('pPr');paragraph.insertBefore(props,paragraph.firstChild)}
+  children(props,'spacing').forEach(item=>props.removeChild(item));
+  children(props,'contextualSpacing').forEach(item=>props.removeChild(item));
+  props.appendChild(sized('spacing',{before:0,after:0,line:240,lineRule:'auto'}));
+ });
  candidates.slice(1).forEach(extra=>extra.remove());
+ const bandRows=new Set([rows[previousBand],rows[currentBand]]);
+ children(table,'tr').forEach(row=>children(row,'tc').forEach(cell=>{
+  const props=children(cell,'tcPr')[0];if(!props)return;
+  for(const mergeName of ['vMerge','hMerge'])children(props,mergeName).forEach(node=>props.removeChild(node));
+  if(!bandRows.has(row))children(props,'gridSpan').forEach(node=>props.removeChild(node));
+ }));
+ // Preserve title-band shading, but remove inherited fills from KPI header and value cells.
+ children(table,'tr').forEach(row=>{
+  if(bandRows.has(row))return;
+  children(row,'tc').forEach(tc=>{const pr=children(tc,'tcPr')[0];if(pr)children(pr,'shd').forEach(child=>pr.removeChild(child))});
+ });
  return count*2;
 }
 
