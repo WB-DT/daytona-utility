@@ -19,7 +19,8 @@ const FACT_FIELDS=[f.activityId,f.accountNumber,f.accountName,f.activityDate,f.a
 function normalizeActivity(r){return{id:r[f.activityId],etag:r['@odata.etag'],accountNumber:clean(r[f.accountNumber]),accountName:clean(r[f.accountName])||'Unnamed account',date:date(r[f.activityDate]),type:clean(r[f.activityType]),action:clean(r[f.action]),actionMessage:clean(r[f.actionMessage]),note:clean(r[f.note]),managerNote:clean(r[f.managerNote]),rep:clean(r[f.rep]||r[f.accountRep]),sourceType:clean(r[f.sourceType]),raw:r}}
 export const AccountService={
   async loadAccounts(reps=[]){
-    const safeReps=[...new Set(Array.from(reps||[]).map(r=>clean(r)).filter(Boolean))];
+    const arr=Array.isArray(reps)?reps:(reps instanceof Set?Array.from(reps):(reps?Object.values(reps):[]));
+    const safeReps=[...new Set(arr.map(r=>clean(r)).filter(Boolean))];
     const queries=[];
     if(safeReps.length){
       for(const rep of safeReps){
