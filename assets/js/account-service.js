@@ -1,5 +1,5 @@
 import{CONFIG}from'./config.js';
-import Dataverse from'./dataverse-service.js';
+import{Dataverse}from'./dataverse-service.js';
 const f=CONFIG.fields;
 const clean=x=>x==null?'':String(x).trim();
 const esc=s=>String(s??'').replace(/\\\\s+/g,' ').trim();
