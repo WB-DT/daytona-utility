@@ -19,9 +19,7 @@ const FACT_FIELDS=[f.activityId,f.accountNumber,f.accountName,f.activityDate,f.a
 function normalizeActivity(r){return{id:r[f.activityId],etag:r['@odata.etag'],accountNumber:clean(r[f.accountNumber]),accountName:clean(r[f.accountName])||'Unnamed account',date:date(r[f.activityDate]),type:clean(r[f.activityType]),action:clean(r[f.action]),actionMessage:clean(r[f.actionMessage]),note:clean(r[f.note]),managerNote:clean(r[f.managerNote]),rep:clean(r[f.rep]||r[f.accountRep]),sourceType:clean(r[f.sourceType]),raw:r}}
 export const AccountService={
   async loadAccounts(reps=[]){
-    let arr=[];
-    try{arr=Array.from(reps||[])}catch(e){arr=Array.isArray(reps)?reps:(reps?[reps]:[])}
-    const safeReps=[...new Set(arr.map(r=>clean(r)).filter(Boolean))];
+    const safeReps=[...new Set(Array.from(reps||[]).map(r=>clean(r)).filter(Boolean))];
     const queries=[];
     if(safeReps.length){
       for(const rep of safeReps){
@@ -39,9 +37,9 @@ export const AccountService={
   buildAccounts(items){
     const map=new Map();
     for(const a of items){
-      let x=map.get(a.accountNumber);
-      if(!x){x={id:a.accountNumber,accountNumber:a.accountNumber,accountName:a.accountName,rep:a.rep,action:a.action,lastDate:a.lastDate,hasHelp:a.hasHelp,activities:[],info:a.raw,source:a.source};map.set(a.accountNumber,x)}
-      else{if(a.accountName&&x.accountName==='Unnamed account')x.accountName=a.accountName;if(a.date&&(!x.lastDate||a.date>x.lastDate))x.lastDate=a.date;if(a.hasHelp)x.hasHelp=true;if(!x.info)x.info=a.raw}
+      const x=map.get(a.accountNumber);
+      if(!x){map.set(a.accountNumber,{id:a.accountNumber,accountNumber:a.accountNumber,accountName:a.accountName,rep:a.rep,action:a.action,lastDate:a.lastDate,hasHelp:a.hasHelp,activities:[],info:a.raw,source:a.source})}
+      else{if(a.accountName&&x.accountName==='Unnamed account')x.accountName=a.accountName;if(a.lastDate&&(!x.lastDate||a.lastDate>x.lastDate))x.lastDate=a.lastDate;if(a.hasHelp)x.hasHelp=true;if(!x.info)x.info=a.raw}
     }
     return[...map.values()].sort((a,b)=>(b.lastDate||0)-(a.lastDate||0));
   },
@@ -55,21 +53,10 @@ export const AccountService={
       Dataverse.all(`${CONFIG.entities.masonvilleAM}?$select=${MV_FIELDS_AM}&$filter=${f.amAccountNumber} eq '${q}'&$top=1`).catch(()=>[]),
       Dataverse.all(`${CONFIG.entities.masonvilleCadence}?$select=${MV_FIELDS_CAD}&$filter=${f.cadAccountNumber} eq '${q}'&$top=1`).catch(()=>[]),
     ]);
-    const r=amRows[0]||cadRows[0]||null;
+    const r=amRows[0]||cadRows[0];
     if(!r)return null;
-    return{
-      accountNumber:clean(r[f.amAccountNumber]||r[f.cadAccountNumber]),
-      accountName:clean(r[f.amAccountName]||r[f.cadAccountName]),
-      rep:clean(r[f.amRep]||r[f.cadRep]),
-      action:clean(r[f.amAction]||r[f.cadAction]),
-      important:clean(r[f.amImportant]),
-      billing:clean(r[f.amBilling]),
-      followup:clean(r[f.amFollowup]),
-      lastOrder:clean(r[f.amLastOrder]),
-      email:clean(r[f.amEmail]),
-      phone:clean(r[f.amPhone]),
-      note:clean(r[f.amNote]||r[f.cadNote]),
-    };
+    const g=(a,b)=>clean(r[a]||r[b]);
+    return{accountNumber:g(f.amAccountNumber,f.cadAccountNumber),accountName:g(f.amAccountName,f.cadAccountName),rep:g(f.amRep,f.cadRep),action:g(f.amAction,f.cadAction),important:clean(r[f.amImportant]),billing:clean(r[f.amBilling]),followup:clean(r[f.amFollowup]),lastOrder:clean(r[f.amLastOrder]),email:clean(r[f.amEmail]),phone:clean(r[f.amPhone]),note:g(f.amNote,f.cadNote)};
   },
   async saveManagerNote(activity,message,{type='note'}){const value=type==='resolved'?`[Resolved] ${message}`:type==='help-response'?`[Help Response] ${message}`:message;await Dataverse.patch(`${CONFIG.entities.activity}(${activity.id})`,{[f.managerNote]:value},activity.etag||'*');return value}
 };
