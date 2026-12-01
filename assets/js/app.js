@@ -18,7 +18,7 @@ function _cacheSet(key,data){_activityCache.set(key,{data,ts:Date.now()})}
 const PRESET_KEY='act-manager-filter-presets';
 function _loadPresets(){try{return JSON.parse(localStorage.getItem(PRESET_KEY)||'{}')}catch{return{}}}
 function _savePresets(p){try{localStorage.setItem(PRESET_KEY,JSON.stringify(p))}catch{}}
-const _fullText=(x)=>[x.accountNumber,x.accountName,x.rep,x.action,x.collapsibleInfo?.important,x.collapsibleInfo?.note,x.collapsibleInfo?.followup,x.collapsibleInfo?.managerNotes,x.collapsibleInfo?.address,x.collapsibleInfo?.nameLatest,x.collapsibleInfo?.nameMost].filter(Boolean).join(' ').toLowerCase();
+const _fullText=(x)=>[x.accountNumber,x.accountName,x.rep,x.action,x.collapsibleInfo?.important,x.collapsibleInfo?.note,x.collapsibleInfo?.followup,x.collapsibleInfo?.managerNotes,x.collapsibleInfo?.address,x.collapsibleInfo?.nameLatest,x.collapsibleInfo?.nameMost,x.collapsibleInfo?.accountRep,x.collapsibleInfo?.intro,x.collapsibleInfo?.email,x.collapsibleInfo?.emailLatest,x.collapsibleInfo?.phone,x.collapsibleInfo?.actionMessage].filter(Boolean).join(' ').toLowerCase();
 const selected=()=>Store.get().accounts.find(x=>x.id===Store.get().selectedId);
 const norm=v=>String(v??'').replace(/\s+/g,' ').trim().toLowerCase();
 const esc=s=>String(s??'').replace(/\s+/g,' ').trim();

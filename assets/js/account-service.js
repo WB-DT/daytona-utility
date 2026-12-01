@@ -22,16 +22,23 @@ function normalizeAccount(r,source){
   const note=g(r,f.amNote,f.prosNote,f.lbNote,f.leadNote,f.cadNote);
   const important=g(r,f.amImportant,f.prosImportant);
   const address=g(r,f.amAddress,f.prosAddress,f.lbAddress,f.leadAddress,f.cadBillingAddress);
-  const email=g(r,f.amEmail,f.prosEmailLatest,f.lbEmailMost,f.leadEmailMost,f.cadEmail);
-  const emailLatest=g(r,f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest);
+  const email=g(r,f.amEmail,f.lbEmailMost,f.leadEmailMost,f.cadEmail,f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest,f.prosEmailLatest);
+  const emailLatest=g(r,f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest,f.amEmail,f.lbEmailMost,f.leadEmailMost,f.cadEmail);
   const phone=g(r,f.amPhone,f.prosPhone,f.lbPhone,f.leadPhone,f.cadPrimaryPhone);
   const nameLatest=g(r,f.amNameLatest,f.prosNameLatest,f.lbNameLatest,f.cadNameLatest);
-  const nameMost=g(r,f.amNameMost,f.lbNameMost,f.leadNameMost,f.cadNameMost);
+  const nameMost=g(r,f.amNameMost,f.lbNameMost,f.leadNameMost,f.cadNameMost,f.amNameLatest,f.prosNameLatest,f.lbNameLatest,f.cadNameLatest);
   const managerNotes=g(r,f.amManagerNotes,f.prosManagerNotes,f.lbManagerNotes,f.cadManagerNotes);
   const followup=g(r,f.amFollowup,f.prosFollowup,f.lbFollowup,f.leadFollowup,f.cadFollowup);
   const actionMessage=g(r,f.amActionMessage,f.prosActionMessage,f.lbActionMessage,f.leadActionMessage,f.cadActionMessage);
+  const accountRep=g(r,f.prosAccountRep,f.lbAccountRep,f.leadAssignedRep);
+  const intro=g(r,f.prosIntro,f.lbIntro);
+  const emailSentStatus=clean(r[f.prosEmailSentStatus]);
+  const emailSentTimestamp=clean(r[f.prosEmailSentTimestamp]);
+  const quote=clean(r[f.leadQuote]);
+  const largeOpp=clean(r[f.leadLargeOpp]);
+  const convertedToAccount=clean(r[f.leadConvertedToAccount]);
   const lastDate=date(r[f.amFollowup]||r[f.prosModifiedOn]||r[f.lbFollowup]||r[f.leadModifiedOn]||r[f.cadFollowup]);
-  return{id:accountNumber,accountNumber,accountName,rep,action,note,important,address,email,emailLatest,phone,nameLatest,nameMost,managerNotes,followup,actionMessage,lastDate,hasHelp:/help/i.test(note),source,raw:r};
+  return{id:accountNumber,accountNumber,accountName,rep,action,note,important,address,email,emailLatest,phone,nameLatest,nameMost,managerNotes,followup,actionMessage,accountRep,intro,emailSentStatus,emailSentTimestamp,quote,largeOpp,convertedToAccount,lastDate,hasHelp:/help/i.test(note),source,raw:r};
 }
 
 function normalizeActivity(r){return{id:r[f.activityId],etag:r['@odata.etag'],accountNumber:clean(r[f.accountNumber]),accountName:clean(r[f.accountName])||'Unnamed account',date:date(r[f.activityDate]),type:clean(r[f.activityType]),action:clean(r[f.action]),actionMessage:clean(r[f.actionMessage]),note:clean(r[f.note]),managerNote:clean(r[f.managerNote]),rep:clean(r[f.rep]||r[f.accountRep]),sourceType:clean(r[f.sourceType]),raw:r}}
@@ -70,7 +77,7 @@ export const AccountService={
     for(const a of sorted){
       const x=map.get(a.accountNumber);
       if(!x){
-        map.set(a.accountNumber,{id:a.accountNumber,accountNumber:a.accountNumber,accountName:a.accountName,rep:a.rep,action:a.action,lastDate:a.lastDate,hasHelp:a.hasHelp,activities:[],info:a.raw,source:a.source,important:a.important,address:a.address,email:a.email,emailLatest:a.emailLatest,phone:a.phone,nameLatest:a.nameLatest,nameMost:a.nameMost,managerNotes:a.managerNotes,followup:a.followup,actionMessage:a.actionMessage,note:a.note});
+        map.set(a.accountNumber,{id:a.accountNumber,accountNumber:a.accountNumber,accountName:a.accountName,rep:a.rep,action:a.action,lastDate:a.lastDate,hasHelp:a.hasHelp,activities:[],info:a.raw,source:a.source,important:a.important,address:a.address,email:a.email,emailLatest:a.emailLatest,phone:a.phone,nameLatest:a.nameLatest,nameMost:a.nameMost,managerNotes:a.managerNotes,followup:a.followup,actionMessage:a.actionMessage,note:a.note,accountRep:a.accountRep,intro:a.intro,emailSentStatus:a.emailSentStatus,emailSentTimestamp:a.emailSentTimestamp,quote:a.quote,largeOpp:a.largeOpp,convertedToAccount:a.convertedToAccount});
       }else{
         // Fill only missing values, preserving higher-priority dataset
         if(a.accountName&&x.accountName==='Unnamed account')x.accountName=a.accountName;
@@ -87,6 +94,13 @@ export const AccountService={
         if(!x.managerNotes&&a.managerNotes)x.managerNotes=a.managerNotes;
         if(!x.followup&&a.followup)x.followup=a.followup;
         if(!x.actionMessage&&a.actionMessage)x.actionMessage=a.actionMessage;
+        if(!x.accountRep&&a.accountRep)x.accountRep=a.accountRep;
+        if(!x.intro&&a.intro)x.intro=a.intro;
+        if(!x.emailSentStatus&&a.emailSentStatus)x.emailSentStatus=a.emailSentStatus;
+        if(!x.emailSentTimestamp&&a.emailSentTimestamp)x.emailSentTimestamp=a.emailSentTimestamp;
+        if(!x.quote&&a.quote)x.quote=a.quote;
+        if(!x.largeOpp&&a.largeOpp)x.largeOpp=a.largeOpp;
+        if(!x.convertedToAccount&&a.convertedToAccount)x.convertedToAccount=a.convertedToAccount;
         if(a.lastDate&&(!x.lastDate||a.lastDate>x.lastDate))x.lastDate=a.lastDate;
         if(a.hasHelp)x.hasHelp=true;
         if(!x.info)x.info=a.raw;
@@ -110,7 +124,7 @@ export const AccountService={
     const r=amRows[0]||cadRows[0]||prosRows[0]||lbRows[0]||leadRows[0];
     if(!r)return null;
     const g2=(...keys)=>{for(const k of keys){const v=clean(r[k]);if(v)return v}return ''};
-    return{accountNumber:g2(f.amAccountNumber,f.cadAccountNumber,f.prosAccountNumber,f.lbAccountNumber,f.leadAccountNumber),accountName:g2(f.amAccountName,f.cadAccountName,f.prosAccountName,f.lbAccountName,f.leadAccountName),rep:g2(f.amRep,f.cadRep,f.prosRep,f.lbAssignedRep,f.leadAssignedRep),action:g2(f.amAction,f.cadAction,f.prosAction,f.lbAction,f.leadAction),actionMessage:g2(f.amActionMessage,f.cadActionMessage,f.prosActionMessage,f.lbActionMessage,f.leadActionMessage),address:g2(f.amAddress,f.prosAddress,f.lbAddress,f.leadAddress,f.cadBillingAddress),emailLatest:g2(f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest),email:g2(f.amEmail,f.prosEmailLatest,f.lbEmailMost,f.leadEmailMost,f.cadEmail),followup:g2(f.amFollowup,f.prosFollowup,f.lbFollowup,f.leadFollowup,f.cadFollowup),managerNotes:g2(f.amManagerNotes,f.prosManagerNotes,f.lbManagerNotes,f.cadManagerNotes),nameLatest:g2(f.amNameLatest,f.prosNameLatest,f.lbNameLatest,f.cadNameLatest),nameMost:g2(f.amNameMost,f.lbNameMost,f.leadNameMost,f.cadNameMost),phone:g2(f.amPhone,f.prosPhone,f.lbPhone,f.leadPhone,f.cadPrimaryPhone),important:g2(f.amImportant,f.prosImportant),note:g2(f.amNote,f.prosNote,f.lbNote,f.leadNote,f.cadNote),actionEmailSent:g2(f.amActionEmailSent,f.lbActionEmailSent),billingAddress:clean(r[f.cadBillingAddress]),primaryPhone:clean(r[f.cadPrimaryPhone]),emailCadence:clean(r[f.cadEmail])};
+    return{accountNumber:g2(f.amAccountNumber,f.cadAccountNumber,f.prosAccountNumber,f.lbAccountNumber,f.leadAccountNumber),accountName:g2(f.amAccountName,f.cadAccountName,f.prosAccountName,f.lbAccountName,f.leadAccountName),rep:g2(f.amRep,f.cadRep,f.prosRep,f.lbAssignedRep,f.leadAssignedRep),action:g2(f.amAction,f.cadAction,f.prosAction,f.lbAction,f.leadAction),actionMessage:g2(f.amActionMessage,f.cadActionMessage,f.prosActionMessage,f.lbActionMessage,f.leadActionMessage),address:g2(f.amAddress,f.prosAddress,f.lbAddress,f.leadAddress,f.cadBillingAddress),emailLatest:g2(f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest,f.amEmail,f.lbEmailMost,f.leadEmailMost,f.cadEmail),email:g2(f.amEmail,f.lbEmailMost,f.leadEmailMost,f.cadEmail,f.amEmailLatest,f.prosEmailLatest,f.lbEmailLatest,f.cadEmailLatest),followup:g2(f.amFollowup,f.prosFollowup,f.lbFollowup,f.leadFollowup,f.cadFollowup),managerNotes:g2(f.amManagerNotes,f.prosManagerNotes,f.lbManagerNotes,f.cadManagerNotes),nameLatest:g2(f.amNameLatest,f.prosNameLatest,f.lbNameLatest,f.cadNameLatest),nameMost:g2(f.amNameMost,f.lbNameMost,f.leadNameMost,f.cadNameMost,f.amNameLatest,f.prosNameLatest,f.lbNameLatest,f.cadNameLatest),phone:g2(f.amPhone,f.prosPhone,f.lbPhone,f.leadPhone,f.cadPrimaryPhone),important:g2(f.amImportant,f.prosImportant),note:g2(f.amNote,f.prosNote,f.lbNote,f.leadNote,f.cadNote),actionEmailSent:g2(f.amActionEmailSent,f.lbActionEmailSent),billingAddress:clean(r[f.cadBillingAddress]),primaryPhone:clean(r[f.cadPrimaryPhone]),emailCadence:clean(r[f.cadEmail]),accountRep:g2(f.prosAccountRep,f.lbAccountRep,f.leadAssignedRep),intro:g2(f.prosIntro,f.lbIntro),emailSentStatus:clean(r[f.prosEmailSentStatus]),emailSentTimestamp:clean(r[f.prosEmailSentTimestamp]),quote:clean(r[f.leadQuote]),largeOpp:clean(r[f.leadLargeOpp]),convertedToAccount:clean(r[f.leadConvertedToAccount])};
   },
   async saveManagerNote(activity,message,{type='note'}){const value=type==='resolved'?`[Resolved] ${message}`:type==='help-response'?`[Help Response] ${message}`:message;await Dataverse.patch(`${CONFIG.entities.activity}(${activity.id})`,{[f.managerNote]:value},activity.etag||'*');return value}
 };
