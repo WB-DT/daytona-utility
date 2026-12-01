@@ -91,4 +91,16 @@ live = (root / 'ACT.html').read_text(encoding='utf-8')
 assert 'act-manager-console-notifications' not in live, 'ACT.html stays untouched until the prerelease is signed off'
 assert 'cr714_actnotifications' not in live
 
+# --- Staged-load follow-up features ------------------------------------------------
+app = (root / 'assets/js/app.js').read_text(encoding='utf-8')
+for token in ['_activityCache', 'CACHE_TTL', '_prefetchAccount', 'mouseover', 'prevManagerNote', 'visibilitychange', '_loadPresets', '_savePresets', 'savePreset', 'loadPreset', '_fullText', '_mark', '_measure']:
+    assert token in app, f'missing staged-load feature: {token}'
+
+assert (root / 'sw.js').is_file(), 'sw.js service worker must exist'
+html = (root / entry).read_text(encoding='utf-8')
+assert 'serviceWorker' in html, 'service worker registration must be in console HTML'
+
+# --- Node-based staged-logic test ------------------------------------------------
+assert (root / 'tests/staged-logic.mjs').is_file(), 'staged-logic.mjs node test must exist'
+
 print('Static checks passed')
