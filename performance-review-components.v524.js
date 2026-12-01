@@ -118,13 +118,6 @@ function kpiCellStyleV524(cell,ns){
  const paragraph=children(cell,'p')[0],run=paragraph&&[...paragraph.getElementsByTagNameNS(ns,'r')][0];
  return{pPr:paragraph&&children(paragraph,'pPr')[0],rPr:run&&children(run,'rPr')[0]};
 }
-function kpiSetCellWidthV524(cell,ns,percent){
- const props=[...cell.children].find(child=>child.localName==='tcPr');
- if(!props)return;
- const {node,sized}=kpiMakeV524(cell.ownerDocument,ns);
- [...props.children].filter(child=>child.localName==='tcW').forEach(child=>props.removeChild(child));
- props.insertBefore(sized('tcW',{type:'pct',w:percent}),props.firstChild);
-}
 // Shared cell setup: drop the old paragraph(s), (optionally) all non-tcPr children, set the
 // width, and return a fresh paragraph carrying the template's pPr/rPr so both writers reuse it.
 function kpiPrepareCellV524(cell,ns,percent,removeAll){
@@ -133,7 +126,7 @@ function kpiPrepareCellV524(cell,ns,percent,removeAll){
  const {pPr,rPr}=kpiCellStyleV524(cell,ns);
  if(removeAll)[...cell.children].forEach(child=>{if(child.localName!=='tcPr')cell.removeChild(child)});
  else [...cell.children].filter(child=>child.localName==='p').forEach(child=>cell.removeChild(child));
- if(percent!==undefined)kpiSetCellWidthV524(cell,ns,percent);
+ if(percent!==undefined){const props=[...cell.children].find(child=>child.localName==='tcPr');if(props){const {sized}=kpiMakeV524(cell.ownerDocument,ns);[...props.children].filter(child=>child.localName==='tcW').forEach(child=>props.removeChild(child));props.insertBefore(sized('tcW',{type:'pct',w:percent}),props.firstChild)}}
  const paragraph=node('p');
  if(pPr)paragraph.appendChild(pPr.cloneNode(true));
  return {doc,node,paragraph,rPr,commit:()=>cell.appendChild(paragraph)};
