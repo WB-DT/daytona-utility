@@ -100,9 +100,8 @@ ui = (root / 'assets/js/ui.js').read_text(encoding='utf-8')
 for token in ['activity-badge', 'skeleton', 'skeleton-pulse']:
     assert token in ui or token in (root / 'assets/css/accounts.css').read_text(encoding='utf-8'), f'missing UI feature: {token}'
 
-assert (root / 'sw.js').is_file(), 'sw.js service worker must exist'
 html = (root / entry).read_text(encoding='utf-8')
-assert 'serviceWorker' in html, 'service worker registration must be in console HTML'
+assert 'serviceWorker' in html, 'service worker unregistration must be in console HTML'
 
 # --- Node-based staged-logic test ------------------------------------------------
 assert (root / 'tests/staged-logic.mjs').is_file(), 'staged-logic.mjs node test must exist'

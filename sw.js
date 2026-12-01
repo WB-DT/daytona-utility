@@ -1,5 +1,0 @@
-const CACHE='act-console-v2';
-const ASSETS=['/Managers%20Console.html','/assets/css/tokens.css','/assets/css/shell.css','/assets/css/accounts.css','/assets/css/activity.css','/assets/css/notifications.css','/assets/js/app.js','/assets/js/ui.js','/assets/js/store.js','/assets/js/config.js','/assets/js/account-service.js','/assets/js/auth-service.js','/assets/js/roster-service.js','/assets/js/notification-service.js','/assets/js/issue-service.js','/assets/js/dataverse-service.js'];
-self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS).catch(()=>{})))});
-self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(resp=>{if(resp.ok&&e.request.url.includes('/assets/')){const clone=resp.clone();caches.open(CACHE).then(c=>c.put(e.request,clone))}return resp}).catch(()=>caches.match('/Managers%20Console.html'))))});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))))});
