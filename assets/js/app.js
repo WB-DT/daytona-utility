@@ -4,7 +4,7 @@ import{Store}from'./store.js';
 import{AccountService}from'./account-service.js';
 import{RosterService}from'./roster-service.js';
 import{NotificationService}from'./notification-service.js';
-import IssueService from'./issue-service.js';
+import{IssueService}from'./issue-service.js';
 import{UI}from'./ui.js';
 let reloadPromise=null;
 let detailBusy=false;
