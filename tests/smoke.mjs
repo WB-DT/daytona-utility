@@ -431,37 +431,77 @@ try {
     await portal();
     const result = await page.evaluate(() => {
       const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-      const cell = (text, width = '50%') => `<w:tc><w:tcPr><w:tcW w:type="pct" w:w="${width}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
-      const band = text => `<w:tr>${cell(text, '100%')}</w:tr>`;
-      const pair = (left, right) => `<w:tr>${cell(left)}${cell(right)}</w:tr>`;
-      const table = `<w:tbl><w:tblPr><w:tblW w:type="pct" w:w="100%"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>${band('Last month - September 2026')}${pair('Days Worked', 'Availability Per Shift')}${pair('—', '—')}${band('This month - October 2026')}${pair('Days Worked', 'Availability Per Shift')}${pair('—', '—')}</w:tbl>`;
+      // A two-column table shaped like the exporter's kpiTables(), with the same per-cell formatting:
+      // grey header band with white bold 6.5pt text, 7pt bold values, red bold band titles.
+      const cell = (text, opt = {}) => {
+        const width = opt.width || '50%', size = opt.size || '14', color = opt.color || '111111';
+        return `<w:tc><w:tcPr><w:tcW w:type="pct" w:w="${width}"/></w:tcPr><w:p>`
+          + (opt.center ? '<w:pPr><w:jc w:val="center"/></w:pPr>' : '')
+          + `<w:r><w:rPr>${opt.bold ? '<w:b/>' : ''}<w:sz w:val="${size}"/><w:color w:val="${color}"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`;
+      };
+      const band = text => `<w:tr>${cell(text, { width: '100%', size: '15', color: '9C0006', bold: true, center: true })}</w:tr>`;
+      const pair = (left, right) => `<w:tr>${cell(left, { size: '13', color: 'FFFFFF', bold: true, center: true })}${cell(right, { size: '13', color: 'FFFFFF', bold: true, center: true })}</w:tr>`;
+      const values = () => `<w:tr>${cell('—', { bold: true, center: true })}${cell('—', { bold: true, center: true })}</w:tr>`;
+      const table = `<w:tbl><w:tblPr><w:tblW w:type="pct" w:w="5000"/></w:tblPr>`
+        + '<w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>'
+        + band('Last month - September 2026') + pair('Days Worked', 'Availability Per Shift') + values()
+        + band('This month - October 2026') + pair('Days Worked', 'Availability Per Shift') + values()
+        + '</w:tbl>';
       const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${ns}"><w:body>${table}<w:sectPr/></w:body></w:document>`;
       const doc = new DOMParser().parseFromString(xml, 'application/xml');
       const snapshot = [
-        { label: 'Outbound Calls', previous: '10', current: '12', previousRating: 'EE', currentRating: 'ME' },
-        { label: 'Average Talk Time', previous: '04:00', current: '04:12', previousRating: '', currentRating: '' },
-        { label: '% Call Notes', previous: '80%', current: '88%', previousRating: '', currentRating: '' }
+        { key: 'outbound calls', label: 'Outbound Calls', previous: '10', current: '12', previousRating: 'EE', currentRating: 'ME' },
+        { key: 'percent call notes', label: '% Call Notes', previous: '80%', current: '88%', previousRating: '', currentRating: '' },
+        { key: 'average personal', label: 'Average Personal', previous: '12:00', current: '09:00', previousRating: 'BE', currentRating: 'EE' }
       ];
       const patched = window.__applyLiveKpisToDocxV524107(doc, ns, snapshot);
+
+      const kids = (node, name) => [...node.children].filter(child => child.localName === name);
+      const attr = (node, name) => node ? node.getAttributeNS(ns, name) : null;
       const kpi = doc.getElementsByTagNameNS(ns, 'tbl')[0];
-      const rows = [...kpi.children].filter(node => node.localName === 'tr');
-      const cellsOf = row => [...row.children].filter(node => node.localName === 'tc');
-      const widthOf = node => node.getElementsByTagNameNS(ns, 'tcW')[0]?.getAttributeNS(ns, 'w') || '';
-      const grid = [...kpi.getElementsByTagNameNS(ns, 'gridCol')].map(node => Number(node.getAttributeNS(ns, 'w')));
+      const rows = kids(kpi, 'tr');
+      const cellsOf = row => kids(row, 'tc');
+      const prOf = tc => kids(tc, 'tcPr')[0];
+      const tcwOf = tc => kids(prOf(tc), 'tcW')[0];
+      const textsOf = tc => [...tc.getElementsByTagNameNS(ns, 't')].map(node => node.textContent);
+      const runProps = (tc, index = 0) => kids(kids(tc, 'p')[0], 'r')[index];
+      const rprOf = (tc, index = 0) => kids(runProps(tc, index), 'rPr')[0];
+      const gridCols = kids(kids(kpi, 'tblGrid')[0], 'gridCol').map(node => Number(attr(node, 'w')));
+      const headerCells = cellsOf(rows[1]), valueCells = cellsOf(rows[2]);
+
       return {
         patched,
-        grid,
-        bands: rows.filter((row, index) => index === 0 || index === 3).map(row => ({ cells: cellsOf(row).length, span: cellsOf(row)[0]?.getElementsByTagNameNS(ns, 'gridSpan')[0]?.getAttributeNS(ns, 'val') || '', width: widthOf(cellsOf(row)[0]) })),
-        header: cellsOf(rows[1]).map(widthOf),
-        values: cellsOf(rows[2]).map(widthOf),
-        labels: cellsOf(rows[1]).map(node => [...node.getElementsByTagNameNS(ns, 't')].map(run => run.textContent).join(''))
+        gridCount: gridCols.length,
+        gridTotal: gridCols.reduce((sum, width) => sum + width, 0),
+        bands: [rows[0], rows[3]].map(row => {
+          const cells = cellsOf(row), pr = prOf(cells[0]);
+          return { cells: cells.length, span: attr(kids(pr, 'gridSpan')[0], 'val'), width: attr(tcwOf(cells[0]), 'w'), first: kids(pr, 'w')[0] ? kids(pr, 'w')[0].localName : pr.children[0].localName, second: pr.children[1] && pr.children[1].localName };
+        }),
+        headerWidths: headerCells.map(tc => Number(attr(tcwOf(tc), 'w'))),
+        valueWidths: valueCells.map(tc => Number(attr(tcwOf(tc), 'w'))),
+        nestedCells: [...kpi.getElementsByTagNameNS(ns, 'tc')].filter(tc => kids(tc, 'tc').length).length,
+        headerStyle: { color: attr(kids(rprOf(headerCells[0]), 'color')[0], 'val'), size: attr(kids(rprOf(headerCells[0]), 'sz')[0], 'val'), center: attr(kids(kids(headerCells[0], 'p')[0], 'pPr')[0] && kids(kids(kids(headerCells[0], 'p')[0], 'pPr')[0], 'jc')[0], 'val') },
+        ratedColor: attr(kids(rprOf(valueCells[0]), 'color')[0], 'val'),
+        plainColor: kids(rprOf(valueCells[1]), 'color').length,
+        plainSize: attr(kids(rprOf(valueCells[1]), 'sz')[0], 'val'),
+        valueTexts: valueCells.map(tc => textsOf(tc).join(' ')),
+        labelLines: headerCells.map(tc => textsOf(tc)),
+        personalBreaks: kids(kids(headerCells[2], 'p')[0], 'r').filter(run => kids(run, 'br').length).length,
+        layout: kids(kids(kpi, 'tblPr')[0], 'tblLayout').map(node => attr(node, 'type'))
       };
     });
-    check('the KPI table gets one column per metric that fits the page', result.grid.length === 3 && result.grid.reduce((sum, width) => sum + width, 0) === 9360, JSON.stringify(result.grid));
+    check('the KPI table gets one column per metric', result.gridCount === 3, JSON.stringify({ gridCount: result.gridCount, patched: result.patched }));
+    check('the KPI grid columns fill the 15000-twip text width', result.gridTotal === 15000, String(result.gridTotal));
     check('the month bands stay a single merged cell', result.bands.every(band => band.cells === 1 && band.span === '3' && band.width === '5000'), JSON.stringify(result.bands));
-    check('every KPI cell shares the page width instead of overflowing', result.header.join(',') === '1667,1667,1667' && result.values.join(',') === '1667,1667,1667', JSON.stringify({ header: result.header, values: result.values }));
-    check('each metric label appears once in the table', result.labels.join('|') === 'Outbound Calls|Average Talk Time|% Call Notes', JSON.stringify(result.labels));
-    check('the KPI table is populated', result.patched === 6, String(result.patched));
+    check('the band cell puts tcW before gridSpan', result.bands.every(band => band.first === 'tcW' && band.second === 'gridSpan'), JSON.stringify(result.bands));
+    check('the rebuilt cells split 100% of the page width', result.headerWidths.reduce((sum, w) => sum + w, 0) === 5000 && result.valueWidths.reduce((sum, w) => sum + w, 0) === 5000, JSON.stringify({ header: result.headerWidths, values: result.valueWidths }));
+    check('no table cell is nested inside another', result.nestedCells === 0, String(result.nestedCells));
+    check('the header keeps its template formatting', result.headerStyle.color === 'FFFFFF' && result.headerStyle.size === '13' && result.headerStyle.center === 'center', JSON.stringify(result.headerStyle));
+    check('rated values keep the template size and take the rating colour', result.ratedColor === '854d0e' && result.plainSize === '14', JSON.stringify({ rated: result.ratedColor, plainSize: result.plainSize }));
+    check('unrated values carry no colour override', result.plainColor === 0, String(result.plainColor));
+    check('the value row shows the current values with their arrows', result.valueTexts.join('|') === '12 ↓ (ME)|88%|09:00 ↑ (EE)', JSON.stringify(result.valueTexts));
+    check('mapped labels are split into their own lines', result.labelLines[2].join('|') === 'Average Personal|less than or equal to 10 Minutes' && result.personalBreaks === 1, JSON.stringify({ lines: result.labelLines[2], breaks: result.personalBreaks }));
+    check('the KPI table is populated and laid out fixed', result.patched === 6 && result.layout[0] === 'fixed', JSON.stringify({ patched: result.patched, layout: result.layout }));
   });
 } finally {
   await browser.close();
