@@ -66,6 +66,21 @@ const filtered = accounts.filter(x => fullText(x).includes(q));
 assert.equal(filtered.length, 1, 'full-text filter returns matching accounts');
 assert.equal(filtered[0].accountNumber, '1001', 'correct account matched');
 
+// ── Cache invalidation on correction ──
+const invCache = new Map();
+function invCacheGet(key) { const e = invCache.get(key); if (!e) return null; if (Date.now() - e.ts > CACHE_TTL) { invCache.delete(key); return null; } return e.data; }
+function invCacheSet(key, data) { invCache.set(key, { data, ts: Date.now() }); }
+function invalidateCache(key) { invCache.delete(key); }
+// Test: cache has data before invalidation
+invCacheSet('acct-5', [{ id: 'act-1' }]);
+assert.deepEqual(invCacheGet('acct-5'), [{ id: 'act-1' }], 'cache has data before invalidation');
+// Test: invalidation removes entry
+invalidateCache('acct-5');
+assert.equal(invCacheGet('acct-5'), null, 'invalidated cache returns null');
+// Test: re-fetch after invalidation works
+invCacheSet('acct-5', [{ id: 'act-2' }]);
+assert.deepEqual(invCacheGet('acct-5'), [{ id: 'act-2' }], 're-fetch after invalidation works');
+
 // ── Optimistic rollback logic ──
 let target = { managerNote: 'old note', type: 'Call' };
 const prevManagerNote = target.managerNote;
@@ -86,4 +101,4 @@ const s = mark('op');
 const ms = measure('op-result', s);
 assert.ok(ms >= 0, 'measure returns non-negative ms');
 
-console.log('All staged-logic tests passed (18 assertions)');
+console.log('All staged-logic tests passed (21 assertions)');
