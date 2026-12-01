@@ -54,6 +54,13 @@ const activity = (overrides) => ({
   ...overrides
 });
 
+const MASONVILLE_AM = [
+  { cr714_accountnum: '1001', cr714_accountname: 'Northwind Supply', cr714_rep: 'Alex Rivera', cr714_action: 'Follow up', statecode: 0 },
+  { cr714_accountnum: '1002', cr714_accountname: 'Harbor Logistics', cr714_rep: 'Alex Rivera', cr714_action: 'Help requested', statecode: 0 },
+  { cr714_accountnum: '1003', cr714_accountname: 'Cedar Cafe', cr714_rep: 'Blair Chen', cr714_action: 'Follow up', statecode: 0 },
+  { cr714_accountnum: '9999', cr714_accountname: 'Outside Scope Co', cr714_rep: 'Other Rep', cr714_action: 'Follow up', statecode: 0 }
+];
+
 const ACTIVITIES = [
   activity({
     cr714_dt_act_fctblid: 'aaaaaaaa-0000-0000-0000-000000000001',
@@ -134,7 +141,13 @@ async function scenario(name, fn) {
       if (method === 'GET') {
         if (url.includes('cr714_employeeinformation1s')) return json(route, 200, { value: ROSTER });
         if (url.includes('cr714_actnotifications')) return json(route, 200, { value: [NOTIFICATION] });
-        if (url.includes('cr714_dt_act_fctbls')) return json(route, 200, { value: ACTIVITIES });
+        if (url.includes('cr714_accountmanagementdatasets')) return json(route, 200, { value: MASONVILLE_AM });
+        if (url.includes('cr714_cadencedatasets')) return json(route, 200, { value: [] });
+        if (url.includes('cr714_dt_act_fctbls')) {
+          const match = url.match(/cr714_accountnumber eq '([^']+)'/);
+          const filtered = match ? ACTIVITIES.filter(a => a.cr714_accountnumber === match[1]) : ACTIVITIES;
+          return json(route, 200, { value: filtered });
+        }
         return json(route, 200, { value: [] });
       }
       if (method === 'POST') {

@@ -93,7 +93,17 @@ async function runProbe(token) {
     log(match ? `Roster match for ${email}: yes (${match.cr714_employeename})` : `Roster match for ${email}: not in first 5 rows (may still exist beyond top 5)`);
   }
 
-  // 2. ACT activity fact table
+  // 2. Masonville datasets (light startup source — queried per rep name)
+  const am = await dvGet(token, '/cr714_accountmanagementdatasets?$top=5&$select=cr714_accountnum,cr714_accountname,cr714_rep,cr714_action,statecode');
+  const amRows = am?.value || [];
+  log(`Masonville AM datasets: ${amRows.length} row(s) returned`);
+  if (amRows.length) {
+    const a = amRows[0];
+    assert('cr714_accountnum' in a, 'AM dataset row missing cr714_accountnum');
+    assert('cr714_rep' in a, 'AM dataset row missing cr714_rep');
+  }
+
+  // 3. ACT activity fact table (per-account detail, historical/reporting)
   const acts = await dvGet(token, '/cr714_dt_act_fctbls?$top=5&$select=cr714_dt_act_fctblid,cr714_accountnumber,cr714_companyname,cr714_activitydate,cr714_effectiveaction,cr714_repfromnote,cr714_managernotes');
   const actRows = acts?.value || [];
   log(`ACT activities: ${actRows.length} row(s) returned`);
@@ -103,7 +113,7 @@ async function runProbe(token) {
     assert('cr714_accountnumber' in a, 'activity row missing cr714_accountnumber');
   }
 
-  // 3. Notifications
+  // 4. Notifications
   let notifPath = '/cr714_actnotifications?$top=5&$select=cr714_actnotificationid,cr714_title,cr714_status,cr714_recipientemail,createdon';
   if (email) notifPath += `&$filter=cr714_recipientemail eq '${email.replace(/'/g, "''")}'`;
   const notifs = await dvGet(token, notifPath);
