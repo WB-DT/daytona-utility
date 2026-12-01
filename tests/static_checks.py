@@ -93,8 +93,12 @@ assert 'cr714_actnotifications' not in live
 
 # --- Staged-load follow-up features ------------------------------------------------
 app = (root / 'assets/js/app.js').read_text(encoding='utf-8')
-for token in ['_activityCache', 'CACHE_TTL', '_prefetchAccount', 'mouseover', 'prevManagerNote', 'visibilitychange', '_loadPresets', '_savePresets', 'savePreset', 'loadPreset', '_fullText', '_mark', '_measure']:
+for token in ['_activityCache', 'CACHE_TTL', '_prefetchAccount', 'mouseover', 'prevManagerNote', 'visibilitychange', '_loadPresets', '_savePresets', 'savePreset', 'loadPreset', '_fullText', '_mark', '_measure', 'activityCount', 'skeleton']:
     assert token in app, f'missing staged-load feature: {token}'
+
+ui = (root / 'assets/js/ui.js').read_text(encoding='utf-8')
+for token in ['activity-badge', 'skeleton', 'skeleton-pulse']:
+    assert token in ui or token in (root / 'assets/css/accounts.css').read_text(encoding='utf-8'), f'missing UI feature: {token}'
 
 assert (root / 'sw.js').is_file(), 'sw.js service worker must exist'
 html = (root / entry).read_text(encoding='utf-8')

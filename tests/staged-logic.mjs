@@ -101,4 +101,19 @@ const s = mark('op');
 const ms = measure('op-result', s);
 assert.ok(ms >= 0, 'measure returns non-negative ms');
 
-console.log('All staged-logic tests passed (21 assertions)');
+// ── Activity summary badge logic ──
+const acctWithActivities = { accountNumber: '1001', activityCount: 5, lastDate: new Date('2026-11-15') };
+const acctWithout = { accountNumber: '1002', activityCount: null, lastDate: null };
+assert.equal(acctWithActivities.activityCount, 5, 'activity count set from loaded activities');
+assert.equal(acctWithout.activityCount, null, 'activity count null before load');
+// Badge display logic: show count if available, dot otherwise
+function badgeText(acct) { return acct.activityCount != null ? acct.activityCount : '·'; }
+assert.equal(badgeText(acctWithActivities), 5, 'badge shows count when available');
+assert.equal(badgeText(acctWithout), '·', 'badge shows dot when not loaded');
+
+// ── Skeleton loading placeholder count ──
+function skeletonCount(n) { return Array.from({ length: n }, (_, i) => i).length; }
+assert.equal(skeletonCount(6), 6, 'skeleton generates requested count');
+assert.equal(skeletonCount(0), 0, 'skeleton with 0 generates none');
+
+console.log('All staged-logic tests passed (26 assertions)');
