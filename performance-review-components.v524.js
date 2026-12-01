@@ -205,7 +205,7 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';
  const count=snapshot.length,pageTwips=15000,pagePercent=5000;
  // Widen the Availability Per Shift column so its header and value fit on fewer lines.
- const availabilityIndex=snapshot.findIndex(item=>item.key==='availability per shift');
+ const availabilityIndex=snapshot.findIndex(item=>/availability per shift/i.test(item.key||'')||/availability/i.test(item.label||''));
  // The wider Availability column only reserves space when that metric is present; otherwise the
  // columns share the full page width evenly and still total 100% / 15000 twips.
  const hasAvailability=availabilityIndex>=0;
