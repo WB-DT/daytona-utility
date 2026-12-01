@@ -4,8 +4,8 @@ const f=CONFIG.fields;
 const clean=x=>x==null?'':String(x).trim();
 const esc=s=>String(s??'').replace(/\\\\s+/g,' ').trim();
 const date=x=>x?new Date(x):null;
-const MV_FIELDS_AM=[f.amAccountNumber,f.amAccountName,f.amRep,f.amAction,f.amImportant,f.amBilling,f.amFollowup,f.amLastOrder,f.amEmail,f.amPhone,f.amNote].join(',');
-const MV_FIELDS_CAD=[f.cadAccountNumber,f.cadAccountName,f.cadRep,f.cadAction,f.cadNote].join(',');
+const MV_FIELDS_AM=[f.amId,f.amAccountNumber,f.amAccountName,f.amRep,f.amAction,f.amActionMessage,f.amAddress,f.amEmailLatest,f.amEmail,f.amFollowup,f.amManagerNotes,f.amNameLatest,f.amNameMost,f.amPhone,f.amImportant,f.amNote,f.amActionEmailSent].join(',');
+const MV_FIELDS_CAD=[f.cadId,f.cadAccountNumber,f.cadAction,f.cadActionMessage,f.cadBillingAddress,f.cadAccountName,f.cadEmailLatest,f.cadEmail,f.cadManagerNotes,f.cadNameLatest,f.cadNameMost,f.cadPrimaryPhone,f.cadNote,f.cadRep,f.cadFollowup].join(',');
 function normalizeAccount(r,source){
   const accountNumber=clean(r[f.amAccountNumber]||r[f.cadAccountNumber]);
   const accountName=clean(r[f.amAccountName]||r[f.cadAccountName])||'Unnamed account';
@@ -56,7 +56,7 @@ export const AccountService={
     const r=amRows[0]||cadRows[0];
     if(!r)return null;
     const g=(a,b)=>clean(r[a]||r[b]);
-    return{accountNumber:g(f.amAccountNumber,f.cadAccountNumber),accountName:g(f.amAccountName,f.cadAccountName),rep:g(f.amRep,f.cadRep),action:g(f.amAction,f.cadAction),important:clean(r[f.amImportant]),billing:clean(r[f.amBilling]),followup:clean(r[f.amFollowup]),lastOrder:clean(r[f.amLastOrder]),email:clean(r[f.amEmail]),phone:clean(r[f.amPhone]),note:g(f.amNote,f.cadNote)};
+    return{accountNumber:g(f.amAccountNumber,f.cadAccountNumber),accountName:g(f.amAccountName,f.cadAccountName),rep:g(f.amRep,f.cadRep),action:g(f.amAction,f.cadAction),actionMessage:g(f.amActionMessage,f.cadActionMessage),address:clean(r[f.amAddress]),emailLatest:clean(r[f.amEmailLatest]),email:clean(r[f.amEmail]),followup:clean(r[f.amFollowup]),managerNotes:clean(r[f.amManagerNotes]),nameLatest:clean(r[f.amNameLatest]),nameMost:clean(r[f.amNameMost]),phone:clean(r[f.amPhone]),important:clean(r[f.amImportant]),note:g(f.amNote,f.cadNote),actionEmailSent:clean(r[f.amActionEmailSent]),billingAddress:clean(r[f.cadBillingAddress]),primaryPhone:clean(r[f.cadPrimaryPhone]),emailCadence:clean(r[f.cadEmail])};
   },
   async saveManagerNote(activity,message,{type='note'}){const value=type==='resolved'?`[Resolved] ${message}`:type==='help-response'?`[Help Response] ${message}`:message;await Dataverse.patch(`${CONFIG.entities.activity}(${activity.id})`,{[f.managerNote]:value},activity.etag||'*');return value}
 };
