@@ -209,7 +209,7 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  // The wider Availability column only reserves space when that metric is present; otherwise the
  // columns share the full page width evenly and still total 100% / 15000 twips.
  const hasAvailability=availabilityIndex>=0;
- const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?10000:0;
+ const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?reservedPercent*3:0;
  const otherCount=hasAvailability?count-1:count;
  const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
  const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
@@ -243,6 +243,12 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
   tableProps.insertBefore(sized('tblLayout',{type:'fixed'}),anchor);
  }
  candidates.slice(1).forEach(extra=>extra.remove());
+ // KPI cells must show colour only through their text (rPr color), never through a cell
+ // background fill (w:shd) inherited from the template band, so strip every shading node.
+ [...table.getElementsByTagNameNS(ns,'tc')].forEach(tc=>{
+  const pr=[...tc.children].find(child=>child.localName==='tcPr');
+  if(pr)[...pr.children].filter(child=>child.localName==='shd').forEach(child=>pr.removeChild(child));
+ });
  return count*2;
 }
 
