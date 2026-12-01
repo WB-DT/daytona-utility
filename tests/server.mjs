@@ -32,7 +32,7 @@ export function startServer(port = 0) {
   });
   return new Promise((done, fail) => {
     server.once('error', fail);
-    server.listen(port, '127.0.0.1', () => {
+    server.listen(port, process.env.HOST || '127.0.0.1', () => {
       const address = server.address();
       done({ url: `http://127.0.0.1:${address.port}`, close: () => new Promise(r => server.close(r)) });
     });

@@ -1,5 +1,5 @@
 export const CONFIG=Object.freeze({
-  app:{name:'ACT Manager Console',actUrl:'https://WB-DT.github.io/daytona-utility/'},
+  app:{name:'ACT Manager Console',actUrl:'https://WB-DT.github.io/daytona-utility/ACT.html'},
   auth:{clientId:'afe649b6-9c70-4b1a-8592-78588284c8ee',authority:'https://login.microsoftonline.com/9a7c474b-f702-4ae4-a2f9-b72a1e117401',redirectUri:'https://WB-DT.github.io/daytona-utility/',cacheLocation:'localStorage'},
   dataverse:{baseUrl:'https://org23279050.crm.dynamics.com/api/data/v9.2',scope:'https://org23279050.crm.dynamics.com/user_impersonation'},
   entities:{activity:'cr714_dt_act_fctbls',employees:'cr714_employeeinformation1s',notifications:'cr714_actnotifications'},

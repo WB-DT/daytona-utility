@@ -5810,6 +5810,21 @@ iframe[loading="lazy"]{content-visibility:auto}
     const ACT_AUTHORITY = `https://login.microsoftonline.com/${ACT_TENANT_ID}`;
     const ACT_BUILD = document.querySelector('meta[name="act-build"]')?.content || 'unknown';
     const ACT_ACCOUNT_KEY = 'act.auth.homeAccountId.v1';
+    const ACT_DAILY_LOGIN_KEY = 'act.auth.freshLoginDate.v1';
+    const ACT_SESSION_REFRESH_KEY = 'daytona_session_tokens_refreshed';
+    window.getActLocalDateKey = function(date = new Date()) {
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    };
+    window.hasActFreshLoginToday = function() {
+        try { return localStorage.getItem(ACT_DAILY_LOGIN_KEY) === window.getActLocalDateKey(); }
+        catch (_) { return false; }
+    };
+    window.markActFreshLoginToday = function() {
+        try { localStorage.setItem(ACT_DAILY_LOGIN_KEY, window.getActLocalDateKey()); } catch (_) {}
+    };
     const ACT_DIAGNOSTICS_KEY = 'act.auth.diagnostics.v1';
     const msalConfig = {
         auth: { clientId: ACT_CLIENT_ID, authority: ACT_AUTHORITY, redirectUri: "https://WB-DT.github.io/daytona-utility/" },
@@ -5948,9 +5963,14 @@ iframe[loading="lazy"]{content-visibility:auto}
                 throw error;
             }
         }
+        const interactiveRequest = {
+            ...request,
+            prompt: request.prompt || 'select_account'
+        };
+        delete interactiveRequest.forceFreshLogin;
         const operation = mode === 'login'
-            ? msalInstance.loginPopup({ ...request, prompt: 'select_account' })
-            : msalInstance.acquireTokenPopup({ ...request, prompt: 'select_account' });
+            ? msalInstance.loginPopup(interactiveRequest)
+            : msalInstance.acquireTokenPopup(interactiveRequest);
         actInteractiveAuthPromise = operation.then(result => {
             if (result?.account) window.activateActAccount(result.account);
             window.recordActAuthDiagnostic('interactive_auth_success', { resource: (request.scopes || []).join(' ') });
@@ -6118,7 +6138,7 @@ iframe[loading="lazy"]{content-visibility:auto}
                 return false;
             }
 
-            sessionStorage.setItem('daytona_session_tokens_refreshed', new Date().toISOString());
+            sessionStorage.setItem(ACT_SESSION_REFRESH_KEY, new Date().toISOString());
             window.setConnectionStatus('connected', 'Connected - session refreshed');
             return true;
         } catch (e) {
@@ -6204,12 +6224,29 @@ window.preloadTemplateImages = async function() {
         });
     }
 
-    window.login = function() {
-        window.runActInteractiveAuth({ scopes: ["User.Read", "Mail.Send"], authority: ACT_AUTHORITY }, 'login').then(resp => {
+    window.login = async function() {
+        const errorEl = document.getElementById('login-error');
+        try {
+            // The first ACT login of each local calendar day must be interactive and fresh.
+            if (!window.hasActFreshLoginToday()) await window.clearActAuthentication('daily-login');
+            const resp = await window.runActInteractiveAuth({
+                scopes: ["User.Read", "Mail.Send"],
+                authority: ACT_AUTHORITY,
+                prompt: 'login',
+                maxAge: 0
+            }, 'login');
             const account = window.activateActAccount(resp.account);
-            currentUserRepName = account?.name || account?.username || '';
-            window.initializeApp();
-        }).catch(e => { console.error(e); document.getElementById('login-error').innerText = e.message; });
+            if (!account) throw new Error('A valid W.B. Mason work account was not selected.');
+            window.markActFreshLoginToday();
+            currentUserRepName = account.name || account.username || '';
+            await window.initializeApp();
+        } catch (e) {
+            console.error(e);
+            if (errorEl) {
+                errorEl.innerText = e.message || String(e);
+                errorEl.classList.remove('hidden');
+            }
+        }
     };
 
     window.fetchGraphProfile = async function() {
@@ -8075,22 +8112,57 @@ const selectedTemplate = document.getElementById('email-template-dropdown')?.val
         try{window.__actDatasetLoadController?.abort('cache-cleared');window.__actDatasetMemoryCache?.clear();window.__actDatasetInflight?.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('act.dv.cache.v1:'))sessionStorage.removeItem(key)}}catch(error){console.warn('Unable to clear ACT dataset cache',error)}
     };
 
+    window.clearActAuthentication = async function(reason = 'manual') {
+        const account = window.resolveActAccount?.() || msalInstance.getActiveAccount?.() || null;
+        window.recordActAuthDiagnostic?.('auth_cache_clear_started', { message: reason });
+        try {
+            if (typeof msalInstance.clearCache === 'function') {
+                await msalInstance.clearCache(account ? { account } : undefined);
+            } else {
+                // Fallback for older MSAL Browser builds: clear only this application's MSAL entries.
+                for (const storage of [localStorage, sessionStorage]) {
+                    for (let i = storage.length - 1; i >= 0; i--) {
+                        const key = storage.key(i) || '';
+                        const lower = key.toLowerCase();
+                        if (lower.includes(ACT_CLIENT_ID.toLowerCase()) || lower.startsWith('msal.')) storage.removeItem(key);
+                    }
+                }
+            }
+        } finally {
+            msalAccount = null;
+            msalInstance.setActiveAccount?.(null);
+            try {
+                localStorage.removeItem(ACT_ACCOUNT_KEY);
+                localStorage.removeItem(ACT_DAILY_LOGIN_KEY);
+                sessionStorage.removeItem(ACT_SESSION_REFRESH_KEY);
+            } catch (_) {}
+            window.recordActAuthDiagnostic?.('auth_cache_cleared', { message: reason });
+        }
+    };
+
     window.reconnectAct = async function() {
         if (!confirm('Reconnect ACT now? Your ACT preferences, audit history, saved app data, and Microsoft 365 session will be preserved. You may be asked to select your work account.')) return;
-        const priorAccount = window.resolveActAccount();
         window.clearActDatasetCache?.();
         window.showToast && window.showToast('Reconnecting ACT...', 'processing');
         window.recordActAuthDiagnostic('reconnect_started');
         try {
-            const result = await window.runActInteractiveAuth({ scopes: ['User.Read', 'Mail.Send'], authority: ACT_AUTHORITY }, 'login');
+            // Reconnect must discard ACT's cached account/tokens before opening Microsoft sign-in.
+            await window.clearActAuthentication('reconnect');
+            const result = await window.runActInteractiveAuth({
+                scopes: ['User.Read', 'Mail.Send'],
+                authority: ACT_AUTHORITY,
+                prompt: 'login',
+                maxAge: 0
+            }, 'login');
             const selected = window.activateActAccount(result?.account);
             if (!selected) throw Object.assign(new Error('A valid W.B. Mason work account was not selected.'), { errorCode: 'invalid_act_account' });
             currentUserRepName = selected.name || selected.username || '';
-            sessionStorage.removeItem('daytona_session_tokens_refreshed');
+            window.markActFreshLoginToday();
+            sessionStorage.removeItem(ACT_SESSION_REFRESH_KEY);
             window.recordActAuthDiagnostic('reconnect_completed');
             location.reload();
         } catch (error) {
-            if (priorAccount) window.activateActAccount(priorAccount);
+            // Do not restore the old cached account. A failed reconnect remains signed out by design.
             window.recordActAuthDiagnostic('reconnect_failed', { code: error?.errorCode, message: error?.message });
             window.setConnectionStatus?.('warning', priorAccount ? 'Connected - reconnect cancelled' : 'Reconnect required');
             window.showToast && window.showToast(`Reconnect did not complete: ${error.message || error}`, 'error');
@@ -10536,16 +10608,26 @@ window.openDieselSurchargeScript = function() {
             document.getElementById('login-error').classList.remove('hidden');
             return;
         }
-        msalInstance.handleRedirectPromise().then(resp => {
-            const account = resp?.account ? window.activateActAccount(resp.account) : window.resolveActAccount();
+        msalInstance.handleRedirectPromise().then(async resp => {
+            const freshToday = window.hasActFreshLoginToday();
+            const account = freshToday
+                ? (resp?.account ? window.activateActAccount(resp.account) : window.resolveActAccount())
+                : null;
             if (account) {
                 currentUserRepName = account.name || account.username || '';
-                window.initializeApp();
+                await window.initializeApp();
             } else {
+                if (!freshToday) await window.clearActAuthentication('daily-startup');
                 document.getElementById('global-loader').style.display='none';
                 document.getElementById('login-container').classList.remove('hidden');
                 document.getElementById('login-container').style.display='flex';
-                if ((msalInstance.getAllAccounts?.() || []).length > 1) document.getElementById('login-error').innerText = 'Select your W.B. Mason work account to continue.';
+                const loginError = document.getElementById('login-error');
+                if (loginError) {
+                    loginError.innerText = freshToday && (msalInstance.getAllAccounts?.() || []).length > 1
+                        ? 'Select your W.B. Mason work account to continue.'
+                        : 'A fresh Microsoft sign-in is required for ACT today.';
+                    loginError.classList.remove('hidden');
+                }
             }
             window.checkActBuildVersion();
             setInterval(window.checkActBuildVersion, 15 * 60 * 1000);
@@ -15646,6 +15728,340 @@ img,svg,canvas,video,iframe,table{max-width:100%}
  const show=async snapshot=>{if(promptOpen||!snapshot||Date.now()-snapshot.savedAt>MAX_AGE)return false;promptOpen=true;const modal=document.createElement('div');modal.id='act-resume-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.style.cssText='position:fixed;z-index:2147483000;inset:0;background:rgba(2,6,23,.78);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:20px;font-family:Arial,sans-serif';const when=new Date(snapshot.savedAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),count=Object.values(snapshot.filters||{}).filter(Boolean).length+(snapshot.actions||[]).length;modal.innerHTML=`<div style="width:min(580px,100%);background:#fff;color:#0f172a;border-radius:22px;padding:30px;box-shadow:0 28px 90px rgba(0,0,0,.42);border:2px solid #38bdf8"><div style="font-size:13px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;color:#0369a1">Welcome back</div><h2 style="margin:8px 0 10px;font-size:30px">Continue where you left off?</h2><p style="color:#475569;line-height:1.55">ACT saved your workspace at <strong>${when}</strong>. Continue restores the selected account, search, sort, filters, Action Target selections, and gallery position.</p><div style="background:#f1f5f9;border-radius:12px;padding:12px 14px;margin-bottom:22px"><strong>Saved account:</strong> ${snapshot.accountId||'None'}<br><strong>Active filters:</strong> ${count}<br><strong>Search:</strong> ${snapshot.search||'None'}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><button id="act-resume-continue" type="button" style="min-height:52px;border:0;border-radius:12px;background:#0284c7;color:#fff;font-weight:900">Continue where I left off</button><button id="act-resume-fresh" type="button" style="min-height:52px;border:2px solid #cbd5e1;border-radius:12px;background:#fff;color:#334155;font-weight:800">Start fresh</button></div></div>`;document.body.appendChild(modal);$('act-resume-continue').onclick=async()=>{await apply(snapshot);close()};$('act-resume-fresh').onclick=async()=>{await fresh();close()};$('act-resume-continue').focus();return true};
  window.ACTWorkspaceResume={save,read,apply,fresh,show,clear:()=>sessionStorage.removeItem(KEY)};
  document.addEventListener('visibilitychange',()=>{if(document.hidden){hiddenAt=Date.now();save()}else if(hiddenAt&&Date.now()-hiddenAt>=BREAK_MS){show(read());hiddenAt=0}});window.addEventListener('pagehide',save);window.addEventListener('beforeunload',save);window.addEventListener('pageshow',e=>{const x=read();if(e.persisted&&x)show(x)});document.addEventListener('DOMContentLoaded',()=>{const x=read();if(x&&Date.now()-x.savedAt<=MAX_AGE)setTimeout(()=>show(x),1200)},{once:true});
+})();
+</script>
+<!--
+  ACT <-> Manager Console notifications (prerelease lane).
+
+  Writes a cr714_actnotifications row when a rep sends a manager help request, so the Manager
+  Console can surface it, and shows the manager's replies as actionable toasts inside ACT.
+
+  This block is inlined verbatim into ACTPrerelease.html (tests/static_checks.py asserts the copy
+  stays identical). ACT.html keeps its current behaviour until the prerelease is signed off.
+-->
+<script id="act-manager-console-notifications-v1">
+(function () {
+  'use strict';
+  if (window.__ACT_MANAGER_CONSOLE_NOTIFICATIONS_V1__) return;
+  window.__ACT_MANAGER_CONSOLE_NOTIFICATIONS_V1__ = true;
+
+  var BASE = 'https://org23279050.crm.dynamics.com/api/data/v9.2';
+  var SCOPE = 'https://org23279050.crm.dynamics.com/user_impersonation';
+  var ENTITY = 'cr714_actnotifications';
+  var EMPLOYEES = 'cr714_employeeinformation1s';
+  var STATUS = { UNREAD: 100000000, READ: 100000001 };
+  var TYPE = { HELP_CREATED: 100000000, HELP_RESPONDED: 100000001, HELP_RESOLVED: 100000002, MANAGER_NOTE: 100000003, SYSTEM: 100000006 };
+  var ROLE = { REP: 100000000, MANAGER: 100000001 };
+  var PRIORITY = { NORMAL: 100000000, HIGH: 100000001 };
+  var SOURCE = { ACT: 100000000, MANAGER_CONSOLE: 100000001 };
+  var THREAD = { OPEN: 100000000, RESPONDED: 100000001, CLOSED: 100000002 };
+  var SEEN_KEY = 'act.managerConsole.toasted.v1';
+  var SEEN_LIMIT = 200;
+  var EXPIRY_DAYS = 30;
+  var STARTUP_TOAST_LIMIT = 3;
+  var POLL_VISIBLE_MS = 20000;
+  var POLL_HIDDEN_MS = 90000;
+  var TOAST_LIFETIME_MS = 20000;
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function odataEsc(value) { return String(value == null ? '' : value).replace(/'/g, "''"); }
+  // ACT keeps currentSelectedRecord, currentUserProfile, currentUserRepName and allRecords in the
+  // top-level script scope, not on window. Read them defensively from either place.
+  function activeRecord() {
+    if (window.currentSelectedRecord) return window.currentSelectedRecord;
+    try { return currentSelectedRecord || null; } catch (error) { return null; }
+  }
+  function profile() {
+    if (window.currentUserProfile) return window.currentUserProfile;
+    try { return currentUserProfile || {}; } catch (error) { return {}; }
+  }
+  function signedInAccount() {
+    try { return msalAccount || null; } catch (error) { return null; }
+  }
+  function repEmail() {
+    var p = profile();
+    var account = signedInAccount();
+    return String(p.cr714_primaryemail || (account && account.username) || '').trim().toLowerCase();
+  }
+  function repName() {
+    var account = signedInAccount();
+    var name = window.currentUserRepName;
+    if (!name) { try { name = currentUserRepName; } catch (error) { name = ''; } }
+    return String(name || (account && account.name) || 'Representative').trim();
+  }
+  function accountRecords() {
+    if (Array.isArray(window.allRecords)) return window.allRecords;
+    try { return Array.isArray(allRecords) ? allRecords : []; } catch (error) { return []; }
+  }
+
+  async function dv(path, options) {
+    var request = options || {};
+    if (!window.actAuthorizedFetch) throw new Error('ACT authentication is not ready.');
+    var response = await window.actAuthorizedFetch(BASE + path, request, SCOPE, false);
+    if (!response || !response.ok) throw new Error('ACT notifications request failed: ' + (response ? response.status : 'no response'));
+    if (response.status === 204) return null;
+    return response.json().catch(function () { return null; });
+  }
+
+  async function managerTarget() {
+    var name = String(profile().cr714_managerassigned || '').trim();
+    if (!name) return null;
+    try {
+      var filter = "cr714_employeename eq '" + odataEsc(name) + "'";
+      var data = await dv('/' + EMPLOYEES + '?$select=cr714_employeename,cr714_primaryemail&$filter=' + encodeURIComponent(filter) + '&$top=1');
+      var row = data && data.value && data.value[0];
+      if (row && row.cr714_primaryemail) {
+        return { name: String(row.cr714_employeename || name).trim(), email: String(row.cr714_primaryemail).trim().toLowerCase() };
+      }
+    } catch (error) {
+      console.warn('ACT manager lookup failed, falling back to the manager name.', error);
+    }
+    return { name: name, email: name.replace(/\s+/g, '.').toLowerCase() + '@wbmason.com' };
+  }
+
+  async function createHelpNotification(record, message) {
+    var text = String(message || '').trim();
+    if (!record || !text) return null;
+    var sender = repEmail();
+    if (!sender) throw new Error('The signed-in representative email is unavailable.');
+    var manager = await managerTarget();
+    if (!manager || !manager.email) {
+      console.warn('No manager is assigned to this representative, so no Manager Console notification was created.');
+      return null;
+    }
+    var accountNumber = String(record.cr714_id || record.cr714_accountnum || record.cr714_accountnumber || '').trim();
+    var activityId = String(record.cr714_dt_act_fctblid || '').replace(/[{}]/g, '');
+    var now = new Date();
+    var threadId = window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'thread-' + now.getTime() + '-' + Math.random().toString(36).slice(2);
+    var payload = {
+      cr714_name: 'Help request: ' + (accountNumber || 'account'),
+      cr714_type: TYPE.HELP_CREATED,
+      cr714_title: 'Help requested for ' + (accountNumber || 'an account'),
+      cr714_message: text,
+      cr714_accountnumber: accountNumber || null,
+      cr714_actactivityid: activityId || null,
+      cr714_senderemail: sender,
+      cr714_sendername: repName(),
+      cr714_recipientemail: manager.email,
+      cr714_recipientname: manager.name,
+      cr714_recipientrole: ROLE.MANAGER,
+      cr714_status: STATUS.UNREAD,
+      cr714_actionroute: accountNumber ? '#account=' + encodeURIComponent(accountNumber) : null,
+      cr714_correlationid: threadId + ':issue',
+      cr714_payloadversion: 1,
+      cr714_priority: PRIORITY.NORMAL,
+      cr714_sourceapp: SOURCE.ACT,
+      cr714_expireson: new Date(now.getTime() + EXPIRY_DAYS * 86400000).toISOString(),
+      cr714_threadid: threadId,
+      cr714_threadstatus: THREAD.OPEN,
+      cr714_openedon: now.toISOString(),
+      cr714_lastresponseon: now.toISOString(),
+      cr714_transcript: '[' + now.toISOString() + '] ' + repName() + ': ' + text
+    };
+    return dv('/' + ENTITY, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  function seenIds() {
+    try {
+      var rows = JSON.parse(localStorage.getItem(SEEN_KEY) || '[]');
+      return Array.isArray(rows) ? rows : [];
+    } catch (error) { return []; }
+  }
+  function rememberSeen(id) {
+    var ids = seenIds();
+    if (ids.indexOf(id) < 0) ids.push(id);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(ids.slice(-SEEN_LIMIT))); } catch (error) { /* storage full: toasts still work */ }
+  }
+
+  function accountFromRoute(route) {
+    var match = String(route || '').match(/account=([^&]+)/i);
+    if (!match) return '';
+    try { return decodeURIComponent(match[1]).trim(); } catch (error) { return match[1].trim(); }
+  }
+
+  function openAccount(accountNumber) {
+    var target = String(accountNumber || '').trim();
+    if (!target) return false;
+    var records = accountRecords();
+    var match = records.filter(function (record) {
+      var value = record && (record.cr714_id || record.cr714_accountnum || record.cr714_accountnumber);
+      return String(value == null ? '' : value).trim() === target;
+    })[0];
+    if (match && typeof window.selectRecord === 'function') {
+      window.selectRecord(match.cr714_id || match.cr714_accountnum || match.cr714_accountnumber);
+      return true;
+    }
+    var search = document.getElementById('search-bar');
+    if (search) {
+      search.value = target;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function markRead(notification) {
+    var id = notification && notification.cr714_actnotificationid;
+    if (!id) return Promise.resolve();
+    return dv('/' + ENTITY + '(' + id + ')', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cr714_status: STATUS.READ, cr714_readon: new Date().toISOString() })
+    });
+  }
+
+  function toastContainer() {
+    var container = document.querySelector('.toast-container');
+    if (!container) {
+      container = document.createElement('div');
+      container.className = 'toast-container';
+      document.body.appendChild(container);
+    }
+    return container;
+  }
+
+  function showNotification(notification) {
+    var account = String(notification.cr714_accountnumber || '').trim() || accountFromRoute(notification.cr714_actionroute);
+    var title = String(notification.cr714_title || 'Manager Console').trim();
+    var body = String(notification.cr714_managerresponse || notification.cr714_message || '').trim();
+    if (body.length > 160) body = body.slice(0, 157) + '...';
+    var toast = document.createElement('div');
+    toast.className = 'toast act-manager-notification';
+    toast.style.cssText = 'align-items:flex-start;max-width:340px;border-left-color:#2563eb;color:#0f172a;';
+    toast.innerHTML =
+      '<span aria-hidden="true">&#128276;</span>' +
+      '<div style="display:grid;gap:4px;min-width:0">' +
+        '<strong style="font-size:.82rem;line-height:1.2">' + esc(title) + '</strong>' +
+        (body ? '<span style="font-size:.78rem;line-height:1.35;opacity:.85">' + esc(body) + '</span>' : '') +
+        '<div style="display:flex;gap:6px;margin-top:2px">' +
+          (account ? '<button type="button" data-act-notification-open style="border:0;border-radius:6px;background:#2563eb;color:#fff;font-size:.72rem;font-weight:800;padding:5px 8px;cursor:pointer">Open ' + esc(account) + '</button>' : '') +
+          '<button type="button" data-act-notification-dismiss style="border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#475569;font-size:.72rem;font-weight:800;padding:5px 8px;cursor:pointer">Dismiss</button>' +
+        '</div>' +
+      '</div>';
+    var close = function () {
+      toast.classList.remove('show');
+      setTimeout(function () { toast.remove(); }, 300);
+    };
+    var openButton = toast.querySelector('[data-act-notification-open]');
+    if (openButton) {
+      openButton.onclick = function () {
+        close();
+        openAccount(account);
+        markRead(notification).catch(function (error) { console.warn('ACT could not mark the notification read.', error); });
+      };
+    }
+    toast.querySelector('[data-act-notification-dismiss]').onclick = function () {
+      close();
+      markRead(notification).catch(function (error) { console.warn('ACT could not mark the notification read.', error); });
+    };
+    toastContainer().appendChild(toast);
+    requestAnimationFrame(function () { toast.classList.add('show'); });
+    setTimeout(close, TOAST_LIFETIME_MS);
+  }
+
+  var polling = false;
+  var pollTimer = 0;
+  var started = false;
+
+  async function poll(isStartup) {
+    if (polling) return;
+    var email = repEmail();
+    if (!email) return;
+    polling = true;
+    try {
+      var filter = "cr714_recipientemail eq '" + odataEsc(email) + "' and cr714_status eq " + STATUS.UNREAD +
+        ' and (cr714_expireson eq null or cr714_expireson gt ' + new Date().toISOString() + ')';
+      var select = 'cr714_actnotificationid,cr714_type,cr714_title,cr714_message,cr714_managerresponse,cr714_accountnumber,cr714_actionroute,cr714_sendername,createdon';
+      var data = await dv('/' + ENTITY + '?$select=' + select + '&$filter=' + encodeURIComponent(filter) + '&$orderby=createdon desc&$top=10');
+      var rows = (data && data.value) || [];
+      var seen = seenIds();
+      var shown = 0;
+      var limit = isStartup ? STARTUP_TOAST_LIMIT : 3;
+      rows.slice().reverse().forEach(function (notification) {
+        var id = notification && notification.cr714_actnotificationid;
+        if (!id || seen.indexOf(id) >= 0 || shown >= limit) return;
+        shown += 1;
+        rememberSeen(id);
+        showNotification(notification);
+      });
+    } catch (error) {
+      console.warn('ACT notification poll failed.', error);
+    } finally {
+      polling = false;
+    }
+  }
+
+  function schedule() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(function () {
+      poll(false).catch(function () { /* handled inside poll */ }).then(schedule);
+    }, document.hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS);
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    poll(true).catch(function (error) { console.warn('ACT notification startup poll failed.', error); });
+    schedule();
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !polling) poll(false).catch(function () { /* handled inside poll */ });
+    });
+  }
+
+  function wrapHelpNote() {
+    if (typeof window.sendHelpNote !== 'function' || window.sendHelpNote.__actManagerConsoleNotify) return false;
+    var original = window.sendHelpNote;
+    window.sendHelpNote = async function () {
+      var record = activeRecord();
+      var input = document.getElementById('internal-note-input');
+      var message = String((input && input.value) || '').trim();
+      var result = await original.apply(this, arguments);
+      if (message) {
+        createHelpNotification(record, message).catch(function (error) {
+          console.warn('ACT could not create the Manager Console help notification.', error);
+        });
+      }
+      return result;
+    };
+    window.sendHelpNote.__actManagerConsoleNotify = true;
+    return true;
+  }
+
+  // Adapters consumed by act-integration/act-notification-bridge.js.
+  window.ACT_AUTH = window.ACT_AUTH || {
+    getUser: async function () { return { name: repName(), username: repEmail() }; }
+  };
+  window.ACT_DV = window.ACT_DV || {
+    get: function (path) { return dv('/' + path); },
+    post: function (entity, payload) {
+      return dv('/' + entity, { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' }, body: JSON.stringify(payload) });
+    },
+    patch: function (path, payload) {
+      return dv('/' + path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    }
+  };
+  window.ACTNotifications = { createHelpNotification: createHelpNotification, poll: poll, openAccount: openAccount, markRead: markRead };
+
+  if (!wrapHelpNote()) {
+    var wrapTimer = setInterval(function () {
+      if (wrapHelpNote()) clearInterval(wrapTimer);
+    }, 1000);
+    setTimeout(function () { clearInterval(wrapTimer); if (!window.sendHelpNote.__actManagerConsoleNotify) console.warn('ACT manager help notes were not wired: sendHelpNote was not found.'); }, 60000);
+  }
+
+  var bootTimer = setInterval(function () {
+    if (started) { clearInterval(bootTimer); return; }
+    if (window.actAuthorizedFetch && repEmail()) { clearInterval(bootTimer); start(); }
+  }, 1500);
 })();
 </script>
 </body>
