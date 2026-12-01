@@ -4629,11 +4629,26 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     return text.replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^\s+|\s+$/g,'');
   }
   window.normalizeParsedOpportunityText=normalizeParsedOpportunityText;
+  // v524.108: section matching tolerates the PDF's bullets, numbering and inline values. The old
+  // startsWith() check missed a label prefixed by a bullet, and any text that followed the label on
+  // its own line was dropped, so Opportunities Last Month parsed as empty.
+  function sectionPattern(value){
+    return String(value||'').trim().split(/\s+/).filter(Boolean)
+      .map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+');
+  }
   function sectionText(lines,label,nextLabels){
-    const start=lines.findIndex(x=>norm(x).startsWith(norm(label))); if(start<0)return'';
+    const words=sectionPattern(norm(label));
+    if(!words)return'';
+    const head=new RegExp('(?:^|[^a-z0-9])'+words,'i');
+    const start=lines.findIndex(x=>head.test(norm(x))); if(start<0)return'';
+    const tails=new RegExp(words+'\\s*[:\\-–—|]*\\s*','i');
+    const ownLine=String(lines[start]||'');
+    const ownMatch=ownLine.match(tails);
+    const inline=ownMatch?clean(ownLine.slice(ownMatch.index+ownMatch[0].length)):'';
+    const stopPatterns=nextLabels.map(n=>sectionPattern(norm(n))).filter(Boolean).map(p=>new RegExp('(?:^|[^a-z0-9])'+p,'i'));
     let end=lines.length;
-    for(let i=start+1;i<lines.length;i++) if(nextLabels.some(n=>norm(lines[i]).startsWith(norm(n)))){end=i;break;}
-    const extracted=lines.slice(start+1,end).join('\n').replace(/^[-•\s]+/,'').trim();
+    for(let i=start+1;i<lines.length;i++) if(stopPatterns.some(rx=>rx.test(norm(lines[i])))){end=i;break;}
+    const extracted=[inline,...lines.slice(start+1,end)].filter(Boolean).join('\n').replace(/^[-•\s]+/,'').trim();
     return /opportunities\s+last\s+month/i.test(label) ? normalizeParsedOpportunityText(extracted) : extracted;
   }
 
@@ -4983,7 +4998,9 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
      if(!opportunitiesLastMonth){
        const texts=lines.map(lineText),start=texts.findIndex(t=>/Opportunities\s+Last\s+Month\s*:?/i.test(t));
        if(start>=0){
-         const parts=[];
+         // The PDF sometimes prints the section body on the same line as its label; keep it.
+         const sameLine=clean(clean(texts[start]).replace(/^[\s\-–—:•●*]+/,'').replace(/^Opportunities\s+Last\s+Month\s*:?/i,'').replace(/^[\s\-–—:]+/,''));
+         const parts=sameLine?[sameLine]:[];
          for(let oi=start+1;oi<texts.length;oi++){
            const ot=clean(texts[oi]);
            if(/^(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i.test(ot))break;
@@ -10145,8 +10162,10 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
 
   let canonicalPage2ViewerHeight = 0;
 
+  const MIN_VIEWER_HEIGHT = 320;
+
   function applyViewerHeight(viewer, height) {
-    if (!viewer || !Number.isFinite(height) || height < 480) return false;
+    if (!viewer || !Number.isFinite(height) || height < MIN_VIEWER_HEIGHT) return false;
     const pixels = `${Math.round(height)}px`;
     viewer.style.removeProperty('--comparison-matched-height');
     viewer.style.setProperty('--comparison-half-height', pixels);
@@ -10165,14 +10184,16 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
     const measured = Math.max(content.getBoundingClientRect().height, content.scrollHeight || 0);
 
     // Page 2 is the sizing authority. Its exact applied height survives the move to Page 3.
-    if (page === 2 && measured >= 640) {
-      canonicalPage2ViewerHeight = Math.max(480, Math.round(measured / 2));
+    // v524.108: the old 640px gate left Page 3 sizing itself from its own (taller) content whenever
+    // Page 2's form measured shorter, so the two pages opened at different heights.
+    if (page === 2 && measured > 0) {
+      canonicalPage2ViewerHeight = Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
       viewer.dataset.page2ViewerHeight = String(canonicalPage2ViewerHeight);
     }
     if (!canonicalPage2ViewerHeight) canonicalPage2ViewerHeight = Number(viewer.dataset.page2ViewerHeight || 0);
-    const height = page === 3
-      ? (canonicalPage2ViewerHeight || Math.max(480, Math.round(measured / 2)))
-      : Math.max(480, Math.round(measured / 2));
+    const height = page === 3 && canonicalPage2ViewerHeight
+      ? canonicalPage2ViewerHeight
+      : Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
     if (!applyViewerHeight(viewer, height)) return;
     console.info('[ViewerSize v524.88]', { page, formHeight: measured, viewerHeight: height, authority: page === 3 ? 'page-2' : 'measured-page-2' });
   }

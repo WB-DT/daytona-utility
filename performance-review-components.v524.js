@@ -206,11 +206,15 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  const count=snapshot.length,pageTwips=15000,pagePercent=5000;
  // Widen the Availability Per Shift column so its header and value fit on fewer lines.
  const availabilityIndex=snapshot.findIndex(item=>item.key==='availability per shift');
- const otherCount=count-1;
- const basePercent=Math.floor((pagePercent-1000)/otherCount);
- const baseTwips=Math.floor((pageTwips-10000)/otherCount);
- const columnPercent=index=>index===availabilityIndex?1000:index===count-1?pagePercent-1000-basePercent*(otherCount-1):basePercent;
- const columnTwips=index=>index===availabilityIndex?10000:index===count-1?pageTwips-10000-baseTwips*(otherCount-1):baseTwips;
+ // The wider Availability column only reserves space when that metric is present; otherwise the
+ // columns share the full page width evenly and still total 100% / 15000 twips.
+ const hasAvailability=availabilityIndex>=0;
+ const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?10000:0;
+ const otherCount=hasAvailability?count-1:count;
+ const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
+ const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
+ const columnPercent=index=>hasAvailability&&index===availabilityIndex?reservedPercent:index===count-1?pagePercent-reservedPercent-basePercent*(otherCount-1):basePercent;
+ const columnTwips=index=>hasAvailability&&index===availabilityIndex?reservedTwips:index===count-1?pageTwips-reservedTwips-baseTwips*(otherCount-1):baseTwips;
  const buildRow=(row,write)=>{
   const template=children(row,'tc')[0];
   if(!template)return;

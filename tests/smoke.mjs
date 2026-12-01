@@ -467,7 +467,8 @@ try {
       const runProps = (tc, index = 0) => kids(kids(tc, 'p')[0], 'r')[index];
       const rprOf = (tc, index = 0) => kids(runProps(tc, index), 'rPr')[0];
       const gridCols = kids(kids(kpi, 'tblGrid')[0], 'gridCol').map(node => Number(attr(node, 'w')));
-      const headerCells = cellsOf(rows[1]), valueCells = cellsOf(rows[2]);
+      // rows[1]/rows[2] are the previous month; rows[4]/rows[5] are the current month.
+      const headerCells = cellsOf(rows[1]), valueCells = cellsOf(rows[5]);
 
       return {
         patched,
@@ -499,7 +500,7 @@ try {
     check('the header keeps its template formatting', result.headerStyle.color === 'FFFFFF' && result.headerStyle.size === '13' && result.headerStyle.center === 'center', JSON.stringify(result.headerStyle));
     check('rated values keep the template size and take the rating colour', result.ratedColor === '854d0e' && result.plainSize === '14', JSON.stringify({ rated: result.ratedColor, plainSize: result.plainSize }));
     check('unrated values carry no colour override', result.plainColor === 0, String(result.plainColor));
-    check('the value row shows the current values with their arrows', result.valueTexts.join('|') === '12 ↓ (ME)|88%|09:00 ↑ (EE)', JSON.stringify(result.valueTexts));
+    check('the value row shows the current values with their arrows', result.valueTexts.join('|') === '12 → (ME)|88%|09:00 ↑ (EE)', JSON.stringify(result.valueTexts));
     check('mapped labels are split into their own lines', result.labelLines[2].join('|') === 'Average Personal|less than or equal to 10 Minutes' && result.personalBreaks === 1, JSON.stringify({ lines: result.labelLines[2], breaks: result.personalBreaks }));
     check('the KPI table is populated and laid out fixed', result.patched === 6 && result.layout[0] === 'fixed', JSON.stringify({ patched: result.patched, layout: result.layout }));
   });
