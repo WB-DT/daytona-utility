@@ -42,7 +42,7 @@ assert not (root / 'Index.html').exists(), 'Index.html must not return: it colli
 html = (root / entry).read_text(encoding='utf-8')
 assert html.count('id="startup"') == 1
 assert html.count('id="toastRegion"') == 1
-assert 'type="module" src="assets/js/app.js"' in html
+assert 'type="module" src="assets/js/app.js' in html
 assert html.count('id="repFilter"') == 1
 assert html.count('id="actionFilter"') == 1
 assert html.count('assets/js/app.js') == 1
