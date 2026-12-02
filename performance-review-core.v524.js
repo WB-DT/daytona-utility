@@ -3886,7 +3886,12 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   container=freshDocxContainer(container);
   let arrayBuffer=blobOrBuffer instanceof ArrayBuffer?blobOrBuffer.slice(0):await blobOrBuffer.arrayBuffer();
   // Sanitize the DOCX to fix KPI header labels (unified pipeline)
-  if(typeof window.sanitize=== 'function'){ arrayBuffer=await window.sanitize(new Blob([arrayBuffer])).then(r=>r.arrayBuffer()); }
+  let sanitizedBuffer=arrayBuffer;
+  if(typeof window.sanitize=== 'function'){
+   try{ sanitizedBuffer=await window.sanitize(new Blob([arrayBuffer])).then(r=>r.arrayBuffer()); }
+   catch(e){ console.warn('[v429] sanitizer error, proceeding without sanitization:',e.message); }
+  }
+  arrayBuffer=sanitizedBuffer;
   try{
    await window.ensureDocumentLibraries('docx');
    if(!window.docx||typeof window.docx.renderAsync!=='function')throw new Error('docx-preview did not load.');
