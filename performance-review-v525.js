@@ -258,6 +258,7 @@ function resumeDraft(key) {
 /* ---------- signed copy (stored with the draft) ---------- */
 const SIGNED_DB = 'PerformanceReviewSignedV525';
 const SIGNED_STORE = 'signed';
+const SIGNED_UPLOAD_FLOW_URL = "https://e25b831597b0e29e9b9b7f764adfe8.0f.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/00/workflows/bebd63665136494c89da08eacecfedde/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=3awsBCQM9emaiQ30D8IERqMwkCwB0BX4SK0_blOgqhg";
 function signedDb() {
   return new Promise((resolve, reject) => {
     if (!('indexedDB' in window)) { reject(new Error('IndexedDB is unavailable.')); return; }
@@ -301,8 +302,83 @@ async function storeSignedFile(file) {
     tx.onerror = () => reject(tx.error);
   });
   db.close();
-  return { signedName: signedName(file), key };
+  const savedName = signedName(file);
+  const sharePointPath = reviewSharePointFolderV525() + '/' + savedName;
+
+  let uploaded = false;
+  let fileLink = '';
+  let fileId = '';
+  let uploadMessage = '';
+  let uploadError = '';
+  try {
+    const response = await fetch(SIGNED_UPLOAD_FLOW_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({
+        action: 'UploadSignedReview',
+        empName: employeeName(),
+        employeeId: document.getElementById('employee-id')?.value || '',
+        reviewType: reviewType(),
+        reviewPeriod: reviewPeriod(),
+        folder: reviewSharePointFolderV525(),
+        fileName: savedName,
+        contentType: file.type || 'application/octet-stream',
+        fileContentBase64: base64,
+        savedAt: Date.now(),
+        source: 'PerformanceReviewPortal'
+      })
+    });
+    const responseText = await response.text();
+    let data = {};
+    if (responseText) { try { data = JSON.parse(responseText); } catch (_) {} }
+    if (!response.ok) throw new Error(data.message || data.error || ('HTTP ' + response.status));
+    uploaded = data.success !== false;
+    fileLink = String(data.fileLink || '');
+    fileId = String(data.fileId || '');
+    uploadMessage = String(data.message || 'Uploaded successfully');
+    if (!uploaded) throw new Error(uploadMessage || 'SharePoint upload was not accepted.');
+  } catch (error) {
+    uploadError = String(error?.message || error);
+  }
+
+  return { signedName: savedName, key, sharePointPath, uploaded, fileLink, fileId, uploadMessage, uploadError };
 }
+
+/* ---------- signed copy retrieval / SharePoint handoff ---------- */
+function sharePointFolderUrlV525() {
+  return 'https://wbmasonco.sharepoint.com/sites/PodLeads/Shared%20Documents/' + encodeURIComponent(reviewSharePointFolderV525()).replace(/%2F/g, '/');
+}
+async function getSignedFileV525(key) {
+  const db = await signedDb();
+  const record = await new Promise((resolve, reject) => {
+    const tx = db.transaction(SIGNED_STORE, 'readonly');
+    const request = tx.objectStore(SIGNED_STORE).get(key);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+  return record;
+}
+async function downloadSignedFileV525(key) {
+  const record = await getSignedFileV525(key);
+  if (!record || !record.base64) throw new Error('No saved signed file was found for this review.');
+  const binary = atob(record.base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const blob = new Blob([bytes], { type: record.type || 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = record.fileName || 'signed-review';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+  return record;
+}
+window.getSignedFileV525 = getSignedFileV525;
+window.downloadSignedFileV525 = downloadSignedFileV525;
+window.sharePointFolderUrlV525 = sharePointFolderUrlV525;
 
 /* ---------- canonical file naming + year folder ---------- */
 function noSpaceName(name) {
@@ -685,22 +761,46 @@ function addSignedUpload() {
   box.id = 'signed-review-upload-v525';
   box.style.cssText = 'margin-top:1.25rem;padding:1rem;border:1px solid var(--border,#cbd5e1);border-radius:12px;background:var(--bg-input,#fff);text-align:left';
   box.innerHTML = '<h3 style="margin:0 0 .35rem;font-size:1rem"><i class="fas fa-signature"></i> Upload the signed review</h3>' +
-    '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is stored with the review name and year folder used by the archive.</p>' +
+    '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is saved locally and prepared for the SharePoint archive path shown below.</p>' +
     '<input id="signed-review-file-v525" type="file" accept=".pdf,.docx,image/png,image/jpeg" aria-label="Upload signed review file" />' +
-    '<p id="signed-review-status-v525" role="status" style="margin:.55rem 0 0;font-size:.82rem;color:var(--text-muted,#52606d)">Target: ' +
-    escapeHtml(reviewSharePointFolderV525()) + ' · ' + escapeHtml(canonicalReviewFileNameV525('Review.docx')) + '</p>';
+    '<p id="signed-review-status-v525" role="status" style="margin:.55rem 0 0;font-size:.82rem;color:var(--text-muted,#52606d)">Target SharePoint folder: ' +
+    escapeHtml(reviewSharePointFolderV525()) + '</p>' +
+    '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem">' +
+    '<button type="button" id="signed-review-download-v525" class="btn btn-secondary" style="font-size:.82rem" disabled>Download saved signed copy</button>' +
+    '<a id="signed-review-folder-v525" class="btn btn-secondary" style="font-size:.82rem;text-decoration:none" href="' + escapeHtml(sharePointFolderUrlV525()) + '" target="_blank" rel="noopener">Open SharePoint folder</a>' +
+    '</div>';
   card.appendChild(box);
+  const downloadBtn = box.querySelector('#signed-review-download-v525');
   box.querySelector('#signed-review-file-v525').addEventListener('change', async event => {
     const file = event.target.files?.[0];
     const status = box.querySelector('#signed-review-status-v525');
     if (!file || !status) return;
     try {
       const result = await storeSignedFile(file);
-      status.innerHTML = 'Saved locally as <strong>' + escapeHtml(result.signedName) + '</strong> for the ' + escapeHtml(reviewSharePointFolderV525()) + ' folder. Use your SharePoint upload flow to replace the prior copy.';
-      toast('Signed review saved locally as ' + result.signedName + '.');
+      if (result.uploaded) {
+        const linkHtml = result.fileLink ? ' <a href="' + escapeHtml(result.fileLink) + '" target="_blank" rel="noopener">Open uploaded file</a>.' : '';
+        status.innerHTML = 'Saved locally as <strong>' + escapeHtml(result.signedName) + '</strong> and uploaded to SharePoint.' + linkHtml + ' Target: <strong>' + escapeHtml(result.sharePointPath) + '</strong>.';
+        toast('Signed review saved and uploaded as ' + result.signedName + '.');
+      } else {
+        status.innerHTML = 'Saved locally as <strong>' + escapeHtml(result.signedName) + '</strong>. SharePoint upload failed: ' + escapeHtml(result.uploadError || 'unknown error') + '. Target: <strong>' + escapeHtml(result.sharePointPath) + '</strong>. Upload the saved file manually to replace the prior copy.';
+        toast('Signed review saved locally; SharePoint upload failed.', true);
+      }
+      if (downloadBtn) {
+        downloadBtn.disabled = false;
+        downloadBtn.onclick = async () => {
+          try {
+            await downloadSignedFileV525(result.key);
+            toast('Downloaded ' + result.signedName + '.');
+          } catch (error) {
+            status.textContent = 'Could not download the saved signed file: ' + (error.message || error);
+            toast('Could not download the saved signed file.', true);
+          }
+        };
+      }
     } catch (error) {
       status.textContent = 'Could not save the signed file: ' + (error.message || error);
       toast('Could not save the signed file.', true);
+      if (downloadBtn) downloadBtn.disabled = true;
     }
   });
 }
