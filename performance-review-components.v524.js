@@ -228,6 +228,12 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;
  const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';
  const count=snapshot.length,pagePercent=5000;
+ // Match the attached sample's portrait letter page so the KPI table fits the same way.
+ [...doc.getElementsByTagNameNS(ns,'sectPr')].forEach(section=>{
+  const pgSz=children(section,'pgSz')[0],pgMar=children(section,'pgMar')[0];
+  if(pgSz){pgSz.setAttributeNS(ns,'w:w','12240');pgSz.setAttributeNS(ns,'w:h','15840');pgSz.setAttributeNS(ns,'w:orient','portrait')}
+  if(pgMar){pgMar.setAttributeNS(ns,'w:top','420');pgMar.setAttributeNS(ns,'w:right','420');pgMar.setAttributeNS(ns,'w:bottom','420');pgMar.setAttributeNS(ns,'w:left','420')}
+ });
  const section=[...doc.getElementsByTagNameNS(ns,'sectPr')].slice(-1)[0];
  const pageSize=section&&children(section,'pgSz')[0],pageMargins=section&&children(section,'pgMar')[0];
  const attr=(node,name,fallback)=>{const value=Number(node?.getAttributeNS(ns,name)||node?.getAttribute('w:'+name)||node?.getAttribute(name));return Number.isFinite(value)&&value>0?value:fallback};
