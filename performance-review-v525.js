@@ -286,6 +286,7 @@ function signedName(file) {
 }
 async function storeSignedFile(file) {
   const key = draftKey(employeeName(), reviewType()) + '|' + reviewPeriod();
+  if (!/\.docx$/i.test(String(file?.name || ''))) throw new Error('Signed upload must be a .docx file.');
   const base64 = await readFileBase64(file);
   const db = await signedDb();
   await new Promise((resolve, reject) => {
@@ -731,7 +732,7 @@ function addSignedUpload() {
   box.style.cssText = 'margin-top:1.25rem;padding:1rem;border:1px solid var(--border,#cbd5e1);border-radius:12px;background:var(--bg-input,#fff);text-align:left';
   box.innerHTML = '<h3 style="margin:0 0 .35rem;font-size:1rem"><i class="fas fa-signature"></i> Upload the signed review</h3>' +
     '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is saved locally and uploaded to SharePoint.</p>' +
-    '<input id="signed-review-file-v525" type="file" accept=".pdf,.docx,image/png,image/jpeg" aria-label="Upload signed review file" />' +
+    '<input id="signed-review-file-v525" type="file" accept=".docx" aria-label="Upload signed review file" />' +
     '<p id="signed-review-status-v525" role="status" style="margin:.55rem 0 0;font-size:.82rem;color:var(--text-muted,#52606d)">Target SharePoint folder: ' +
     escapeHtml(reviewSharePointFolderV525()) + '</p>';
   card.appendChild(box);

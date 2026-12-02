@@ -92,13 +92,13 @@ const KPI_DISPLAY_LABELS={
  'percent call linking':'% Call Linking',
  'percent call notes':'% Call Notes',
  acw:'ACW',
- 'availability per shift':'Availability Per Shift\nDays / Worked / Avg Hrs',
+ 'availability per shift':'Availability Per Shift Total Working Days / Days Worked / Average Hours',
  'aux accuracy':'AUX Accuracy',
  'average break':'Average Break - Minutes',
  'average lunch':'Average Lunch - Minutes',
  'average personal':'Average Personal\nless than or equal to 10 Minutes'
 };
-function kpiDisplayLabel(item){const key=v449Key(item.label);if(key.indexOf('availability per shift')===0)return 'Availability Per Shift\nDays / Worked / Avg Hrs';return KPI_DISPLAY_LABELS[item.key]||KPI_DISPLAY_LABELS[key]||item.label}
+function kpiDisplayLabel(item){const key=v449Key(item.label);return KPI_DISPLAY_LABELS[item.key]||KPI_DISPLAY_LABELS[key]||item.label}
 const v449Arrows={EE:'↑',ME:'→',BE:'↓'};
 function v449Key(value){return clean(value).toLowerCase().replace(/%/g,' percent ').replace(/[^a-z0-9]+/g,' ').trim()}
 function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};const blank=value=>!value||/^[—–-]$/.test(clean(value));if(/^Optional KPI \d+$/i.test(clean(label))&&blank(item.previous)&&blank(item.current))return;if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
@@ -234,12 +234,11 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  const pageWidth=attr(pageSize,'w',12240),marginLeft=attr(pageMargins,'left',1440),marginRight=attr(pageMargins,'right',1440);
  const pageTwips=Math.max(5000,pageWidth-marginLeft-marginRight);
  // Widen the Availability Per Shift column so its header and value fit on fewer lines.
- const availabilityIndex=snapshot.findIndex(item=>/availability per shift/i.test(item.key||'')||/availability/i.test(item.label||''));
- // The wider Availability column only reserves space when that metric is present; otherwise the
- // columns share the full page width evenly and still total 100% / 15000 twips.
- const hasAvailability=availabilityIndex>=0;
- const reservedPercent=hasAvailability?1700:0,reservedTwips=hasAvailability?2600:0;
- const otherCount=hasAvailability?count-1:count;
+ const availabilityIndex=-1;
+ // Keep every KPI column on the same width so no single column is pulled away from the rest.
+ const hasAvailability=false;
+ const reservedPercent=0,reservedTwips=0;
+ const otherCount=count;
  const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
  const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
  const columnPercent=index=>hasAvailability&&index===availabilityIndex?reservedPercent:index===count-1?pagePercent-reservedPercent-basePercent*(otherCount-1):basePercent;
