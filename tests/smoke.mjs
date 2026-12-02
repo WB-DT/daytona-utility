@@ -26,6 +26,11 @@ async function run(name, fn) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
   page = await context.newPage();
   page.setDefaultTimeout(30000);
+  // Sync asks for confirmation before it discards saved edits. Record the warning and accept it so
+  // the tests exercise the reset instead of freezing on a native dialog.
+  const dialogs = [];
+  page.__dialogs = dialogs;
+  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
   // index.html loads msal and pdf.js with blocking <script> tags. On a runner whose egress is slow or
 // blocked those scripts stall the parser, so the app never defines goToPanel2 and every check times
 // out. Serve minimal stubs for exactly those two libraries and drop the rest of the third-party
@@ -159,10 +164,9 @@ try {
     check('caret position survives the re-render', after.start === 1 && after.end === 1, JSON.stringify(after));
   });
 
-  // Restore Rows must put back removed rows without rewriting the cells a reviewer can already see,
-  // and it must keep edits made after a row was removed. Both regressions surfaced as formatted
-  // values drifting ("9/21/7:32" coming back as "09 / 21 / 07:32", blank cells coming back as "—").
-  await run('Restore Rows keeps the formatted view and later edits', async () => {
+  // Sync replaces the old Restore Rows action. It must warn before discarding saved edits, reset the
+  // KPI table to the original parsed values, and still put back rows that were removed.
+  await run('Sync warns and resets KPI rows to the original parsed values', async () => {
     await portal();
     await activatePanel2(page);
     const typeInto = async (key, text) => {
@@ -181,6 +185,7 @@ try {
       return [key, row?.querySelector('.sbs-current-value')?.value ?? null];
     })), keys);
     const KEYS = ['availability per shift', 'average talk time', '% call notes', 'outbound calls'];
+    const original = await values(KEYS);
 
     await typeInto('availability per shift', '9/21/7:32');
     await typeInto('average talk time', '07:32');
@@ -189,35 +194,35 @@ try {
     check('formatted values were typed', typed['availability per shift'] === '9/21/7:32' && typed['average talk time'] === '07:32' && typed['% call notes'] === '75.5%', JSON.stringify(typed));
 
     await press(page, '#sbs-restore-rows');
-    await page.waitForTimeout(1400);
-    await press(page, '#sbs-restore-rows');
-    await page.waitForTimeout(1400);
+    await page.waitForTimeout(1600);
     const restored = await values(KEYS);
-    check('restore leaves the formatted view untouched', JSON.stringify(restored) === JSON.stringify(typed), `${JSON.stringify(typed)} -> ${JSON.stringify(restored)}`);
-    check('restore does not paint a blank cell with the dash sentinel', restored['outbound calls'] === '', JSON.stringify(restored['outbound calls']));
+    check('Sync warns before discarding saved changes', (page.__dialogs || []).some(message => /discard the changes saved/i.test(message)), JSON.stringify(page.__dialogs));
+    check('Sync resets the table to the original parsed values', JSON.stringify(restored) === JSON.stringify(original), `${JSON.stringify(typed)} -> ${JSON.stringify(restored)} (original ${JSON.stringify(original)})`);
 
     await press(page, 'tr[data-column-key="average talk time"] .sbs-remove-row');
     await page.waitForTimeout(300);
     await typeInto('% call notes', '80%');
     await press(page, '#sbs-restore-rows');
-    await page.waitForTimeout(1400);
-    const afterEdit = await values(KEYS);
-    check('removed row returns with its formatted value', afterEdit['average talk time'] === '07:32', JSON.stringify(afterEdit));
-    check('edits made after the removal are kept', afterEdit['% call notes'] === '80%', JSON.stringify(afterEdit));
+    await page.waitForTimeout(1600);
+    const afterSync = await values(KEYS);
+    check('removed row returns after Sync', afterSync['average talk time'] === original['average talk time'], JSON.stringify(afterSync));
+    check('edits made after the removal are discarded by Sync', afterSync['% call notes'] === original['% call notes'], JSON.stringify(afterSync));
   });
 
-  await run('Restore Rows keeps the typed value and its datasets', async () => {
+  await run('Sync restores the original KPI value and its datasets', async () => {
     await portal();
+    const before = await outboundState(page);
     await setAvailabilityDays(page, '09 / 21 / 07:32');
     await setValue(page, OUTBOUND, '50');
     await page.waitForTimeout(400);
     await press(page, '#sbs-restore-rows');
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(1600);
     const state = await outboundState(page);
-    check('value and datasets survive restore', state.value === '50' && state.daily === '50' && state.monthly === '1050', JSON.stringify(state));
+    check('outbound value returns to the original parsed value', state.value === before.value, JSON.stringify({ before, state }));
+    check('restored value keeps consistent datasets', state.daily === before.daily && state.monthly === before.monthly, JSON.stringify({ before, state }));
   });
 
-  await run('manual KPI rows return from Restore Rows', async () => {
+  await run('manual KPI rows return from Sync', async () => {
     await portal();
     const key = await addManualRow('Smoke Manual KPI', '40', '52');
     await press(page, `tr[data-column-key="${key}"] .sbs-remove-row`);

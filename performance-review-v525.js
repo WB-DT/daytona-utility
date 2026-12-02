@@ -1,0 +1,837 @@
+/* Performance Review Portal v525 — saved reviews, Sync reset, canonical file naming.
+   Loads last so it can reuse the portal controllers already installed by core/components. */
+(() => {
+'use strict';
+if (window.__reviewPortalPolishingV525) return;
+window.__reviewPortalPolishingV525 = true;
+
+const DRAFT_KEY = 'performanceReview.drafts.v525';
+const PROMPT_KEY = 'performanceReview.resumePrompt.v525';
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const MONTH_ABBR = {January:'Jan',February:'Feb',March:'Mar',April:'Apr',May:'May',June:'Jun',July:'Jul',August:'Aug',September:'Sep',October:'Oct',November:'Nov',December:'Dec'};
+const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+
+function toast(message, warn) {
+  let box = document.getElementById('review-draft-toast-v525');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'review-draft-toast-v525';
+    box.className = 'review-draft-toast-v525';
+    box.setAttribute('role', 'status');
+    document.body.appendChild(box);
+  }
+  box.textContent = message;
+  box.classList.toggle('warn', !!warn);
+  box.classList.add('show');
+  clearTimeout(box.__timer);
+  box.__timer = setTimeout(() => box.classList.remove('show'), 4200);
+}
+
+function readStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+    return {
+      drafts: raw && typeof raw.drafts === 'object' ? raw.drafts : {},
+      submitted: raw && typeof raw.submitted === 'object' ? raw.submitted : {}
+    };
+  } catch (_) {
+    return { drafts: {}, submitted: {} };
+  }
+}
+function writeStore(store) {
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(store)); return true; }
+  catch (error) { console.warn('[v525 drafts]', error); return false; }
+}
+
+function employeeName() {
+  return clean(document.getElementById('employee-name')?.value || document.getElementById('employeeName')?.value || window.currentEmployeeName || '');
+}
+function employeeId() { return clean(document.getElementById('employee-id')?.value || ''); }
+function reviewType() {
+  const select = document.getElementById('review-type');
+  return clean(select?.value || select?.selectedOptions?.[0]?.textContent || 'EOM').toUpperCase();
+}
+function reviewTypeLabel() {
+  const select = document.getElementById('review-type');
+  return clean(select?.selectedOptions?.[0]?.textContent) || reviewType();
+}
+function reviewPeriod() {
+  const field = document.getElementById('review-period');
+  return clean(field?.value || field?.selectedOptions?.[0]?.textContent || document.documentElement.dataset.selectedReviewPeriod || '');
+}
+function draftKey(name, type) {
+  return (clean(name) || 'unselected').toLowerCase() + '|' + (clean(type) || 'eom').toLowerCase();
+}
+function activePanel() {
+  for (const number of [1, 2, 3]) {
+    const panel = document.getElementById('panel-' + number);
+    if (!panel) continue;
+    if (panel.getAttribute('aria-hidden') === 'true') continue;
+    if (getComputedStyle(panel).display !== 'none') return number;
+  }
+  return 1;
+}
+function monthEndLabel() {
+  const now = new Date();
+  const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return end.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+}
+function periodEnd(period) {
+  const text = clean(period);
+  let match = text.match(/([A-Za-z]+)\s*(\d{4})/);
+  let year, month;
+  if (match) {
+    month = MONTHS.findIndex(name => name.toLowerCase() === match[1].toLowerCase());
+    year = Number(match[2]);
+  } else {
+    match = text.match(/(\d{4})-(\d{2})/);
+    if (match) { year = Number(match[1]); month = Number(match[2]) - 1; }
+  }
+  if (year === undefined || month < 0 || Number.isNaN(year)) return null;
+  return new Date(year, month + 1, 0, 23, 59, 59).getTime();
+}
+function prune() {
+  const store = readStore();
+  const now = Date.now();
+  let changed = false;
+  for (const [key, draft] of Object.entries(store.drafts)) {
+    const end = periodEnd(draft?.period) || ((draft?.updatedAt || 0) + 45 * 86400000);
+    if (end < now) { delete store.drafts[key]; changed = true; }
+  }
+  for (const [key, record] of Object.entries(store.submitted)) {
+    const end = periodEnd(record?.period) || ((record?.at || 0) + 45 * 86400000);
+    if (end < now) { delete store.submitted[key]; changed = true; }
+  }
+  if (changed) writeStore(store);
+}
+
+/* ---------- capture / restore ---------- */
+function captureFields() {
+  const fields = {};
+  document.querySelectorAll('#main-app input[id],#main-app select[id],#main-app textarea[id]').forEach(field => {
+    if (field.type === 'file' || field.type === 'password' || field.id === 'ack-checkbox') return;
+    fields[field.id] = field.type === 'checkbox' ? !!field.checked : String(field.value ?? '');
+  });
+  return fields;
+}
+function rowValue(row, index) {
+  const cell = row?.cells?.[index];
+  if (!cell) return '';
+  const control = cell.querySelector('input,textarea,select');
+  return clean(control ? control.value : cell.textContent);
+}
+function captureKpis() {
+  return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row => ({
+    label: clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent),
+    previous: rowValue(row, 1),
+    previousRating: clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase(),
+    current: rowValue(row, 3),
+    currentRating: clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase()
+  })).filter(item => item.label && !/^KPI \/ Measure$/i.test(item.label));
+}
+function captureState() {
+  return { fields: captureFields(), kpis: captureKpis(), panel: activePanel(), capturedAt: new Date().toISOString() };
+}
+function applyFields(fields) {
+  if (!fields || typeof fields !== 'object') return;
+  Object.entries(fields).forEach(([id, value]) => {
+    const field = document.getElementById(id);
+    if (!field || field.type === 'file') return;
+    if (field.type === 'checkbox') {
+      field.checked = !!value;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+    if (field.value === String(value ?? '')) return;
+    field.value = String(value ?? '');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+function setCellValue(cell, value) {
+  if (!cell) return;
+  const control = cell.querySelector('input,textarea');
+  if (control) {
+    control.value = String(value ?? '');
+    control.setAttribute('value', control.value);
+    control.dataset.userEdited = 'true';
+    control.dispatchEvent(new Event('input', { bubbles: true }));
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  cell.textContent = String(value ?? '');
+}
+function setRating(select, value) {
+  if (!select) return;
+  const code = /^(EE|ME|BE)$/.test(clean(value).toUpperCase()) ? clean(value).toUpperCase() : '';
+  select.value = code;
+  select.dataset.rating = code;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  if (window.colorRating) window.colorRating(select);
+}
+function applyKpis(kpis, attempt = 0) {
+  if (!Array.isArray(kpis) || !kpis.length) return false;
+  const rows = [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')];
+  if (!rows.length) {
+    if (attempt < 40) setTimeout(() => applyKpis(kpis, attempt + 1), 250);
+    return false;
+  }
+  kpis.forEach(item => {
+    const wanted = clean(item.label).toLowerCase();
+    const row = rows.find(candidate => clean(candidate.querySelector('.sbs-kpi-label-input')?.value || candidate.cells?.[0]?.textContent).toLowerCase() === wanted);
+    if (!row) return;
+    setCellValue(row.cells?.[1], item.previous);
+    setRating(row.cells?.[2]?.querySelector('select'), item.previousRating);
+    setCellValue(row.cells?.[3], item.current);
+    setRating(row.cells?.[4]?.querySelector('select'), item.currentRating);
+  });
+  normalizeRatingColors();
+  window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'v525-draft-restore' } }));
+  return true;
+}
+
+/* ---------- save / resume ---------- */
+function saveDraft(silent) {
+  const name = employeeName();
+  if (!name) {
+    if (!silent) toast('Select an employee before saving this review.', true);
+    return null;
+  }
+  const key = draftKey(name, reviewType());
+  const store = readStore();
+  const previous = store.drafts[key];
+  store.drafts[key] = {
+    key,
+    employee: name,
+    employeeId: employeeId(),
+    reviewType: reviewType(),
+    reviewLabel: reviewTypeLabel(),
+    period: reviewPeriod(),
+    updatedAt: Date.now(),
+    state: captureState()
+  };
+  if (!writeStore(store)) {
+    if (!silent) toast('This browser could not save the review. Local storage may be full or blocked.', true);
+    return null;
+  }
+  if (!silent) toast('Review saved in this browser until ' + monthEndLabel() + '.');
+  renderDraftList();
+  return { ...store.drafts[key], overwrote: !!previous };
+}
+let autosaveTimer = 0;
+function scheduleAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    if (document.getElementById('success-screen')?.style.display !== 'none') return;
+    if (document.getElementById('main-app')?.classList.contains('docx-finalized')) return;
+    if (!employeeName()) return;
+    saveDraft(true);
+  }, 1400);
+}
+function removeDraft(key) {
+  const store = readStore();
+  delete store.drafts[key];
+  writeStore(store);
+  renderDraftList();
+  toast('Saved review removed from this browser.');
+}
+function resumeDraft(key) {
+  const store = readStore();
+  const draft = store.drafts[key];
+  if (!draft) { toast('That saved review is no longer available.', true); return; }
+  if (employeeName() && draftKey(employeeName(), reviewType()) !== key && employeeName() !== draft.employee) {
+    if (!window.confirm('Pick up the saved review for ' + draft.employee + '? Unsaved changes in the current form will be replaced.')) return;
+  }
+  applyFields(draft.state?.fields || {});
+  setTimeout(() => applyKpis(draft.state?.kpis || []), 120);
+  const panel = Number(draft.state?.panel) || 2;
+  setTimeout(() => {
+    try {
+      if (panel >= 3 && typeof window.__legacyV439GoToPanel3 === 'function') window.__legacyV439GoToPanel3();
+      else if (typeof window.goToPanel2 === 'function') window.goToPanel2();
+    } catch (error) { console.warn('[v525 resume navigation]', error); }
+  }, 260);
+  closeDrafts();
+  toast('Resumed ' + draft.employee + ' — ' + (draft.period || 'current review') + '.');
+}
+
+/* ---------- signed copy (stored with the draft) ---------- */
+const SIGNED_DB = 'PerformanceReviewSignedV525';
+const SIGNED_STORE = 'signed';
+function signedDb() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) { reject(new Error('IndexedDB is unavailable.')); return; }
+    const request = indexedDB.open(SIGNED_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(SIGNED_STORE)) db.createObjectStore(SIGNED_STORE, { keyPath: 'key' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.onerror = () => reject(reader.error || new Error('Unable to read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+function signedName(file) {
+  const extension = (String(file?.name || '').match(/\.[a-z0-9]+$/i) || ['.pdf'])[0].toLowerCase();
+  return (canonicalReviewFileNameV525('EOM.docx') || 'Performance Review').replace(/\.docx$/i, '') + '-Signed' + extension;
+}
+async function storeSignedFile(file) {
+  const key = draftKey(employeeName(), reviewType()) + '|' + reviewPeriod();
+  const base64 = await readFileBase64(file);
+  const db = await signedDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SIGNED_STORE, 'readwrite');
+    tx.objectStore(SIGNED_STORE).put({
+      key,
+      fileName: signedName(file),
+      base64,
+      type: file.type || '',
+      savedAt: Date.now(),
+      employee: employeeName(),
+      period: reviewPeriod()
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  return { signedName: signedName(file), key };
+}
+
+/* ---------- canonical file naming + year folder ---------- */
+function noSpaceName(name) {
+  const parts = clean(name).replace(/,/g, ' ').replace(/[^A-Za-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  return parts.length > 1 ? parts[0] + parts.slice(1).join('') : (parts[0] || 'Employee');
+}
+function canonicalReviewFileNameV525(suggested) {
+  const name = noSpaceName(employeeName());
+  const period = reviewPeriod();
+  let stamp = '';
+  let match = period.match(/([A-Za-z]+)\s*(\d{4})/);
+  if (match) {
+    const month = MONTHS.find(value => value.toLowerCase() === match[1].toLowerCase());
+    stamp = (MONTH_ABBR[month] || match[1].slice(0, 3)) + match[2];
+  } else if ((match = period.match(/(\d{4})-(\d{2})/))) {
+    const month = Number(match[2]);
+    stamp = (MONTH_ABBR[MONTHS[month - 1]] || String(month).padStart(2, '0')) + match[1];
+  }
+  const type = (reviewType() || 'EOM').replace(/[^A-Z0-9]/g, '') || 'EOM';
+  return type + '_' + name + (stamp ? '_' + stamp : '') + '.docx';
+}
+function reviewSharePointFolderV525() {
+  const year = (reviewPeriod().match(/(20\d{2})/) || [])[1] || String(new Date().getFullYear());
+  return 'EOM & EOQ/' + year;
+}
+window.canonicalReviewFileNameV525 = canonicalReviewFileNameV525;
+window.reviewSharePointFolderV525 = reviewSharePointFolderV525;
+
+/* ---------- rating colour repair ---------- */
+function normalizeRatingColors() {
+  document.querySelectorAll('#page2-sbs-grid select.sbs-parsed-rating,#page2-sbs-grid select.sbs-current-rating,#page2-side-by-side-table select.sbs-parsed-rating,#page2-side-by-side-table select.sbs-current-rating,#page3-kpi-comparison select').forEach(select => {
+    const code = clean(select.value).toUpperCase();
+    if (!/^(EE|ME|BE)$/.test(code)) {
+      ['color', 'background-color', 'border-color', 'font-weight'].forEach(property => select.style.removeProperty(property));
+      select.classList.remove('rating-ee', 'rating-me', 'rating-be');
+      select.removeAttribute('data-rating');
+      select.closest('td')?.removeAttribute('data-rating');
+      return;
+    }
+    select.dataset.rating = code;
+    select.classList.add('rating-' + code.toLowerCase());
+    if (window.colorRating) window.colorRating(select);
+  });
+}
+
+/* ---------- Sync button ---------- */
+// The first values every KPI row shows are the source of truth for Sync. They are captured before
+// any reviewer edit and kept per row label, so a refresh/re-render cannot erase the baseline.
+const baseline = new Map();
+const frozenLabels = new Set();
+let kpiEdited = false;
+let applyingBaseline = false;
+const blankSentinel = value => /^[—–-]$/.test(clean(value)) ? '' : clean(value);
+function kpiRowKey(row) {
+  return clean(row?.dataset?.columnKey || row?.dataset?.kpiId || row?.querySelector?.('.sbs-kpi-label-input')?.value || row?.cells?.[0]?.textContent).toLowerCase();
+}
+function captureBaseline(force) {
+  if (applyingBaseline) return;
+  if (force) { baseline.clear(); frozenLabels.clear(); }
+  document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
+    if (row.classList.contains('sbs-loading-row')) return;
+    if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
+    const label = clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent);
+    const key = kpiRowKey(row);
+    if (!key || /^KPI \/ Measure$/i.test(label)) return;
+    if (frozenLabels.has(key)) return;
+    const next = {
+      label,
+      previous: blankSentinel(rowValue(row, 1)),
+      previousRating: clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase(),
+      current: blankSentinel(rowValue(row, 3)),
+      currentRating: clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase()
+    };
+    const current = baseline.get(key);
+    if (current) {
+      // Copies of the same KPI row live on several panels. Merge across them: the first copy may be
+      // an empty skeleton while the visible copy holds the parsed values. Non-empty wins.
+      baseline.set(key, {
+        label: current.label || next.label,
+        previous: current.previous || next.previous,
+        previousRating: current.previousRating || next.previousRating,
+        current: current.current || next.current,
+        currentRating: current.currentRating || next.currentRating
+      });
+      return;
+    }
+    baseline.set(key, next);
+  });
+}
+function freezeRowBaseline(target) {
+  const row = target?.closest?.('tr[data-column-key]');
+  if (!row) return;
+  const key = kpiRowKey(row);
+  if (!key) return;
+  frozenLabels.add(key);
+  if (!baseline.has(key) && row.dataset.manualKpi !== 'true') {
+    baseline.set(key, {
+      label: clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent),
+      previous: blankSentinel(rowValue(row, 1)),
+      previousRating: clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase(),
+      current: blankSentinel(rowValue(row, 3)),
+      currentRating: clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase()
+    });
+  }
+}
+const KPI_ROW_SELECTOR = '#page2-sbs-grid tbody tr,#page3-connected-kpi-host tbody tr,#unified-page3-kpi-editor tbody tr,#page2-side-by-side-table tbody tr';
+function kpiDirty() {
+  if (kpiEdited) return true;
+  if ((window.__removedSideBySideKeys?.size || 0) > 0) return true;
+  const rows = [...document.querySelectorAll(KPI_ROW_SELECTOR)].filter(row => !row.classList.contains('sbs-loading-row'));
+  for (const row of rows) {
+    const original = baseline.get(kpiRowKey(row));
+    if (!original) continue;
+    if (rowValue(row, 1) !== original.previous || rowValue(row, 3) !== original.current) return true;
+    if (clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase() !== original.previousRating) return true;
+    if (clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase() !== original.currentRating) return true;
+  }
+  const manual = sessionStorage.getItem('performanceReview.manualKpiRatings.v139') || '{}';
+  try { if (Object.keys(JSON.parse(manual)).length > 0) return true; } catch (_) {}
+  const inputs = [...document.querySelectorAll('#page2-sbs-grid tbody input')];
+  if (inputs.some(input => input.dataset.kpiNameChanged === 'true')) return true;
+  return false;
+}
+function restoreBaseline() {
+  applyingBaseline = true;
+  try {
+    document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
+      if (row.classList.contains('sbs-loading-row')) return;
+      if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
+      const original = baseline.get(kpiRowKey(row));
+      if (!original) return;
+      for (const [index, value] of [[1, original.previous], [3, original.current]]) {
+        const cell = row.cells?.[index];
+        if (!cell) continue;
+        const control = cell.querySelector('input,textarea');
+        const shown = String(value ?? '');
+        if (control) {
+          control.value = shown;
+          if (shown) control.setAttribute('value', shown); else control.removeAttribute('value');
+          control.dataset.userEdited = 'false';
+          delete control.dataset.dirty;
+          delete control.dataset.dailyValue;
+          delete control.dataset.monthlyValue;
+          delete control.dataset.aggregationMode;
+          delete control.dataset.lastValidValue;
+          control.dispatchEvent(new Event('input', { bubbles: true }));
+          control.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          cell.textContent = shown || '—';
+        }
+      }
+      for (const [index, value] of [[2, original.previousRating], [4, original.currentRating]]) {
+        const select = row.cells?.[index]?.querySelector('select');
+        if (!select) continue;
+        select.value = value;
+        select.dataset.rating = value;
+      }
+    });
+    normalizeRatingColors();
+    kpiEdited = false;
+  } finally {
+    applyingBaseline = false;
+  }
+}
+async function runSync() {
+  if (kpiDirty() && !window.confirm('Sync will restore the original parsed KPI values and discard the changes saved for this review. Continue?')) return;
+  window.__removedSideBySideKeys?.clear?.();
+  try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
+  try { sessionStorage.removeItem('performanceReview.manualKpiRatings.v139'); } catch (_) {}
+  window.__kpiTrackedEditsV224 = [];
+  window.__sbsUserEditingV99 = false;
+  const renderer = window.__v415KpiRenderer;
+  try {
+    if (typeof renderer?.refresh === 'function') await renderer.refresh();
+    else if (typeof window.KpiRuntimeAuthorityV52422?.refresh === 'function') await window.KpiRuntimeAuthorityV52422.refresh();
+    else if (typeof window.__v416Aggregation?.refresh === 'function') await window.__v416Aggregation.refresh();
+  } catch (error) { console.warn('[v525 sync]', error); }
+  // refresh can still leave user-typed cells in place while it re-renders. Put every captured
+  // baseline value back explicitly, including ratings and aggregation datasets.
+  await new Promise(resolve => setTimeout(resolve, 250));
+  restoreBaseline();
+  const store = readStore();
+  const key = draftKey(employeeName(), reviewType());
+  if (key && store.drafts[key]) {
+    store.drafts[key].state.kpis = [];
+    store.drafts[key].state.fields = captureFields();
+    writeStore(store);
+    renderDraftList();
+  }
+  toast('KPI rows reset to the original parsed values.');
+}
+function installSync() {
+  const button = document.getElementById('sbs-restore-rows');
+  if (button) {
+    button.innerHTML = '<i aria-hidden="true" class="fas fa-rotate"></i> Sync';
+    button.title = 'Reset the KPI table to the original parsed values. You are warned before saved changes are removed.';
+    button.setAttribute('aria-label', 'Sync KPI rows back to the original parsed values');
+    button.dataset.v525Sync = 'true';
+  }
+  window.addEventListener('click', event => {
+    if (!event.target?.closest?.('#sbs-restore-rows')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void runSync();
+  }, true);
+}
+
+/* ---------- modal ---------- */
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+}
+function ensureModal() {
+  let modal = document.getElementById('drafts-modal-v525');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'drafts-modal-v525';
+  modal.className = 'review-draft-modal-v525';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', 'drafts-title-v525');
+  modal.innerHTML = '<div class="review-draft-card-v525">' +
+    '<div class="review-draft-head-v525"><div><h2 id="drafts-title-v525">Pick up where you left off</h2><p id="drafts-subtitle-v525">Reviews saved in this browser.</p></div>' +
+    '<button class="btn btn-secondary" id="drafts-close-v525" type="button" aria-label="Close saved reviews">Close</button></div>' +
+    '<div class="review-draft-body-v525"><div id="drafts-list-v525"></div>' +
+    '<div class="review-draft-actions-v525"><button class="btn btn-primary" id="drafts-start-next-v525" type="button"><i class="fas fa-calendar-plus"></i> Start next month</button></div>' +
+    '<p class="review-draft-note-v525">Drafts are kept in this browser until <span id="drafts-retention-v525"></span>. Submitting a review clears its draft.</p></div></div>';
+  document.body.appendChild(modal);
+  modal.addEventListener('click', event => { if (event.target === modal) closeDrafts(); });
+  modal.querySelector('#drafts-close-v525').addEventListener('click', closeDrafts);
+  modal.querySelector('#drafts-start-next-v525').addEventListener('click', () => {
+    closeDrafts();
+    try {
+      if (typeof window.startFreshReviewV52479 === 'function') window.startFreshReviewV52479();
+      else window.location.reload();
+    } catch (_) { window.location.reload(); }
+  });
+  modal.querySelector('#drafts-list-v525').addEventListener('click', event => {
+    const resume = event.target.closest('[data-resume-draft]');
+    if (resume) { resumeDraft(resume.dataset.resumeDraft); return; }
+    const remove = event.target.closest('[data-delete-draft]');
+    if (remove && window.confirm('Remove this saved review from this browser? This cannot be undone.')) removeDraft(remove.dataset.deleteDraft);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && modal.classList.contains('open')) closeDrafts(); });
+  return modal;
+}
+function formatSaved(draft) {
+  const when = new Date(draft.updatedAt || Date.now());
+  return when.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' at ' + when.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+function renderDraftList() {
+  const modal = ensureModal();
+  const list = modal.querySelector('#drafts-list-v525');
+  if (!list) return;
+  const drafts = Object.values(readStore().drafts).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  modal.querySelector('#drafts-retention-v525').textContent = monthEndLabel();
+  if (!drafts.length) {
+    list.innerHTML = '<div class="review-draft-empty-v525">No saved reviews yet. Use <strong>Save review</strong> in the top bar, or keep working — the portal saves your progress automatically.</div>';
+    return;
+  }
+  list.innerHTML = drafts.map(draft => {
+    const label = draft.reviewLabel || draft.reviewType || 'Review';
+    const period = draft.period || 'Current period';
+    return '<div class="review-draft-row-v525">' +
+      '<div><strong>' + escapeHtml(draft.employee || 'Unnamed employee') + ' — ' + escapeHtml(period) + '</strong>' +
+      '<span>' + escapeHtml(label) + ' · Saved ' + escapeHtml(formatSaved(draft)) + (draft.employeeId ? ' · ID ' + escapeHtml(draft.employeeId) : '') + '</span></div>' +
+      '<div class="review-draft-buttons-v525">' +
+      '<button class="btn btn-primary" type="button" data-resume-draft="' + escapeHtml(draft.key) + '">Continue editing</button>' +
+      '<button class="btn btn-secondary" type="button" data-delete-draft="' + escapeHtml(draft.key) + '">Remove</button>' +
+      '</div></div>';
+  }).join('');
+}
+function openDrafts(promptMode) {
+  const modal = ensureModal();
+  renderDraftList();
+  const title = modal.querySelector('#drafts-title-v525');
+  const subtitle = modal.querySelector('#drafts-subtitle-v525');
+  if (title) title.textContent = promptMode ? 'Start next month or pick up where you left off' : 'Saved reviews';
+  if (subtitle) subtitle.textContent = promptMode
+    ? 'You have a review that has not been submitted or finished. Choose a rep to continue, or start the next month.'
+    : 'Reviews saved in this browser for the current calendar month.';
+  modal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  modal.querySelector('[data-resume-draft],#drafts-close-v525')?.focus?.();
+}
+function closeDrafts() {
+  const modal = document.getElementById('drafts-modal-v525');
+  if (!modal) return;
+  modal.classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+/* ---------- top-bar buttons ---------- */
+function ensureHeaderButtons() {
+  const host = document.querySelector('.flat-header-actions');
+  if (!host || document.getElementById('btn-save-draft-v525')) return;
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.id = 'btn-save-draft-v525';
+  save.className = 'header-action flat-header-action';
+  save.innerHTML = '<i class="fas fa-floppy-disk"></i><span class="top-control-label">Save review</span>';
+  save.title = 'Save this review in the browser so you can pick it up again this month.';
+  save.addEventListener('click', () => saveDraft(false));
+  const list = document.createElement('button');
+  list.type = 'button';
+  list.id = 'btn-nav-drafts-v525';
+  list.className = 'header-action flat-header-action';
+  list.innerHTML = '<i class="fas fa-folder-open"></i><span class="top-control-label">Saved reviews</span>';
+  list.title = 'Open reviews saved in this browser';
+  list.addEventListener('click', () => openDrafts(false));
+  const anchor = document.getElementById('btn-nav-history');
+  if (anchor && anchor.parentElement === host) {
+    host.insertBefore(save, anchor);
+    host.insertBefore(list, anchor);
+  } else {
+    host.insertBefore(save, host.firstChild);
+    host.insertBefore(list, save.nextSibling);
+  }
+}
+
+/* ---------- default checkboxes ---------- */
+let reportChoiceTouched = false;
+document.addEventListener('change', event => {
+  if (/^include-(login|avaya)-report$/.test(event.target?.id || '')) reportChoiceTouched = true;
+}, true);
+function defaultReportChoices() {
+  if (reportChoiceTouched) return;
+  ['include-login-report', 'include-avaya-report'].forEach(id => {
+    const box = document.getElementById(id);
+    if (box) box.checked = true;
+  });
+}
+function keepDefaultReportChoices() {
+  defaultReportChoices();
+  [0, 250, 800, 1800, 3500].forEach(delay => setTimeout(defaultReportChoices, delay));
+}
+function installDefaults() {
+  const start = window.startFreshReviewV52479;
+  if (typeof start === 'function' && !start.__v525Defaults) {
+    const wrapped = function () {
+      const result = start.apply(this, arguments);
+      defaultReportChoices();
+      window.__v525SubmissionMarked = false;
+      return result;
+    };
+    wrapped.__v525Defaults = true;
+    window.startFreshReviewV52479 = wrapped;
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('[data-v448-start-new-review]')) keepDefaultReportChoices();
+  }, true);
+  ['page3-rendered', 'page3-opened', 'workflow-panel-changed', 'panel-changed'].forEach(name => {
+    window.addEventListener(name, () => setTimeout(defaultReportChoices, 0), true);
+  });
+  const goToPanel3 = window.goToPanel3;
+  if (typeof goToPanel3 === 'function' && !goToPanel3.__v525Defaults) {
+    const wrapped = function () {
+      const result = goToPanel3.apply(this, arguments);
+      keepDefaultReportChoices();
+      return result;
+    };
+    wrapped.__v525Defaults = true;
+    window.goToPanel3 = wrapped;
+  }
+}
+
+/* ---------- submit final ---------- */
+function markSubmitted() {
+  const store = readStore();
+  const key = draftKey(employeeName(), reviewType());
+  store.submitted[key] = { at: Date.now(), employee: employeeName(), period: reviewPeriod() };
+  delete store.drafts[key];
+  writeStore(store);
+  renderDraftList();
+  window.__v525SubmissionMarked = true;
+}
+function addSignedUpload() {
+  const card = document.querySelector('#success-screen .success-card');
+  if (!card || document.getElementById('signed-review-upload-v525')) return;
+  const box = document.createElement('section');
+  box.id = 'signed-review-upload-v525';
+  box.style.cssText = 'margin-top:1.25rem;padding:1rem;border:1px solid var(--border,#cbd5e1);border-radius:12px;background:var(--bg-input,#fff);text-align:left';
+  box.innerHTML = '<h3 style="margin:0 0 .35rem;font-size:1rem"><i class="fas fa-signature"></i> Upload the signed review</h3>' +
+    '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is stored with the review name and year folder used by the archive.</p>' +
+    '<input id="signed-review-file-v525" type="file" accept=".pdf,.docx,image/png,image/jpeg" aria-label="Upload signed review file" />' +
+    '<p id="signed-review-status-v525" role="status" style="margin:.55rem 0 0;font-size:.82rem;color:var(--text-muted,#52606d)">Target: ' +
+    escapeHtml(reviewSharePointFolderV525()) + ' · ' + escapeHtml(canonicalReviewFileNameV525('Review.docx')) + '</p>';
+  card.appendChild(box);
+  box.querySelector('#signed-review-file-v525').addEventListener('change', async event => {
+    const file = event.target.files?.[0];
+    const status = box.querySelector('#signed-review-status-v525');
+    if (!file || !status) return;
+    try {
+      const result = await storeSignedFile(file);
+      status.innerHTML = 'Saved locally as <strong>' + escapeHtml(result.signedName) + '</strong> for the ' + escapeHtml(reviewSharePointFolderV525()) + ' folder. Use your SharePoint upload flow to replace the prior copy.';
+      toast('Signed review saved locally as ' + result.signedName + '.');
+    } catch (error) {
+      status.textContent = 'Could not save the signed file: ' + (error.message || error);
+      toast('Could not save the signed file.', true);
+    }
+  });
+}
+function installSubmitHooks() {
+  const success = document.getElementById('success-screen');
+  if (success) {
+    const check = () => {
+      const visible = success.getAttribute('aria-hidden') !== 'true' && getComputedStyle(success).display !== 'none';
+      if (visible && !window.__v525SubmissionMarked) {
+        markSubmitted();
+        addSignedUpload();
+      }
+      if (!visible) window.__v525SubmissionMarked = false;
+    };
+    new MutationObserver(check).observe(success, { attributes: true, attributeFilter: ['style', 'aria-hidden', 'class'] });
+    check();
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('#btn-submit-final')) {
+      saveDraft(true);
+      window.__v525SubmissionMarked = false;
+    }
+  }, true);
+}
+
+/* ---------- resume prompt ---------- */
+function maybePromptResume() {
+  let already = false;
+  try { already = sessionStorage.getItem(PROMPT_KEY) === '1'; } catch (_) {}
+  if (already) return;
+  const drafts = Object.values(readStore().drafts).filter(draft => draftKeysAtBoot.has(draft.key) && !draft.submitted);
+  if (!drafts.length) return;
+  try { sessionStorage.setItem(PROMPT_KEY, '1'); } catch (_) {}
+  openDrafts(true);
+}
+function waitForApp() {
+  const main = document.getElementById('main-app');
+  const overlay = document.getElementById('login-overlay');
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries++;
+    const loginVisible = overlay && getComputedStyle(overlay).display !== 'none';
+    const appVisible = main && getComputedStyle(main).display !== 'none';
+    if (appVisible && !loginVisible) {
+      clearInterval(timer);
+      setTimeout(maybePromptResume, 1200);
+      return;
+    }
+    if (tries > 600) clearInterval(timer);
+  }, 100);
+}
+
+/* ---------- boot ---------- */
+let draftKeysAtBoot = new Set();
+function boot() {
+  draftKeysAtBoot = new Set(Object.keys(readStore().drafts));
+  prune();
+  installSync();
+  ensureHeaderButtons();
+  ensureModal();
+  installDefaults();
+  installSubmitHooks();
+  normalizeRatingColors();
+  keepDefaultReportChoices();
+  captureBaseline();
+  setTimeout(captureBaseline, 150);
+  setTimeout(captureBaseline, 600);
+  setTimeout(captureBaseline, 1500);
+  // The table skeleton is rendered empty and then filled by setting input.value, which fires no
+  // childList mutation. Poll while the review loads so the baseline is captured before any edit.
+  let baselineTicks = 0;
+  const baselineTimer = setInterval(() => {
+    captureBaseline();
+    if (++baselineTicks >= 60) clearInterval(baselineTimer);
+  }, 250);
+  let captureTimer = 0;
+  new MutationObserver(() => {
+    clearTimeout(captureTimer);
+    captureTimer = setTimeout(captureBaseline, 50);
+  }).observe(document.body, { childList: true, subtree: true });
+  // PAGE2_TEXT stops input propagation at the document, so watch on window to learn about edits
+  // before that guard runs and freeze the row's baseline.
+  for (const name of ['input', 'change']) {
+    window.addEventListener(name, event => {
+      if (applyingBaseline) return;
+      if (!event.target?.closest?.('tr[data-column-key]')) return;
+      kpiEdited = true;
+      freezeRowBaseline(event.target);
+    }, true);
+  }
+  const success = document.getElementById('success-screen');
+  if (success && getComputedStyle(success).display !== 'none') addSignedUpload();
+  // Only real user edits autosave. Programmatic population (sign-in data, draft restore, staging
+  // setup) must not overwrite a saved review before the reviewer chooses to resume it.
+  document.addEventListener('input', event => {
+    if (applyingBaseline || !event.isTrusted) return;
+    if (event.target.closest?.('#main-app') && event.target.type !== 'file') scheduleAutosave();
+  }, true);
+  document.addEventListener('change', event => {
+    if (applyingBaseline || !event.isTrusted) return;
+    if (event.target.closest?.('#main-app') && event.target.type !== 'file') scheduleAutosave();
+  }, true);
+  for (const name of ['kpi-table-ready', 'kpi-aggregation-mode-changed', 'previous-review-parsed', 'dataverse-daily-data-loaded']) {
+    window.addEventListener(name, () => {
+      setTimeout(() => { captureBaseline(); normalizeRatingColors(); }, 0);
+    }, true);
+  }
+  window.addEventListener('beforeunload', () => {
+    if (employeeName() && !document.getElementById('main-app')?.classList.contains('docx-finalized')) saveDraft(true);
+  });
+  waitForApp();
+}
+window.ReviewDraftsV525 = Object.freeze({
+  version: 'v525',
+  save: () => saveDraft(false),
+  list: () => readStore().drafts,
+  open: openDrafts,
+  resume: resumeDraft,
+  remove: removeDraft,
+  capture: captureState,
+  canonicalName: canonicalReviewFileNameV525,
+  folder: reviewSharePointFolderV525,
+  normalizeRatings: normalizeRatingColors,
+  debug: () => {
+    let captureError = '';
+    try { captureBaseline(); } catch (error) { captureError = String(error?.message || error); }
+    const row = document.querySelector(KPI_ROW_SELECTOR);
+    const firstRow = row ? { label: clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent), manual: row.dataset.manualKpi, cells: row.cells?.length, cell0: clean(row.cells?.[0]?.textContent).slice(0, 40), firstTag: row.cells?.[0]?.firstElementChild?.tagName } : null;
+    return { edited: kpiEdited, applying: applyingBaseline, dirty: kpiDirty(), baseline: [...baseline.entries()].slice(0, 6), baselineSize: baseline.size, captureError, rows: document.querySelectorAll(KPI_ROW_SELECTOR).length, firstRow };
+  }
+});
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+else boot();
+})();

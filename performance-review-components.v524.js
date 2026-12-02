@@ -98,10 +98,10 @@ const KPI_DISPLAY_LABELS={
  'average lunch':'Average Lunch - Minutes',
  'average personal':'Average Personal\nless than or equal to 10 Minutes'
 };
-function kpiDisplayLabel(item){return KPI_DISPLAY_LABELS[item.key]||KPI_DISPLAY_LABELS[v449Key(item.label)]||item.label}
+function kpiDisplayLabel(item){const key=v449Key(item.label);if(key.indexOf('availability per shift')===0)return 'Availability Per Shift\nDays / Worked / Avg Hrs';return KPI_DISPLAY_LABELS[item.key]||KPI_DISPLAY_LABELS[key]||item.label}
 const v449Arrows={EE:'↑',ME:'→',BE:'↓'};
 function v449Key(value){return clean(value).toLowerCase().replace(/%/g,' percent ').replace(/[^a-z0-9]+/g,' ').trim()}
-function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
+function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};const blank=value=>!value||/^[—–-]$/.test(clean(value));if(/^Optional KPI \d+$/i.test(clean(label))&&blank(item.previous)&&blank(item.current))return;if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
 window.__kpiSnapshotV524100=snapshotLiveKpisV449;
 const kpiCellColorsV524105={EE:'166534',ME:'854d0e',BE:'991b1b'};
 const kpiMakeV524=(doc,ns)=>{
@@ -202,7 +202,7 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
  // The wider Availability column only reserves space when that metric is present; otherwise the
  // columns share the full page width evenly and still total 100% / 15000 twips.
  const hasAvailability=availabilityIndex>=0;
- const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?10000:0;
+ const reservedPercent=hasAvailability?1700:0,reservedTwips=hasAvailability?2600:0;
  const otherCount=hasAvailability?count-1:count;
  const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
  const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
@@ -354,17 +354,50 @@ function ensureFullWidthTablesV524102(doc,ns){
  }
  return fixed;
 }
+// v525: exports were ending with reserved blank pages (trailing empty paragraphs and page
+// breaks, often left over from the Dataverse/print tables). Trim anything that cannot print
+// content, collapse double page breaks, and keep one legal closing paragraph after a table.
+function trimTrailingBlankPagesV525(doc,ns){
+ const body=doc.getElementsByTagNameNS(ns,'body')[0];if(!body)return 0;
+ const text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(t=>t.textContent).join(''));
+ const hasVisual=node=>node.getElementsByTagNameNS(ns,'drawing').length>0||node.getElementsByTagNameNS(ns,'pict').length>0||node.getElementsByTagNameNS(ns,'object').length>0;
+ const breakOnly=node=>node.localName==='p'&&!text(node)&&!hasVisual(node)&&[...node.getElementsByTagNameNS(ns,'br')].some(br=>br.getAttributeNS(ns,'type')==='page');
+ let removed=0;
+ let nodes=[...body.children];
+ for(let i=nodes.length-1;i>=0;i--){
+  const node=nodes[i];
+  if(node.localName==='sectPr')continue;
+  if(node.localName==='p'){
+   if(text(node)||hasVisual(node))break;
+   node.remove();removed++;continue;
+  }
+  if(node.localName==='tbl'){
+   if(text(node))break;
+   node.remove();removed++;continue;
+  }
+  break;
+ }
+ nodes=[...body.children];
+ for(let i=nodes.length-1;i>0;i--){
+  if(breakOnly(nodes[i])&&breakOnly(nodes[i-1])){nodes[i].remove();removed++;}
+ }
+ const last=[...body.children].filter(node=>node.localName!=='sectPr').pop();
+ if(last&&last.localName==='tbl'){
+  const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r');p.appendChild(r);body.insertBefore(p,body.lastElementChild?.localName==='sectPr'?body.lastElementChild:null);
+ }
+ return removed;
+}
 function sanitizeDocumentXml(xml,v449Snapshot,reportSelection){const parser=new DOMParser(),doc=parser.parseFromString(xml,'application/xml'),ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main',body=doc.getElementsByTagNameNS(ns,'body')[0],a=availability(),optionalReports=removeUncheckedReportTablesV52431(doc,ns,reportSelection||{login:true,avaya:true});let tablesChanged=optionalReports.loginRemoved+optionalReports.avayaRemoved;
  [...doc.getElementsByTagNameNS(ns,'tbl')].forEach(table=>{const tableText=textOf(table);const obsolete=/Average Lunch/i.test(tableText)&&/Average Personal/i.test(tableText)&&/(?:Availability Per Shift|Days Worked|Average Hours)/i.test(tableText)&&!/\bInbound\b/i.test(tableText)&&!/\bOutbound\b/i.test(tableText)&&!/% Call Linking/i.test(tableText);if(obsolete){table.remove();tablesChanged++}});
  const allText=textOf(body),ownTitle=hasDocumentTitleV524102(body,ns);let mastheadAdded=false;if(!allText.includes(MASTHEAD)&&!ownTitle){const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r'),t=doc.createElementNS(ns,'w:t');t.textContent=MASTHEAD;r.appendChild(t);p.appendChild(r);body.insertBefore(p,body.firstChild);mastheadAdded=true}
  const runs=[...doc.getElementsByTagNameNS(ns,'t')];for(let i=0;i<runs.length;i++){if(!/^Days Worked$/i.test(clean(runs[i].textContent)))continue;const avg=runs.slice(i+1,i+5).findIndex(n=>/^Average Hours$/i.test(clean(n.textContent)));if(avg<0)continue;const avgIndex=i+1+avg;runs[i].textContent=AVAILABILITY;runs[avgIndex].textContent='';const values=[];for(let k=avgIndex+1;k<runs.length&&values.length<2;k++){if(clean(runs[k].textContent))values.push(runs[k])}if(values[0])values[0].textContent=(tablesChanged===0?a.previous:a.current);if(values[1])values[1].textContent='';tablesChanged++}[...doc.getElementsByTagNameNS(ns,'tbl')].forEach(tbl=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headers=[...rows[0].children].filter(n=>n.localName==='tc').map(textOf),bad=headers.map((h,i)=>/^(?:Days Worked|Average Hours)$/i.test(clean(h))?i:-1).filter(i=>i>=0);bad.sort((a,b)=>b-a).forEach(index=>rows.forEach(row=>{const cells=[...row.children].filter(n=>n.localName==='tc');cells[index]?.remove()}))});
  const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(tbl=>{const x=textOf(tbl);return /Days Worked/i.test(x)&&/Average Hours/i.test(x)});
  candidates.forEach((tbl,tableIndex)=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headerCells=[...rows[0].children].filter(n=>n.localName==='tc'),labels=headerCells.map(textOf),day=labels.findIndex(x=>/^Days Worked$/i.test(x)),avg=labels.findIndex(x=>/^Average Hours$/i.test(x));if(day<0||avg<0)return;rows.forEach((row,rowIndex)=>{const cells=[...row.children].filter(n=>n.localName==='tc');if(!cells[day]||!cells[avg])return;if(rowIndex===0)setText(cells[day],AVAILABILITY);else setText(cells[day],tableIndex===0?a.previous:a.current);cells[avg].remove()});tablesChanged++});
- const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns),duplicateHeadings=collapseDuplicateHeadingsV524102(doc,ns),fullWidthTables=ensureFullWidthTablesV524102(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:mastheadAdded,patchedLiveKpis,shiftTypes,optionalReports,duplicateHeadings,fullWidthTables}}
+ const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns),duplicateHeadings=collapseDuplicateHeadingsV524102(doc,ns),fullWidthTables=ensureFullWidthTablesV524102(doc,ns),blankPagesTrimmed=trimTrailingBlankPagesV525(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:mastheadAdded,patchedLiveKpis,shiftTypes,optionalReports,duplicateHeadings,fullWidthTables,blankPagesTrimmed}}
 window.__sanitizeDocxXmlV524102=sanitizeDocumentXml;
 async function sanitize(blob,v449Snapshot,reportSelection){if(!(blob instanceof Blob))return blob;if(!window.JSZip)throw new Error('JSZip is unavailable for DOCX sanitization.');const zip=await window.JSZip.loadAsync(blob),file=zip.file('word/document.xml');if(!file)throw new Error('word/document.xml is missing.');const result=sanitizeDocumentXml(await file.async('string'),v449Snapshot,reportSelection);zip.file('word/document.xml',result.xml);const output=await zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',compression:'DEFLATE'});output.__v429Audit={tablesChanged:result.tablesChanged,optionalReports:result.optionalReports};return output}
 let installed=false,original=null;
-function install(){const candidate=window.exportCompletedReviewDocx;if(typeof candidate!=='function'||candidate.__v429Wrapped)return false;original=candidate;const wrapped=async function(){const v449Snapshot=snapshotLiveKpisV449(),reportSelection=optionalReportSelectionV52431(),restoreKpiCells=stageKpiRatingCells(),livePreview=document.getElementById('summary-preview'),previewSnapshot=livePreview?.innerHTML||'';let captured=null,capturedName='Performance Review.docx';const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;URL.createObjectURL=function(blob){if(blob instanceof Blob)captured=blob;return create.call(URL,blob)};HTMLAnchorElement.prototype.click=function(){if(this.download&&/\.docx$/i.test(this.download)){capturedName=this.download;return}return click.call(this)};try{const result=await original.apply(this,arguments);const source=captured||(result instanceof Blob?result:window.__reviewDocxBlob);const fixed=await sanitize(source,v449Snapshot,reportSelection);window.__reviewDocxBlob=fixed;window.__reviewDocxAttachment=fixed;const url=create.call(URL,fixed),a=document.createElement('a');a.href=url;a.download=capturedName;document.body.appendChild(a);click.call(a);a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);window.__v429LastExport={size:fixed.size,name:capturedName,tablesChanged:fixed.__v429Audit?.tablesChanged||0,liveKpis:v449Snapshot,optionalReports:fixed.__v429Audit?.optionalReports||null,reportSelection};window.__v449LastSnapshot=v449Snapshot;return fixed}finally{restoreKpiCells();URL.createObjectURL=create;HTMLAnchorElement.prototype.click=click;if(livePreview&&previewSnapshot)livePreview.innerHTML=previewSnapshot;requestAnimationFrame(()=>{window.syncCanonicalPage3KpisV445?.('post-export');window.removeOrphanKpiPreviewV447?.('post-export')})}};wrapped.__v429Wrapped=true;wrapped.__v429Original=original;window.exportCompletedReviewDocx=wrapped;window.generateCompletedReviewDocx=wrapped;installed=true;return true}
+function install(){const candidate=window.exportCompletedReviewDocx;if(typeof candidate!=='function'||candidate.__v429Wrapped)return false;original=candidate;const wrapped=async function(){const v449Snapshot=snapshotLiveKpisV449(),reportSelection=optionalReportSelectionV52431(),restoreKpiCells=stageKpiRatingCells(),livePreview=document.getElementById('summary-preview'),previewSnapshot=livePreview?.innerHTML||'';let captured=null,capturedName='Performance Review.docx';const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;URL.createObjectURL=function(blob){if(blob instanceof Blob)captured=blob;return create.call(URL,blob)};HTMLAnchorElement.prototype.click=function(){if(this.download&&/\.docx$/i.test(this.download)){capturedName=this.download;return}return click.call(this)};try{const result=await original.apply(this,arguments);const source=captured||(result instanceof Blob?result:window.__reviewDocxBlob);const fixed=await sanitize(source,v449Snapshot,reportSelection);window.__reviewDocxBlob=fixed;window.__reviewDocxAttachment=fixed;const finalName=(typeof window.canonicalReviewFileNameV525==='function'?window.canonicalReviewFileNameV525(capturedName):'')||capturedName;window.__reviewDocxFileName=finalName;const url=create.call(URL,fixed),a=document.createElement('a');a.href=url;a.download=finalName;document.body.appendChild(a);click.call(a);a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);window.__v429LastExport={size:fixed.size,name:finalName,tablesChanged:fixed.__v429Audit?.tablesChanged||0,liveKpis:v449Snapshot,optionalReports:fixed.__v429Audit?.optionalReports||null,reportSelection};window.__v449LastSnapshot=v449Snapshot;return fixed}finally{restoreKpiCells();URL.createObjectURL=create;HTMLAnchorElement.prototype.click=click;if(livePreview&&previewSnapshot)livePreview.innerHTML=previewSnapshot;requestAnimationFrame(()=>{window.syncCanonicalPage3KpisV445?.('post-export');window.removeOrphanKpiPreviewV447?.('post-export')})}};wrapped.__v429Wrapped=true;wrapped.__v429Original=original;window.exportCompletedReviewDocx=wrapped;window.generateCompletedReviewDocx=wrapped;installed=true;return true}
 window.auditDocxXmlAuthorityV429=()=>({installed,publicSame:window.exportCompletedReviewDocx===window.generateCompletedReviewDocx,lastExport:window.__v429LastExport||null});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{setTimeout(install,0);setTimeout(install,500)},{once:true});else{setTimeout(install,0);setTimeout(install,500)}window.addEventListener('load',install,{once:true});
 

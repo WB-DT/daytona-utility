@@ -10,7 +10,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const INDEX = new URL('../index.html', import.meta.url);
-const ASSETS = ['performance-review-core.v524.js', 'performance-review-components.v524.js'];
+const ASSETS = ['performance-review-core.v524.js', 'performance-review-components.v524.js', 'performance-review-v525.js'];
 const html = readFileSync(INDEX, 'utf8');
 
 const buildMatch = html.match(/data-build="(v[^"]+)"/);
