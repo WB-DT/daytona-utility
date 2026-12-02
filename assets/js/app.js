@@ -1,257 +1,76 @@
-import { CONFIG } from './config.js';
-import { AuthService } from './auth-service.js';
-import { Store } from './store.js';
-import { AccountService } from './account-service.js';
-import { RosterService } from './roster-service.js';
-import { NotificationService } from './notification-service.js';
-import { IssueService } from './issue-service.js';
-import { UI } from './ui.js';
-
-let reloadPromise = null;
-const selected = () => Store.get().accounts.find(x => x.id === Store.get().selectedId);
-const norm = v => String(v ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-const seenNotifications = new Set();
-
-function applyFilters() {
-  const s = Store.get();
-  const q = s.filters.search.toLowerCase();
-  const now = Date.now();
-  const stale = CONFIG.staleDays * 864e5;
-  const rows = s.accounts.filter(x =>
-    (!q || `${x.accountNumber} ${x.accountName} ${x.rep} ${x.action}`.toLowerCase().includes(q)) &&
-    (!s.filters.rep || x.rep === s.filters.rep) &&
-    (!s.filters.action || x.action === s.filters.action) &&
-    (!s.filters.status ||
-      (s.filters.status === 'help' && x.hasHelp) ||
-      (s.filters.status === 'stale' && (!x.lastDate || now - x.lastDate.getTime() > stale)))
-  );
-  Store.set({ visibleAccounts: rows });
-  UI.accounts(rows, s.selectedId);
+import{CONFIG}from'./config.js';
+import{AuthService}from'./auth-service.js';
+import{Store}from'./store.js';
+import{AccountService}from'./account-service.js';
+import{RosterService}from'./roster-service.js';
+import{NotificationService}from'./notification-service.js';
+import{IssueService}from'./issue-service.js';
+import{UI}from'./ui.js';
+let reloadPromise=null;
+let detailBusy=false;
+const _timings={};
+function _mark(label){_timings[label]=performance.now();return label}
+function _measure(label,start){const ms=performance.now()-_timings[start];if(ms>500)console.warn(`[perf] ${label}: ${ms.toFixed(0)}ms`);_timings[label]=ms;return ms}
+const CACHE_TTL=5*60*1000;
+const _activityCache=new Map();
+function _cacheGet(key){const e=_activityCache.get(key);if(!e)return null;if(Date.now()-e.ts>CACHE_TTL){_activityCache.delete(key);return null}return e.data}
+function _cacheSet(key,data){_activityCache.set(key,{data,ts:Date.now()})}
+const PRESET_KEY='act-manager-filter-presets';
+function _loadPresets(){try{return JSON.parse(localStorage.getItem(PRESET_KEY)||'{}')}catch{return{}}}
+function _savePresets(p){try{localStorage.setItem(PRESET_KEY,JSON.stringify(p))}catch{}}
+const _fullText=(x)=>[x.accountNumber,x.accountName,x.rep,x.action,x.collapsibleInfo?.important,x.collapsibleInfo?.note,x.collapsibleInfo?.followup,x.collapsibleInfo?.managerNotes,x.collapsibleInfo?.address,x.collapsibleInfo?.nameLatest,x.collapsibleInfo?.nameMost,x.collapsibleInfo?.accountRep,x.collapsibleInfo?.intro,x.collapsibleInfo?.email,x.collapsibleInfo?.emailLatest,x.collapsibleInfo?.phone,x.collapsibleInfo?.actionMessage].filter(Boolean).join(' ').toLowerCase();
+const selected=()=>Store.get().accounts.find(x=>x.id===Store.get().selectedId);
+const norm=v=>String(v??'').replace(/\s+/g,' ').trim().toLowerCase();
+const esc=s=>String(s??'').replace(/\s+/g,' ').trim();
+const lower=v=>esc(v).toLowerCase();
+const setOptions=(el,values,allLabel,current)=>{el.innerHTML='';const all=document.createElement('option');all.value='';all.textContent=allLabel;el.append(all);for(const v of values){const o=document.createElement('option');o.value=v;o.textContent=v;if(v===current)o.selected=true;el.append(o)}};
+function applyFilters(){const s=Store.get();const q=s.filters.search.toLowerCase();const now=Date.now();const stale=CONFIG.staleDays*864e5;const rows=s.accounts.filter(x=>(!q||_fullText(x).includes(q))&&(!s.filters.rep||x.rep===s.filters.rep)&&(!s.filters.action||x.action===s.filters.action)&&(!s.filters.status||(s.filters.status==='help'&&x.hasHelp)||(s.filters.status==='stale'&&(!x.lastDate||now-x.lastDate.getTime()>stale))));Store.set({visibleAccounts:rows});UI.accounts(rows,s.selectedId);UI.leaderboard(rows);}
+function populateFilters(){const s=Store.get();const reps=[...new Set(s.accounts.map(x=>x.rep).filter(Boolean))].sort((a,b)=>a.localeCompare(b));const actions=[...new Set(s.accounts.map(x=>x.action).filter(Boolean))].sort((a,b)=>a.localeCompare(b));if(!reps.includes(s.filters.rep))s.filters.rep='';if(!actions.includes(s.filters.action))s.filters.action='';setOptions(UI.els.repFilter,reps,'All reps',s.filters.rep);setOptions(UI.els.actionFilter,actions,'All actions',s.filters.action);}
+// ── Differential sync: track last sync timestamp ──
+let _lastSyncTs=0;
+async function loadData(){if(reloadPromise)return reloadPromise;reloadPromise=(async()=>{UI.skeleton(6);const rows=await AccountService.loadAccounts(Store.get().scope?.reps);const scope=Store.get().scope;const scopedRows=scope?.reps?.size?rows.filter(a=>scope.reps.has(norm(a.rep))):rows;Store.set({accounts:AccountService.buildAccounts(scopedRows)});populateFilters();applyFilters();_lastSyncTs=Date.now();UI.startup('Preparing details','Tap an account to load its ACT activities.');UI.ready();UI.userReady()})().finally(()=>{reloadPromise=null});return reloadPromise;}
+const _historyScroll=new Map();
+function _historyEl(){return UI.els.activityList}
+function _followingHistory(){const el=_historyEl();return !el||el.scrollHeight-el.clientHeight-el.scrollTop<24}
+function _rememberHistoryScroll(accountNumber){const el=_historyEl();if(!accountNumber||!el)return;_historyScroll.set(accountNumber,{top:el.scrollTop,left:el.scrollLeft})}
+let _historyFilter='';
+function _applyHistoryFilter(){const el=_historyEl();if(!el)return;const q=_historyFilter.trim().toLowerCase();const rows=[...el.querySelectorAll('.activity')];let visible=0;rows.forEach(row=>{const show=!q||String(row.dataset.note||'').toLowerCase().includes(q);row.hidden=!show;if(show)visible++});const empty=el.querySelector('[data-note-filter-empty]');if(empty)empty.hidden=!(q&&!visible)}
+function _restoreHistoryScroll(accountNumber,follow){const el=_historyEl();if(!el)return;const snap=_historyScroll.get(accountNumber);const apply=()=>{el.scrollTop=follow||!snap?0:snap.top||0;el.scrollLeft=follow||!snap?0:snap.left||0;if(_historyFilter)_applyHistoryFilter()};apply();requestAnimationFrame(()=>{apply();requestAnimationFrame(apply)})}
+async function loadDetail(accountNumber){if(detailBusy||!accountNumber)return;const followHistory=_followingHistory();_rememberHistoryScroll(selected()?.accountNumber);detailBusy=true;UI.activityLoading(true);try{// Check cache first
+_mark('activity-cache-hit');const cached=_cacheGet(accountNumber);const account=selected();if(cached&&account&&account.accountNumber===accountNumber){account.activities=cached;UI.activities(account.activities);_restoreHistoryScroll(accountNumber,followHistory);_measure('activity-cache-hit','activity-cache-hit');detailBusy=false;UI.activityLoading(false);return}
+const rows=await AccountService.loadAccountActivities(accountNumber);_cacheSet(accountNumber,rows);if(account&&account.accountNumber===accountNumber){account.activities=rows;account.activityCount=rows.length;const last=rows.reduce((m,r)=>{const d=r.date;return(!m||d&&d>m)?d:m;},account.lastDate);if(last)account.lastDate=last;if(rows.some(r=>/help/i.test(`${r.type} ${r.action} ${r.note}`)))account.hasHelp=true}UI.activities(account?account.activities:[]);_restoreHistoryScroll(accountNumber,followHistory);UI.accounts(Store.get().visibleAccounts,Store.get().selectedId);UI.activityLoading(false)}finally{detailBusy=false;UI.activityLoading(false)}}
+function select(id){const previousAccount=selected()?.accountNumber;Store.set({selectedId:id});_rememberHistoryScroll(previousAccount);UI.account(selected());history.replaceState(null,'',`#account=${encodeURIComponent(id)}`);loadDetail(id);// Lazy-load account info only when expanded
+const details=document.querySelector('.account-info-details');if(details&&details.open)loadAccountInfo(id);}
+async function loadAccountInfo(accountNumber){if(!accountNumber)return;const followHistory=_followingHistory();_rememberHistoryScroll(accountNumber);try{const info=await AccountService.loadAccountInfo(accountNumber);const account=selected();if(account&&account.accountNumber===accountNumber){account.collapsibleInfo=info;UI.account(selected());_restoreHistoryScroll(accountNumber,followHistory)}}catch(error){console.error('Load account info failed',error)}}
+let _prefetchTimer=null;
+function _prefetchAccount(accountNumber){clearTimeout(_prefetchTimer);_prefetchTimer=setTimeout(()=>{if(!_cacheGet(accountNumber)){AccountService.loadAccountActivities(accountNumber).then(rows=>_cacheSet(accountNumber,rows)).catch(()=>{})}},150);}
+async function save(ev){ev.preventDefault();const x=selected();const message=UI.els.managerMessage.value.trim();const type=UI.els.responseType.value;if(!x||!message){UI.els.formStatus.textContent='Enter a manager message before saving.';return}const target=x.activities.find(a=>a.id);if(!target){UI.els.formStatus.textContent='This account has no ACT activity row to update.';return}UI.busy(true);UI.els.formStatus.textContent=type==='resolved'?'Closing issue and recording Manager Intervention…':'Updating the issue thread…';// Optimistic update
+const prevManagerNote=target.managerNote;const prevType=target.type;if(type==='note')target.managerNote=message;UI.activities(x.activities);try{if(type==='note'){const value=await AccountService.saveManagerNote(target,message,{type});target.managerNote=value}else{const rep=RosterService.findEmployee(Store.get().scope,x.rep);await IssueService.upsertResponse({account:x,activity:target,user:Store.get().user,message,close:type==='resolved',recipientEmail:rep?.email,recipientName:rep?.employee});}// Invalidate activity cache so next load fetches fresh data
+_activityCache.delete(x.accountNumber);UI.activities(x.activities);if(type!=='resolved')UI.els.managerMessage.value='';UI.els.formStatus.textContent=type==='resolved'?'Issue closed and Manager Intervention recorded.':'Issue updated successfully.';UI.toast(type==='resolved'?'Issue closed':'Issue updated',type==='resolved'?'The resolution was moved to the ACT fact row as a Manager Intervention.':'The same issue row was updated within the 24-hour window.','success')}catch(error){// Rollback on failure
+target.managerNote=prevManagerNote;target.type=prevType;UI.activities(x.activities);UI.els.formStatus.textContent=error.message;UI.toast('Save failed',error.message,'error')}finally{UI.busy(false)}}
+const SEEN_KEY='act.managerConsole.toasted.v1';
+const SEEN_LIMIT=200;
+function _seenIds(){try{const rows=JSON.parse(localStorage.getItem(SEEN_KEY)||'[]');return Array.isArray(rows)?rows:[]}catch{return[]}}
+const seenNotifications=new Set(_seenIds());
+function _rememberSeen(id){if(!id||seenNotifications.has(id))return;seenNotifications.add(id);try{const rows=[...seenNotifications].slice(-SEEN_LIMIT);localStorage.setItem(SEEN_KEY,JSON.stringify(rows));if(rows.length<seenNotifications.size){seenNotifications.clear();rows.forEach(x=>seenNotifications.add(x))}}catch{}}
+function notificationById(id){return Store.get().notifications.find(x=>x.cr714_actnotificationid===id);}
+async function openNotification(n){if(!n)return;if(n.cr714_accountnumber)select(n.cr714_accountnumber);UI.els.notificationDrawer.hidden=true;try{await NotificationService.markRead(n.cr714_actnotificationid)}catch(error){UI.toast('Could not mark read',error.message,'error');}}
+function showNotificationToast(n){const prefix=n.cr714_accountnumber?`Account ${n.cr714_accountnumber} — `:'';const actions=[];if(n.cr714_accountnumber)actions.push({label:'Open account',onClick:()=>openNotification(n)});actions.push({label:'Dismiss',onClick:()=>{NotificationService.markRead(n.cr714_actnotificationid).catch(error=>UI.toast('Could not mark read',error.message,'error'))}});UI.toast(n.cr714_title||'ACT update',`${prefix}${_notificationBody(n)}`,'info',actions);}
+const helpQueue=[];
+const _isHelp=n=>/help/i.test(String(n.cr714_type||''))||/help/i.test(String(n.cr714_title||''));
+const _notificationBody=n=>String(n.cr714_managerresponse||n.cr714_message||'').trim();
+function _showNextHelpRequest(){const next=helpQueue.shift();if(!next)return;requestAnimationFrame(()=>UI.showHelpModal(next.account,next.note,()=>_showNextHelpRequest()));}
+function handleNotifications(items){Store.set({notifications:items});UI.notifications(items);const current=new Set(items.map(n=>n.cr714_actnotificationid).filter(Boolean));[...seenNotifications].forEach(id=>{if(!current.has(id))seenNotifications.delete(id)});const fresh=items.filter(n=>n.cr714_actnotificationid&&!seenNotifications.has(n.cr714_actnotificationid)).reverse();fresh.slice(0,CONFIG.notification.alerts||3).forEach(n=>{_rememberSeen(n.cr714_actnotificationid);if(_isHelp(n)){helpQueue.push({account:n.cr714_accountnumber||'Unknown',note:_notificationBody(n)});if(!UI.els.helpModal||UI.els.helpModal.hidden)_showNextHelpRequest();}else{showNotificationToast(n);}});UI.status(`Live · ${items.length} unread`);}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()-_lastSyncTs>60000){loadData().catch(()=>{})}});
+function savePreset(name){const s=Store.get();const presets=_loadPresets();presets[name]={search:s.filters.search,rep:s.filters.rep,action:s.filters.action,status:s.filters.status};_savePresets(presets);UI.toast('Preset saved',`Filter preset "${name}" saved.`,'success');}
+function loadPreset(name){const presets=_loadPresets();const p=presets[name];if(!p)return;Store.get().filters.search=p.search;Store.get().filters.rep=p.rep;Store.get().filters.action=p.action;Store.get().filters.status=p.status;UI.els.searchInput.value=p.search;UI.els.repFilter.value=p.rep;UI.els.actionFilter.value=p.action;UI.els.statusFilter.value=p.status;applyFilters();}
+async function start(){UI.init();bind();try{UI.startup('Connecting securely','Signing in to Microsoft and preparing Dataverse…');const account=await AuthService.getAccount();Store.set({user:account});UI.user(account);UI.startup('Finding your team','Applying the Employee Information hierarchy automatically…');const employees=await RosterService.load();const scope=RosterService.resolveScope(employees,account);if(scope.unmatched)throw new Error('Your signed-in identity could not be matched to an active Employee Information row.');Store.set({employees,scope});UI.scope(scope);UI.skeleton(6);_mark('startup-load');const rows=await AccountService.loadAccounts(scope?.reps);const scopedRows=scope?.reps?.size?rows.filter(a=>scope.reps.has(norm(a.rep))):rows;Store.set({accounts:AccountService.buildAccounts(scopedRows)});populateFilters();applyFilters();const linked=decodeURIComponent((location.hash.match(/account=([^&]+)/i)||[])[1]||'');if(linked&&Store.get().visibleAccounts.some(a=>a.accountNumber===linked))select(linked);_measure('startup-load','startup-load');UI.startup('Preparing details','Tap an account to load its ACT activities.');UI.ready();UI.userReady();_lastSyncTs=Date.now();NotificationService.start(account.username,handleNotifications)}catch(error){console.error(error);UI.startup('Unable to load Manager Console',error.message||'An unexpected error occurred.');UI.toast('Startup failed',error.message,'error');}}
+function bind(){const e=UI.els;e.searchInput.addEventListener('input',()=>{Store.get().filters.search=e.searchInput.value;applyFilters()});e.statusFilter.addEventListener('change',()=>{Store.get().filters.status=e.statusFilter.value;applyFilters()});e.repFilter.addEventListener('change',()=>{Store.get().filters.rep=e.repFilter.value;applyFilters()});e.actionFilter.addEventListener('change',()=>{Store.get().filters.action=e.actionFilter.value;applyFilters()});if(e.historySearchInput)e.historySearchInput.addEventListener('input',()=>{_historyFilter=e.historySearchInput.value;_applyHistoryFilter()});e.accountList.addEventListener('click',ev=>{const button=ev.target.closest('[data-account]');if(button)select(button.dataset.account)});e.accountList.addEventListener('mouseover',ev=>{const button=ev.target.closest('[data-account]');if(button)_prefetchAccount(button.dataset.account)});e.refreshBtn.addEventListener('click',async()=>{UI.startup('Refreshing accounts…','Re-scanning only the Masonville accounts row from the ACT fact table.');try{await loadData();UI.toast('ACT refreshed','The queue now reflects the latest scoped activity.','success')}catch(error){UI.toast('Refresh failed',error.message,'error')}});e.userBtn.addEventListener('click',()=>AuthService.reconnect());e.managerForm.addEventListener('submit',save);e.openActBtn.addEventListener('click',async()=>{const x=selected();if(!x)return;const url=`${CONFIG.app.actUrl}#account=${encodeURIComponent(x.accountNumber)}`;try{await navigator.clipboard.writeText(url);UI.toast('ACT link copied',url,'success')}catch{UI.toast('ACT link',url,'info')}});e.notificationsBtn.addEventListener('click',()=>{e.notificationDrawer.hidden=!e.notificationDrawer.hidden});e.closeDrawerBtn.addEventListener('click',()=>{e.notificationDrawer.hidden=true});e.notificationList.addEventListener('click',async ev=>{const open=ev.target.closest('[data-notification-open]');const dismiss=ev.target.closest('[data-notification-dismiss]');if(open)await openNotification(notificationById(open.dataset.notificationOpen));if(dismiss)await NotificationService.dismiss(dismiss.dataset.notificationDismiss)});
+if(e.helpModalClose)e.helpModalClose.addEventListener('click',()=>UI.hideHelpModal());
+if(e.helpModalBackdrop)e.helpModalBackdrop.addEventListener('click',()=>UI.hideHelpModal());
+if(e.helpModalOpen)e.helpModalOpen.addEventListener('click',()=>{const acct=e.helpModalOpen.dataset.account;if(acct){UI.hideHelpModal();select(acct);}});// Lazy-load account info on details toggle
+const details=document.querySelector('.account-info-details');if(details)details.addEventListener('toggle',()=>{if(details.open){const x=selected();if(x&&!x.collapsibleInfo)loadAccountInfo(x.accountNumber)}});// Preset buttons (if present)
+const savePresetBtn=document.getElementById('savePresetBtn');if(savePresetBtn)savePresetBtn.addEventListener('click',()=>{const name=prompt('Preset name:');if(name)savePreset(name)});
+const loadPresetBtn=document.getElementById('loadPresetBtn');if(loadPresetBtn)loadPresetBtn.addEventListener('click',()=>{const presets=Object.keys(_loadPresets());if(!presets.length){UI.toast('No presets','Save a filter preset first.','info');return}const name=prompt(`Load preset (${presets.join(', ')}):`);if(name&&presets.includes(name))loadPreset(name)});
 }
-
-function populateFilters() {
-  const s = Store.get();
-  const reps = [...new Set(s.accounts.map(x => x.rep).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const actions = [...new Set(s.accounts.map(x => x.action).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  if (!reps.includes(s.filters.rep)) s.filters.rep = '';
-  if (!actions.includes(s.filters.action)) s.filters.action = '';
-  const setOptions = (el, values, allLabel, current) => {
-    el.innerHTML = '';
-    const all = document.createElement('option');
-    all.value = '';
-    all.textContent = allLabel;
-    el.append(all);
-    for (const v of values) {
-      const o = document.createElement('option');
-      o.value = v;
-      o.textContent = v;
-      if (v === current) o.selected = true;
-      el.append(o);
-    }
-  };
-  setOptions(UI.els.repFilter, reps, 'All reps', s.filters.rep);
-  setOptions(UI.els.actionFilter, actions, 'All actions', s.filters.action);
-}
-
-function select(id) {
-  Store.set({ selectedId: id });
-  applyFilters();
-  UI.account(selected());
-  history.replaceState(null, '', `#account=${encodeURIComponent(id)}`);
-}
-
-function notificationById(id) {
-  return Store.get().notifications.find(x => x.cr714_actnotificationid === id);
-}
-
-async function openNotification(n) {
-  if (!n) return;
-  if (n.cr714_accountnumber) select(n.cr714_accountnumber);
-  UI.els.notificationDrawer.hidden = true;
-  try {
-    await NotificationService.markRead(n.cr714_actnotificationid);
-  } catch (error) {
-    UI.toast('Could not mark read', error.message, 'error');
-  }
-}
-
-function showNotificationToast(n) {
-  const prefix = n.cr714_accountnumber ? `Account ${n.cr714_accountnumber} — ` : '';
-  UI.toast(n.cr714_title || 'ACT update', `${prefix}${n.cr714_message || ''}`, 'info', {
-    label: n.cr714_accountnumber ? 'Open account' : 'Open',
-    onClick: () => openNotification(n)
-  });
-}
-
-function handleNotifications(items) {
-  const firstPoll = seenNotifications.size === 0;
-  Store.set({ notifications: items });
-  UI.notifications(items);
-  const fresh = items.filter(n => !seenNotifications.has(n.cr714_actnotificationid));
-  items.forEach(n => seenNotifications.add(n.cr714_actnotificationid));
-  // A signed-in manager sees one toast for the newest pending item, then one per new arrival.
-  fresh.slice(0, firstPoll ? 1 : 3).forEach(showNotificationToast);
-}
-
-async function loadData() {
-  if (reloadPromise) return reloadPromise;
-  reloadPromise = (async () => {
-    UI.status('Syncing…');
-    const activities = await AccountService.loadActivities();
-    const scope = Store.get().scope;
-    const scopedActivities = scope?.reps?.size ? activities.filter(a => scope.reps.has(norm(a.rep))) : [];
-    const accounts = AccountService.buildAccounts(scopedActivities);
-    Store.set({ activities: scopedActivities, accounts });
-    populateFilters();
-    applyFilters();
-    const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
-    const target = hash.get('account');
-    select(accounts.some(x => x.id === target) ? target : accounts[0]?.id);
-    UI.status(`Synced ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
-  })().finally(() => {
-    reloadPromise = null;
-  });
-  return reloadPromise;
-}
-
-async function start() {
-  UI.init();
-  bind();
-  try {
-    UI.startup('Connecting securely', 'Signing in to Microsoft and preparing Dataverse…');
-    const account = await AuthService.getAccount();
-    Store.set({ user: account });
-    UI.user(account);
-
-    UI.startup('Finding your team', 'Applying the Employee Information hierarchy automatically…');
-    const employees = await RosterService.load();
-    const scope = RosterService.resolveScope(employees, account);
-    if (scope.unmatched) throw new Error('Your signed-in identity could not be matched to an active Employee Information row.');
-    Store.set({ employees, scope });
-    UI.scope(scope);
-
-    UI.startup('Loading ACT accounts', `Loading only the ${scope.role} hierarchy assigned to ${scope.displayName}…`);
-    await loadData();
-    UI.ready();
-
-    NotificationService.start(account.username, handleNotifications);
-  } catch (error) {
-    console.error(error);
-    UI.startup('Unable to load Manager Console', error.message || 'An unexpected error occurred.');
-    UI.toast('Startup failed', error.message, 'error');
-  }
-}
-
-function bind() {
-  const e = UI.els;
-
-  e.searchInput.addEventListener('input', () => {
-    Store.get().filters.search = e.searchInput.value;
-    applyFilters();
-  });
-  e.statusFilter.addEventListener('change', () => {
-    Store.get().filters.status = e.statusFilter.value;
-    applyFilters();
-  });
-  e.repFilter.addEventListener('change', () => {
-    Store.get().filters.rep = e.repFilter.value;
-    applyFilters();
-  });
-  e.actionFilter.addEventListener('change', () => {
-    Store.get().filters.action = e.actionFilter.value;
-    applyFilters();
-  });
-  e.accountList.addEventListener('click', ev => {
-    const button = ev.target.closest('[data-account]');
-    if (button) select(button.dataset.account);
-  });
-  e.refreshBtn.addEventListener('click', async () => {
-    try {
-      await loadData();
-      UI.toast('ACT refreshed', 'The console now reflects the latest scoped activity.', 'success');
-    } catch (error) {
-      UI.toast('Refresh failed', error.message, 'error');
-    }
-  });
-  e.userBtn.addEventListener('click', () => AuthService.reconnect());
-  e.managerForm.addEventListener('submit', save);
-  e.openActBtn.addEventListener('click', async () => {
-    const x = selected();
-    if (!x) return;
-    const url = `${CONFIG.app.actUrl}#account=${encodeURIComponent(x.accountNumber)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      UI.toast('ACT link copied', url, 'success');
-    } catch {
-      UI.toast('ACT link', url, 'info');
-    }
-  });
-  e.notificationsBtn.addEventListener('click', () => {
-    e.notificationDrawer.hidden = !e.notificationDrawer.hidden;
-  });
-  e.closeDrawerBtn.addEventListener('click', () => {
-    e.notificationDrawer.hidden = true;
-  });
-  e.notificationList.addEventListener('click', async ev => {
-    const open = ev.target.closest('[data-notification-open]');
-    const dismiss = ev.target.closest('[data-notification-dismiss]');
-    if (open) await openNotification(notificationById(open.dataset.notificationOpen));
-    if (dismiss) await NotificationService.dismiss(dismiss.dataset.notificationDismiss);
-  });
-}
-
-async function save(ev) {
-  ev.preventDefault();
-  const x = selected();
-  const message = UI.els.managerMessage.value.trim();
-  const type = UI.els.responseType.value;
-  if (!x || !message) {
-    UI.els.formStatus.textContent = 'Enter a manager message before saving.';
-    return;
-  }
-  const target = x.activities.find(a => a.id);
-  if (!target) {
-    UI.els.formStatus.textContent = 'This account has no ACT activity row to update.';
-    return;
-  }
-  UI.busy(true);
-  UI.els.formStatus.textContent = type === 'resolved'
-    ? 'Closing issue and recording Manager Intervention…'
-    : 'Updating the issue thread…';
-  try {
-    if (type === 'note') {
-      const value = await AccountService.saveManagerNote(target, message, { type });
-      target.managerNote = value;
-    } else {
-      const rep = RosterService.findEmployee(Store.get().scope, x.rep);
-      await IssueService.upsertResponse({
-        account: x,
-        activity: target,
-        user: Store.get().user,
-        message,
-        close: type === 'resolved',
-        recipientEmail: rep?.email,
-        recipientName: rep?.employee
-      });
-    }
-    UI.activities(x.activities);
-    if (type !== 'resolved') UI.els.managerMessage.value = '';
-    UI.els.formStatus.textContent = type === 'resolved'
-      ? 'Issue closed and Manager Intervention recorded.'
-      : 'Issue updated successfully.';
-    UI.toast(
-      type === 'resolved' ? 'Issue closed' : 'Issue updated',
-      type === 'resolved'
-        ? 'The resolution was moved to the ACT fact row as a Manager Intervention.'
-        : 'The same issue row was updated within the 24-hour window.',
-      'success'
-    );
-  } catch (error) {
-    UI.els.formStatus.textContent = error.message;
-    UI.toast('Save failed', error.message, 'error');
-  } finally {
-    UI.busy(false);
-  }
-}
-
 start();

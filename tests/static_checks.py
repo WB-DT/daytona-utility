@@ -42,7 +42,7 @@ assert not (root / 'Index.html').exists(), 'Index.html must not return: it colli
 html = (root / entry).read_text(encoding='utf-8')
 assert html.count('id="startup"') == 1
 assert html.count('id="toastRegion"') == 1
-assert 'type="module" src="assets/js/app.js"' in html
+assert 'type="module" src="assets/js/app.js' in html
 assert html.count('id="repFilter"') == 1
 assert html.count('id="actionFilter"') == 1
 assert html.count('assets/js/app.js') == 1
@@ -90,5 +90,20 @@ assert 'cr714_managernotes' in prerelease
 live = (root / 'ACT.html').read_text(encoding='utf-8')
 assert 'act-manager-console-notifications' not in live, 'ACT.html stays untouched until the prerelease is signed off'
 assert 'cr714_actnotifications' not in live
+
+# --- Staged-load follow-up features ------------------------------------------------
+app = (root / 'assets/js/app.js').read_text(encoding='utf-8')
+for token in ['_activityCache', 'CACHE_TTL', '_prefetchAccount', 'mouseover', 'prevManagerNote', 'visibilitychange', '_loadPresets', '_savePresets', 'savePreset', 'loadPreset', '_fullText', '_mark', '_measure', 'activityCount', 'skeleton']:
+    assert token in app, f'missing staged-load feature: {token}'
+
+ui = (root / 'assets/js/ui.js').read_text(encoding='utf-8')
+for token in ['activity-badge', 'skeleton', 'skeleton-pulse']:
+    assert token in ui or token in (root / 'assets/css/accounts.css').read_text(encoding='utf-8'), f'missing UI feature: {token}'
+
+html = (root / entry).read_text(encoding='utf-8')
+assert 'serviceWorker' in html, 'service worker unregistration must be in console HTML'
+
+# --- Node-based staged-logic test ------------------------------------------------
+assert (root / 'tests/staged-logic.mjs').is_file(), 'staged-logic.mjs node test must exist'
 
 print('Static checks passed')

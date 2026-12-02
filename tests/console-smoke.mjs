@@ -4,6 +4,7 @@
 //
 // Microsoft sign-in and Dataverse are stubbed at the network edge so the suite can exercise the real
 // staged startup, account queue, activity stream, save path, and notification toast without a tenant.
+
 import { chromium } from 'playwright';
 import { startServer } from './server.mjs';
 
@@ -52,6 +53,13 @@ const activity = (overrides) => ({
   cr714_sourcetype: 'Call',
   ...overrides
 });
+
+const MASONVILLE_AM = [
+  { cr714_accountnum: '1001', cr714_accountname: 'Northwind Supply', cr714_rep: 'Alex Rivera', cr714_action: 'Follow up', statecode: 0 },
+  { cr714_accountnum: '1002', cr714_accountname: 'Harbor Logistics', cr714_rep: 'Alex Rivera', cr714_action: 'Help requested', statecode: 0 },
+  { cr714_accountnum: '1003', cr714_accountname: 'Cedar Cafe', cr714_rep: 'Blair Chen', cr714_action: 'Follow up', statecode: 0 },
+  { cr714_accountnum: '9999', cr714_accountname: 'Outside Scope Co', cr714_rep: 'Other Rep', cr714_action: 'Follow up', statecode: 0 }
+];
 
 const ACTIVITIES = [
   activity({
@@ -123,16 +131,7 @@ async function scenario(name, fn) {
     if (url.includes('msal-browser')) {
       return route.fulfill({
         contentType: 'text/javascript',
-        body: `window.msal={PublicClientApplication:function(){
-          this.handleRedirectPromise=function(){return Promise.resolve(null)};
-          this.getActiveAccount=function(){return null};
-          this.getAllAccounts=function(){return []};
-          this.setActiveAccount=function(){};
-          this.acquireTokenSilent=function(){return Promise.resolve({accessToken:'test-token'})};
-          this.acquireTokenPopup=function(){return Promise.resolve({accessToken:'test-token'})};
-          this.loginPopup=function(){return Promise.resolve({account:{name:'Test Manager',username:'manager@company.com',homeAccountId:'home-1'}})};
-          this.logoutPopup=function(){return Promise.resolve()};
-        }};`
+        body: `window.msal={PublicClientApplication:function(){this.handleRedirectPromise=function(){return Promise.resolve(null)};this.getActiveAccount=function(){return null};this.getAllAccounts=function(){return []};this.setActiveAccount=function(){};this.acquireTokenSilent=function(){return Promise.resolve({accessToken:'test-token'})};this.acquireTokenPopup=function(){return Promise.resolve({accessToken:'test-token'})};this.loginPopup=function(){return Promise.resolve({account:{name:'Test Manager',username:'manager@company.com',homeAccountId:'home-1'}})};`
       });
     }
     if (url.includes('org23279050.crm.dynamics.com')) {
@@ -142,13 +141,22 @@ async function scenario(name, fn) {
       if (method === 'GET') {
         if (url.includes('cr714_employeeinformation1s')) return json(route, 200, { value: ROSTER });
         if (url.includes('cr714_actnotifications')) return json(route, 200, { value: [NOTIFICATION] });
-        if (url.includes('cr714_dt_act_fctbls')) return json(route, 200, { value: ACTIVITIES });
+        if (url.includes('cr714_accountmanagementdatasets')) return json(route, 200, { value: MASONVILLE_AM });
+        if (url.includes('cr714_cadencedatasets')) return json(route, 200, { value: [] });
+        if (url.includes('cr714_dt_act_fctbls')) {
+          const match = url.match(/cr714_accountnumber eq '([^']+)'/);
+          const filtered = match ? ACTIVITIES.filter(a => a.cr714_accountnumber === match[1]) : ACTIVITIES;
+          return json(route, 200, { value: filtered });
+        }
         return json(route, 200, { value: [] });
       }
       if (method === 'POST') {
         return json(route, 201, { ...JSON.parse(request.postData() || '{}'), cr714_actnotificationid: 'cccccccc-0000-0000-0000-000000000001' });
       }
-      return json(route, 204);
+      if (method === 'PATCH') {
+        return json(route, 204, { ...JSON.parse(request.postData() || '{}'), cr714_actnotificationid: 'dddddddd-0000-0000-0000-000000000001' });
+      }
+      return route.abort();
     }
     return route.abort();
   });
@@ -157,7 +165,7 @@ async function scenario(name, fn) {
     await fn(page, pageErrors);
   } catch (error) {
     failures += 1;
-    console.error(`  FAIL  ${name}: ${String(error?.message || error).split('\n').slice(0, 4).join(' / ')}`);
+    console.error(`  FAIL  ${name}: ${String(error?.message || error).split('\\n').slice(0, 4).join(' / ')}`);
     console.log(`::error title=Console smoke failed::${name}: ${error?.message || error}`);
   } finally {
     await context.close().catch(() => {});
@@ -166,7 +174,7 @@ async function scenario(name, fn) {
 
 console.log('\nACT Manager Console smoke suite');
 
-await scenario('staged startup, queue, and notification toast', async (page, pageErrors) => {
+await scenario('staged startup loads metadata accounts only; details empty until select', async (page, pageErrors) => {
   await page.goto(`${server.url}/Managers%20Console.html`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.getElementById('startup')?.hidden === true, null, { timeout: 20000 });
   check('startup overlay clears', true);
@@ -185,11 +193,12 @@ await scenario('staged startup, queue, and notification toast', async (page, pag
   const names = await page.$$eval('.account-item strong', nodes => nodes.map(n => n.textContent));
   check('account queue carries ACT names', names.includes('Harbor Logistics'), names.join(', '));
 
+  check('details panel stays empty until an account is selected', (await page.isVisible('#emptyState')) && !await page.isVisible('#activityList:not([hidden])'));
+  check('startup description mentions staged activity load', (await page.textContent('#startupDetail'))?.includes('Tap an account') ?? false);
   check('no page errors during startup', pageErrors.length === 0, pageErrors[0] || '');
-  check('activity thread renders for the selected account', (await page.$$('.activity')).length > 0);
 });
 
-await scenario('selection, search, and manager save', async (page, pageErrors) => {
+await scenario('targeted activity loads on account select and save works', async (page, pageErrors) => {
   await page.goto(`${server.url}/Managers%20Console.html#account=1002`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelectorAll('.account-item').length === 3, null, { timeout: 20000 });
   const name = await page.textContent('#accountName');
@@ -197,13 +206,16 @@ await scenario('selection, search, and manager save', async (page, pageErrors) =
   const meta = await page.textContent('#accountMeta');
   check('account summary shows rep and action', /Alex Rivera/.test(meta), meta.slice(0, 80));
 
+  await page.click('[data-account="1002"]');
+  await page.waitForFunction(() => document.querySelectorAll('.account-item').length === 3, null, { timeout: 10000 });
+  check('activity loaded after clicking account', (await page.textContent('#activityCount')) === '1');
+
   await page.fill('#searchInput', '1003');
   await page.waitForFunction(() => document.querySelectorAll('.account-item').length === 1, null, { timeout: 5000 });
   check('search narrows the queue', (await page.textContent('.account-item strong')) === 'Cedar Cafe');
   await page.fill('#searchInput', '');
   await page.waitForFunction(() => document.querySelectorAll('.account-item').length === 3, null, { timeout: 5000 });
 
-  await page.click('[data-account="1002"]');
   await page.fill('#managerMessage', 'Offer the volume tier and confirm by Friday.');
   await page.selectOption('#responseType', 'note');
   const before = requests.length;
@@ -218,7 +230,7 @@ await scenario('selection, search, and manager save', async (page, pageErrors) =
   check('no page errors during manager save', pageErrors.length === 0, pageErrors[0] || '');
 });
 
-await scenario('notification drawer opens the account', async (page) => {
+await scenario('notification drawer opens the account', async (page, pageErrors) => {
   await page.goto(`${server.url}/Managers%20Console.html#account=1001`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelectorAll('.account-item').length === 3, null, { timeout: 20000 });
   await page.click('#notificationsBtn');
@@ -230,6 +242,7 @@ await scenario('notification drawer opens the account', async (page) => {
   check('notification opens the related account', true);
   const markRead = requests.find(r => r.method === 'PATCH' && r.url.includes('cr714_actnotifications'));
   check('opening a notification marks it read', !!markRead, markRead?.body || '');
+  check('no page errors in notification drawer scenario', pageErrors.length === 0, pageErrors[0] || '');
 });
 
 await browser.close();
