@@ -4839,10 +4839,15 @@ iframe[loading="lazy"]{content-visibility:auto}
         const count = document.getElementById("masonville-queue-count");
         if (count) count.textContent = String(items.length);
         if (pill) {
-            pill.classList.toggle("mvq-ok", items.length === 0);
-            pill.classList.toggle("mvq-warn", items.length > 0 && items.length < 25);
-            pill.classList.toggle("mvq-danger", items.length >= 25);
-            pill.title = items.length ? `${items.length} Masonville update(s) waiting for delivery. Click for details.` : "Masonville delivery queue is clear.";
+            const activelySending = mvQueueProcessing || items.some(item => item.status === "Sending");
+            pill.classList.toggle("mvq-ok", items.length === 0 && !activelySending);
+            pill.classList.toggle("mvq-warn", activelySending || (items.length > 0 && items.length < 25));
+            pill.classList.toggle("mvq-danger", !activelySending && items.length >= 25);
+            const icon = pill.querySelector("i");
+            const label = pill.querySelector("span:not(#masonville-queue-count)");
+            if (icon) icon.className = activelySending ? "fas fa-arrows-rotate fa-spin" : "fas fa-cloud-arrow-up";
+            if (label) label.textContent = activelySending ? "Sending to Masonville" : "Masonville";
+            pill.title = activelySending ? `Actively sending ${items.length} Masonville update${items.length === 1 ? "" : "s"}.` : (items.length ? `${items.length} Masonville update(s) waiting for delivery. Click for details.` : "Masonville delivery queue is clear.");
         }
         return items;
     }
@@ -5056,6 +5061,7 @@ iframe[loading="lazy"]{content-visibility:auto}
     window.processMasonvilleQueue = async function(options = {}) {
         if (mvQueueProcessing || !navigator.onLine) return;
         mvQueueProcessing = true;
+        await mvRefreshBackupAndStatus();
         let delivered = 0;
         try {
             const now = Date.now();
@@ -16081,45 +16087,57 @@ img,svg,canvas,video,iframe,table{max-width:100%}
  function install(){const original=window.performSelect;if(typeof original!=='function'||original.__actClickEnrichmentBackfill)return false;const wrapped=async function(id){const result=await original.apply(this,arguments);try{await enrich(id)}catch(e){console.warn('Silent account search enrichment skipped',e)}return result};wrapped.__actClickEnrichmentBackfill=true;window.performSelect=wrapped;return true}if(!install()){let n=0,t=setInterval(()=>{if(install()||++n>40)clearInterval(t)},250)}
 })();
 </script>
-<script id="act-full-history-remote-search-v1">
+<script id="act-full-history-remote-search-v2">
 (function(){
- if(window.__ACT_FULL_HISTORY_REMOTE_SEARCH_V1__)return;window.__ACT_FULL_HISTORY_REMOTE_SEARCH_V1__=true;
- const ENDPOINT='cr714_dt_act_fctbls';
- const cache=window.__actRemoteHistoryMatches=new Map();
- let timer=0,sequence=0,lastRequested='';
- const clean=v=>String(v||'').trim().toLowerCase();
- const escapeOData=v=>String(v||'').replace(/'/g,"''");
+ if(window.__ACT_FULL_HISTORY_REMOTE_SEARCH_V2__)return;window.__ACT_FULL_HISTORY_REMOTE_SEARCH_V2__=true;
+ const FACT_ENDPOINT='cr714_dt_act_fctbls',D365='https://wbmasonco.crm.dynamics.com/api/data/v9.2';
+ const cache=window.__actRemoteHistoryMatches=new Map();let timer=0,sequence=0,lastRequested='';
+ const clean=v=>String(v||'').trim().toLowerCase(),escapeOData=v=>String(v||'').replace(/'/g,"''"),guid=v=>String(v||'').replace(/[{}]/g,'').toLowerCase();
+ const assigned=()=>new Set((window.allRecords||allRecords||[]).map(r=>String(r.cr714_id||r.cr714_accountnum||'')).filter(Boolean));
  const trimCache=()=>{while(cache.size>20)cache.delete(cache.keys().next().value)};
- async function fetchMatches(term,requestSequence){
-  const assigned=new Set((window.allRecords||allRecords||[]).map(r=>String(r.cr714_id||r.cr714_accountnum||'')).filter(Boolean));
-  if(!assigned.size)return new Set();
-  const safe=escapeOData(term);
-  const fields=['cr714_notetext','cr714_notetextraw','cr714_emailbody','cr714_emailsubject'];
-  const filter='('+fields.map(field=>`contains(${field},'${safe}')`).join(' or ')+')';
-  let url=`${DATAVERSE_URL}/${ENDPOINT}?$select=cr714_accountnumber&$filter=${encodeURIComponent(filter)}&$top=5000`,matches=new Set(),pages=0;
-  while(url&&pages++<10){
-   const response=await window.actAuthorizedFetch(url,{headers:{Accept:'application/json'}},'https://org23279050.crm.dynamics.com/user_impersonation',false);
-   if(!response.ok)throw new Error(`History search failed (${response.status})`);
-   const data=await response.json();
-   for(const row of data.value||[]){const id=String(row.cr714_accountnumber||'');if(assigned.has(id))matches.add(id)}
-   url=data['@odata.nextLink']||'';
-   if(requestSequence!==sequence)return null;
-  }
-  return matches;
+ async function json(url,scope){const response=await window.actAuthorizedFetch(url,{headers:{Accept:'application/json','Prefer':'odata.include-annotations="OData.Community.Display.V1.FormattedValue"'}},scope,false);if(!response.ok)throw Error(`History search failed (${response.status})`);return response.json()}
+ async function factMatches(term,allowed,requestSequence){
+  const safe=escapeOData(term),fields=['cr714_notetext','cr714_notetextraw','cr714_emailbody','cr714_emailsubject'];
+  let url=`${DATAVERSE_URL}/${FACT_ENDPOINT}?$select=cr714_accountnumber&$filter=${encodeURIComponent('('+fields.map(field=>`contains(${field},'${safe}')`).join(' or ')+')')}&$top=5000`,matches=new Set(),pages=0;
+  while(url&&pages++<10){const data=await json(url,'https://org23279050.crm.dynamics.com/user_impersonation');for(const row of data.value||[]){const id=String(row.cr714_accountnumber||'');if(allowed.has(id))matches.add(id)}url=data['@odata.nextLink']||'';if(requestSequence!==sequence)return null}return matches
  }
- window.__actScheduleRemoteHistorySearch=function(raw){
-  const term=clean(raw);clearTimeout(timer);
-  if(term.length<3){lastRequested='';return}
-  if(cache.has(term)||term===lastRequested)return;
-  timer=setTimeout(async()=>{
-   const requestSequence=++sequence;lastRequested=term;
-   try{
-    const matches=await fetchMatches(term,requestSequence);if(!matches||requestSequence!==sequence)return;
-    cache.set(term,matches);trimCache();
-    if(clean(document.getElementById('search-bar')?.value)===term)window.filterAndSortGallery?.(true);
-   }catch(error){lastRequested='';console.warn('Silent unloaded-history search skipped',error)}
-  },350);
- };
+ async function dynamicsMatches(term,allowed,requestSequence){
+  const safe=escapeOData(term),textFilter=`contains(subject,'${safe}') or contains(description,'${safe}')`;
+  let url=`${D365}/activitypointers?$select=activityid,subject,description,_regardingobjectid_value&$filter=${encodeURIComponent('('+textFilter+')')}&$top=5000`,regarding=new Set(),pages=0;
+  while(url&&pages++<6){const data=await json(url,'https://wbmasonco.crm.dynamics.com/user_impersonation');for(const row of data.value||[]){const id=guid(row._regardingobjectid_value);if(id)regarding.add(id)}url=data['@odata.nextLink']||'';if(requestSequence!==sequence)return null}
+  const ids=[...regarding],matches=new Set();
+  for(let i=0;i<ids.length;i+=40){const chunk=ids.slice(i,i+40),filter=chunk.map(id=>`accountid eq ${id}`).join(' or ');const data=await json(`${D365}/accounts?$select=accountid,accountnumber&$filter=${encodeURIComponent(filter)}&$top=5000`,'https://wbmasonco.crm.dynamics.com/user_impersonation');for(const row of data.value||[]){const account=String(row.accountnumber||'');if(allowed.has(account))matches.add(account)}if(requestSequence!==sequence)return null}
+  return matches
+ }
+ async function fetchMatches(term,requestSequence){const allowed=assigned();if(!allowed.size)return new Set();const results=await Promise.allSettled([factMatches(term,allowed,requestSequence),dynamicsMatches(term,allowed,requestSequence)]);if(requestSequence!==sequence)return null;const matches=new Set();for(const result of results)if(result.status==='fulfilled'&&result.value)for(const id of result.value)matches.add(id);if(results.every(result=>result.status==='rejected'))throw results[0].reason;return matches}
+ window.__actScheduleRemoteHistorySearch=function(raw){const term=clean(raw);clearTimeout(timer);if(term.length<3){lastRequested='';return}if(cache.has(term)||term===lastRequested)return;timer=setTimeout(async()=>{const requestSequence=++sequence;lastRequested=term;try{const matches=await fetchMatches(term,requestSequence);if(!matches||requestSequence!==sequence)return;cache.set(term,matches);trimCache();if(clean(document.getElementById('search-bar')?.value)===term)window.filterAndSortGallery?.(true)}catch(error){lastRequested='';console.warn('Silent full timeline search skipped',error)}},350)};
+})();
+</script>
+<style id="act-history-scroll-anchor-fix-v1">
+#ar-history-feed,#qb-notes-preview{overflow-anchor:none!important;scroll-behavior:auto!important}
+#ar-history-feed .tlcard,#qb-notes-preview .tlcard{overflow-anchor:none!important}
+</style>
+<script id="act-history-scroll-anchor-fix-v1">
+(function(){
+ if(window.__ACT_HISTORY_SCROLL_ANCHOR_FIX_V1__)return;window.__ACT_HISTORY_SCROLL_ANCHOR_FIX_V1__=true;
+ const scrollerFor=node=>node?.closest?.('#ar-history-feed,#qb-notes-preview');
+ document.addEventListener('pointerdown',event=>{
+  const button=event.target.closest?.('.tlnote-expand');if(!button)return;
+  const scroller=scrollerFor(button);if(!scroller)return;
+  button.__actScrollAnchor={top:button.getBoundingClientRect().top,scrollTop:scroller.scrollTop,scroller};
+ },true);
+ document.addEventListener('click',event=>{
+  const button=event.target.closest?.('.tlnote-expand');if(!button)return;
+  const saved=button.__actScrollAnchor||(()=>{const scroller=scrollerFor(button);return scroller?{top:button.getBoundingClientRect().top,scrollTop:scroller.scrollTop,scroller}:null})();
+  if(!saved)return;
+  const restore=()=>{
+   if(!button.isConnected||!saved.scroller.isConnected)return;
+   const delta=button.getBoundingClientRect().top-saved.top;
+   const target=Math.max(0,Math.min(saved.scroller.scrollHeight-saved.scroller.clientHeight,saved.scrollTop+delta));
+   if(Math.abs(saved.scroller.scrollTop-target)>1)saved.scroller.scrollTop=target;
+  };
+  queueMicrotask(restore);requestAnimationFrame(()=>{restore();requestAnimationFrame(restore)});setTimeout(restore,80);
+ },true);
 })();
 </script>
 </body>
