@@ -1334,13 +1334,26 @@ function extractGroupWithTag(wfNotes) {
   const m = String(wfNotes || "").match(/\[GroupWith:(\d{4}-\d{2}-\d{2})\]/i);
   return m ? m[1] : "";
 }
+function extractCancelledDatesTag(wfNotes) {
+  const m = String(wfNotes || "").match(/\[CancelledDates:([0-9,-]+)\]/i);
+  return m ? m[1].split(",").map(s => s.trim()).filter(validCalendarIso) : [];
+}
 function stripGroupWithTag(wfNotes) {
-  return String(wfNotes || "").replace(/\s*\[GroupWith:\d{4}-\d{2}-\d{2}\]/gi, "").trim();
+  return String(wfNotes || "")
+    .replace(/\s*\[GroupWith:\d{4}-\d{2}-\d{2}\]/gi, "")
+    .replace(/\s*\[CancelledDates:[0-9,-]+\]/gi, "")
+    .trim();
 }
 function injectGroupWithTag(wfNotes, groupDate) {
   const clean = stripGroupWithTag(wfNotes);
   if (!groupDate) return clean;
   return clean ? `${clean}\n[GroupWith:${groupDate}]` : `[GroupWith:${groupDate}]`;
+}
+function injectCancelledDatesTag(wfNotes, cancelledDates) {
+  const clean = String(wfNotes || "").replace(/\s*\[CancelledDates:[0-9,-]+\]/gi, "").trim();
+  const valid = [...new Set((cancelledDates || []).filter(validCalendarIso))].sort();
+  if (!valid.length) return clean;
+  return clean ? `${clean}\n[CancelledDates:${valid.join(",")}]` : `[CancelledDates:${valid.join(",")}]`;
 }
 
 function recalculateAfterDedupe() {
@@ -1953,7 +1966,8 @@ async function pullFromDataverse(silent = false, options = {}) {
       }));
       const isCancelled = r.cr714_cancelledrequest === 1 || r.cr714_cancelledrequest === true || String(r.cr714_cancelledrequest).toLowerCase() === "true";
       const isCompleted = r.cr714_completed === 1 || r.cr714_completed === true || String(r.cr714_completed).toLowerCase() === "true";
-      dates.forEach((d, idx) => newRecords.push({ rid:`${baseRid}-${idx}`, dvId, familyDvIds, familyRequestIds, familySourceRows, rawRequestBody:r.cr714_requestnotes??"", rawWorkforceBody:r.cr714_wfnotes??"", overlapFamilySize:familyDvIds.length, date:d, empId:matchedEmp.id, type:mappedType,
+      const taggedCancelledDates = extractCancelledDatesTag(wfNotesVal);
+      dates.forEach((d, idx) => newRecords.push({ rid:`${baseRid}-${idx}`, dvId, familyDvIds, familyRequestIds, familySourceRows, rawRequestBody:r.cr714_requestnotes??"", rawWorkforceBody:r.cr714_wfnotes??"", overlapFamilySize:familyDvIds.length, date:d, empId:matchedEmp.id, type:mappedType, cancelledDates: taggedCancelledDates,
         hours:allocatedHoursForDay(d, idx),
         requestHoursTotal:requestHours, allocatedHoursTotal, workingDayCount, hoursWorked, hoursOwed,
         sourceStartDate:requestDateChoice.start,sourceEndDate:requestDateChoice.end,requestStartDate:requestDateChoice.start,requestEndDate:requestDateChoice.end,parsedDisplayRange:[...dates],notes:fullNotes, wfNotes:wfNotesVal, mgrNotes:mgrNotesVal, managerApproval: String(r["cr714_managerapproval@OData.Community.Display.V1.FormattedValue"] || r.cr714_managerapproval || "").trim(), deptHead: String(r.cr714_headofdepartment || "").trim(),
@@ -1968,7 +1982,7 @@ async function pullFromDataverse(silent = false, options = {}) {
         attendanceMatched:!!attendance, attendanceId:attendance?.attendanceId || "",
         attendanceLeaveType:attendance?.leaveType || "", attendanceNotes:attendance?.notes || "", csrAttendanceTracker:r.cr714_csrattendancetracker || (attendance?.rawRow ? csrAttendanceSnapshot(attendance.rawRow) : ""), rawLeaveType:String(r.cr714_leavetype||""), calendarTypeSource:"cr714_leavetype",
         submittedOn: r.createdon || new Date().toISOString(),
-        waived:false, cancelled:isCancelled || cancelledDvIds.has(dvId), completed:isCompleted, source:"dataverse" }));
+        waived:false, cancelled:isCancelled || cancelledDvIds.has(dvId) || taggedCancelledDates.includes(d), completed:isCompleted, source:"dataverse" }));
 
       if (r.cr714_makeuptime || String(r.cr714_leavetype || "").toLowerCase().includes("make up")) {
         // The form stamps the authoritative make-up schedule into Request Notes.
@@ -2097,6 +2111,43 @@ async function pullFromDataverse(silent = false, options = {}) {
   closeModal();
   render();
   toast("Request cancelled");
+}
+
+  async function toggleCancelSingleDay(rid) {
+  const target = S.records.find(r => r.rid === rid);
+  if (!target) return;
+  const family = calendarRequestFamily(target);
+  const existing = new Set(extractCancelledDatesTag(target.rawWorkforceBody || target.wfNotes || ""));
+  const wasCancelled = existing.has(target.date) || target.cancelled;
+
+  if (wasCancelled) existing.delete(target.date);
+  else existing.add(target.date);
+
+  const updatedDates = [...existing].sort();
+  const groupWith = target.groupWithDate || extractGroupWithTag(target.rawWorkforceBody || target.wfNotes || "");
+  const cleanNotes = stripGroupWithTag(target.rawWorkforceBody || target.wfNotes || "");
+  const newWfNotes = injectCancelledDatesTag(injectGroupWithTag(cleanNotes, groupWith), updatedDates);
+
+  try {
+    const familyIds = [...new Set((target.familyDvIds?.length ? target.familyDvIds : [target.dvId]).filter(Boolean))];
+    if (!familyIds.length) throw new Error("Dataverse record ID is missing.");
+    await Promise.all(familyIds.map(id => patchDataverseRecord(id, { cr714_wfnotes: newWfNotes })));
+
+    family.forEach(r => {
+      r.rawWorkforceBody = newWfNotes;
+      r.wfNotes = cleanNotes;
+      r.cancelledDates = updatedDates;
+      if (r.date === target.date) r.cancelled = !wasCancelled;
+    });
+
+    save();
+    backModal();
+    render();
+    toast(wasCancelled ? `Restored ${fmt(target.date)}` : `Cancelled ${fmt(target.date)} only`);
+  } catch (err) {
+    console.error(err);
+    toast("Single-day cancel failed: " + err.message);
+  }
 }
 
   async function toggleCancelRecord(rid){
@@ -4346,11 +4397,13 @@ function recordModal(rid,presetDate){
 
   // Inject dynamic footer
 
-  // Inject dynamic footer with Admin Reminder Button
+  // Inject dynamic footer with Admin Reminder & Single-Day Cancel Buttons
+  const isMultiDay = rid && calendarRequestFamily(r).length > 1;
+  const cancelDayBtn = isMultiDay ? `<button class="btn ghost" id="mDelDay" style="color:var(--red);">${r.cancelled ? "Restore this day" : "Cancel this day"}</button>` : "";
   const remindBtn = (rid && isPending && isAppAdmin()) ? `<button class="btn ghost" id="mRemind" style="color:var(--orange);"><i class="fa-solid fa-bell"></i> Send Reminder</button>` : "";
   const footerHtml = `
     <div class="mfoot">
-      ${rid ? `<div style="margin-right:auto; display:flex; gap:8px;"><button class="btn ghost" id="mDel">Cancel request</button>${remindBtn}</div>` : `<span class="small muted right" style="margin-right:auto">Tip: for an occurrence type you can create a make-up agreement after saving.</span>`}
+      ${rid ? `<div style="margin-right:auto; display:flex; gap:8px;">${cancelDayBtn}<button class="btn ghost" id="mDel">${isMultiDay ? (r.cancelled ? "Restore whole request" : "Cancel whole request") : "Cancel request"}</button>${remindBtn}</div>` : `<span class="small muted right" style="margin-right:auto">Tip: for an occurrence type you can create a make-up agreement after saving.</span>`}
       <button class="btn ghost" onclick="closeModal()" style="pointer-events:auto;">Close</button>
       <button class="btn" id="mSave">Save</button>
     </div>
@@ -4415,8 +4468,13 @@ function recordModal(rid,presetDate){
   if (rid) {
     const targetRec = S.records.find(x => x.rid === rid);
     const isCancelled = targetRec?.cancelled;
+    if ($("#mDelDay")) {
+      $("#mDelDay").onclick = () => toggleCancelSingleDay(rid);
+    }
     if ($("#mDel")) {
-      $("#mDel").textContent = isCancelled ? "Restore request" : "Cancel request";
+      $("#mDel").textContent = isMultiDay
+        ? (isCancelled ? "Restore whole request" : "Cancel whole request")
+        : (isCancelled ? "Restore request" : "Cancel request");
       $("#mDel").className = "btn ghost";
       $("#mDel").onclick = () => toggleCancelRecord(rid);
     }
@@ -4614,7 +4672,8 @@ function recordModal(rid,presetDate){
     let notes = $("#mNotes").value.trim();
     const cleanWfNotes = stripGroupWithTag($("#mWfNotes").value.trim());
     const groupWithDate = $("#mGroupOcc") ? $("#mGroupOcc").value : "";
-    const wfNotesForDv = injectGroupWithTag(cleanWfNotes, groupWithDate);
+    const existingCancelledDates = rid ? extractCancelledDatesTag(r.rawWorkforceBody || r.wfNotes || "") : [];
+    const wfNotesForDv = injectCancelledDatesTag(injectGroupWithTag(cleanWfNotes, groupWithDate), existingCancelledDates);
     const partialShift = $("#mPartial").value.trim();
     const shiftTrade = type === "Shift Trade" ? ($("#mShiftTrade")?.value || "").trim() : "";
     const fmla = $("#mFmla").checked;
@@ -5646,6 +5705,10 @@ function renderCancellations(){
 async function restoreCancelledRecord(rid){
   const target=(S.records||[]).find(r=>r.rid===rid);
   if(!target)return;
+  const tagged = extractCancelledDatesTag(target.rawWorkforceBody || target.wfNotes || "");
+  if (tagged.includes(target.date)) {
+    return toggleCancelSingleDay(rid);
+  }
   try{
     const familyIds=[...new Set((target.familyDvIds?.length?target.familyDvIds:[target.dvId]).filter(Boolean))];
     if(familyIds.length)await Promise.all(familyIds.map(id=>patchDataverseRecord(id,{cr714_cancelledrequest:false})));
