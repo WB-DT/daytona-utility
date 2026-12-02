@@ -95,8 +95,9 @@ function prune() {
   const now = Date.now();
   let changed = false;
   for (const [key, draft] of Object.entries(store.drafts)) {
-    const end = periodEnd(draft?.period) || ((draft?.updatedAt || 0) + 45 * 86400000);
-    if (end < now) { delete store.drafts[key]; changed = true; }
+    const base = Math.max(Number(draft?.updatedAt || 0), periodEnd(draft?.period) || 0);
+    const end = base ? base + 45 * 86400000 : 0;
+    if (end && end < now) { delete store.drafts[key]; changed = true; }
   }
   for (const [key, record] of Object.entries(store.submitted)) {
     const end = periodEnd(record?.period) || ((record?.at || 0) + 45 * 86400000);
