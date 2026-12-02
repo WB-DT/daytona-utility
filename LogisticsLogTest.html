@@ -1612,6 +1612,38 @@ function nightShiftPatchDiff(scheduleRow,payload){
   if(nightShiftScheduleIsActive(scheduleRow)!==payload.cr714_active)patch.cr714_active=payload.cr714_active;
   return patch;
 }
+
+async function patchLinkedNightShiftScheduleOnSave(timeOffId,fields){
+  const linkedId=cleanNightShiftId(timeOffId);if(!linkedId)throw new Error("Time Off row ID is missing for the Night Shift Schedule patch.");
+  const token=await getDataverseToken();if(!token)throw new Error("Authentication missing for Night Shift Schedule patch.");
+  const headers={Authorization:`Bearer ${token}`,Accept:"application/json",Prefer:'odata.include-annotations="OData.Community.Display.V1.FormattedValue",odata.maxpagesize=5000'};
+  const select="cr714_night_shift_scheduleid,cr714_timeofflogid,cr714_date,cr714_manageronduty,cr714_manageremail,cr714_active,statecode,statuscode";
+  let rows=[];
+  try{
+    const filter=encodeURIComponent(`cr714_timeofflogid eq '${linkedId.replace(/'/g,"''")}'`);
+    rows=await fetchAllOData(`${DATAVERSE_URL}/api/data/v9.2/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=${select}&$filter=${filter}`,headers);
+  }catch(error){
+    console.warn("Linked Night Shift filter query failed; using a client-side link match",error);
+    const allRows=await fetchAllOData(`${DATAVERSE_URL}/api/data/v9.2/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=${select}`,headers);
+    rows=allRows.filter(row=>cleanNightShiftId(row?.cr714_timeofflogid).toLowerCase()===linkedId.toLowerCase());
+  }
+  if(!rows.length)throw new Error("No Night Shift Schedule row is linked to this Time Off record.");
+  const payload={};
+  if(fields.active===false){
+    payload.cr714_active=false;
+  }else{
+    const date=appDateOnly(fields.date),name=String(fields.managerName||"").trim(),email=String(fields.managerEmail||"").trim().toLowerCase();
+    if(!date)throw new Error("Night Shift Manager date is missing.");
+    if(!name)throw new Error("Night Shift Manager name is missing.");
+    if(!email)throw new Error("Night Shift Manager email is missing.");
+    payload.cr714_date=`${date}T00:00:00Z`;
+    payload.cr714_manageronduty=name;
+    payload.cr714_manageremail=email;
+    payload.cr714_active=true;
+  }
+  await Promise.all(rows.map(row=>dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,cleanNightShiftId(row.cr714_night_shift_scheduleid),payload,"Night Shift Schedule save")));
+  return rows.length;
+}
 async function reconcileNightShiftScheduleRows(scheduleRows,timeRows){
   if(!Array.isArray(scheduleRows))return {patched:0,deactivated:0,skipped:0};
   const timeById=new Map((timeRows||[]).map(row=>[cleanNightShiftId(row?.cr714_timeoff_2id).toLowerCase(),row]).filter(([id])=>id));
@@ -4827,13 +4859,19 @@ function recordModal(rid,presetDate){
             }
           }
 
-          if(targetRec.dvId){
+          const effectiveTimeOffId=cleanNightShiftId(targetRec.source==="night-shift-schedule"?targetRec.timeOffLogId:targetRec.dvId);
+          if(effectiveTimeOffId){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
-            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
-            const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(targetRec.dvId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
-            if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:targetRec.dvId,_snapshotSource:true});
+            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||effectiveTimeOffId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
+            await patchDataverseRecord(effectiveTimeOffId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
+            const wasNightShift=canonicalRecordType(targetRec)==="Night Shift Manager",isNightShift=String(type||"").trim().toLowerCase()==="night shift manager";
+            if(wasNightShift||isNightShift){
+              const selectedManager=emp(empId);
+              await patchLinkedNightShiftScheduleOnSave(effectiveTimeOffId,isNightShift?{date:dFrom,managerName:selectedManager?.name||targetRec.managerName||"",managerEmail:selectedManager?.email||targetRec.managerEmail||"",active:true}:{active:false});
+            }
+            const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(effectiveTimeOffId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
+            if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:effectiveTimeOffId,_snapshotSource:true});
           }else if(targetRec.attendanceId){
             await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId,employeeName:emp(empId)?.name||""});
           }else{
