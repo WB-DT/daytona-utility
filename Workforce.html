@@ -2157,8 +2157,16 @@ const cancelledDvIds = new Set(
 
   async function toggleCancelRecord(rid){
   const target=S.records.find(r=>r.rid===rid);if(!target)return;
+  const isNightShift = String(target.type || "").toLowerCase().includes("night shift");
   const newState=!target.cancelled;
   try{
+    if (isNightShift) {
+      if (!target.dvId) throw new Error("Night Shift Schedule ID is missing.");
+      await dataverseDelete(TABLE_NIGHT_SHIFT_SCHEDULE, target.dvId, "Night Shift Schedule");
+      S.records = S.records.filter(r => r.dvId !== target.dvId);
+      save();backModal();render();toast("Night Shift Manager entry deleted from Dataverse");
+      return;
+    }
     const familyIds=[...new Set((target.familyDvIds?.length?target.familyDvIds:[target.dvId]).filter(Boolean))];
     if(familyIds.length)await Promise.all(familyIds.map(id=>patchDataverseRecord(id,{cr714_cancelledrequest:newState})));
     else if(target.attendanceId)throw new Error("CSR Attendance does not expose a cancellation field. Edit the CSR row or update its occurrence instead.");
@@ -2227,6 +2235,15 @@ async function dataversePatch(tableName,recordId,payload,label){
   const cleanId=String(recordId).replace(/[{}]/g,"");
   const res=await fetch(`${DATAVERSE_URL}/api/data/v9.2/${tableName}(${cleanId})`,{method:"PATCH",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json",Accept:"application/json","OData-MaxVersion":"4.0","OData-Version":"4.0","If-Match":"*"},body:JSON.stringify(payload)});
   if(!res.ok&&res.status!==204){const text=await res.text();throw new Error(`${label||"Dataverse"} PATCH failed [${res.status}]: ${text||res.statusText}`);}
+  return true;
+}
+  async function dataverseDelete(tableName,recordId,label){
+  if(!recordId)throw new Error(`${label||"Dataverse"} record ID is missing`);
+  const token=await getDataverseToken();
+  if(!token)throw new Error("Authentication missing");
+  const cleanId=String(recordId).replace(/[{}]/g,"");
+  const res=await fetch(`${DATAVERSE_URL}/api/data/v9.2/${tableName}(${cleanId})`,{method:"DELETE",headers:{Authorization:`Bearer ${token}`,Accept:"application/json","OData-MaxVersion":"4.0","OData-Version":"4.0"}});
+  if(!res.ok&&res.status!==204){const text=await res.text();throw new Error(`${label||"Dataverse"} DELETE failed [${res.status}]: ${text||res.statusText}`);}
   return true;
 }
 async function patchDataverseRecord(dvId,fields){
