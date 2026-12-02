@@ -543,7 +543,7 @@ function install(){const candidate=window.exportCompletedReviewDocx;if(typeof ca
 window.sanitize=sanitize;
 window.auditDocxXmlAuthorityV429=()=>({installed,publicSame:window.exportCompletedReviewDocx===window.generateCompletedReviewDocx,lastExport:window.__v429LastExport||null});
 window.__installDocxSanitizerV429=install;
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{setTimeout(install,0);setTimeout(install,500)},{once:true});else{setTimeout(install,0);setTimeout(install,500)}window.addEventListener('load',install,{once:true});
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{setTimeout(install,0);setTimeout(install,500)},{once:true});else{setTimeout(install,0);setTimeout(install,500)}window.addEventListener('load',install,{once:true});setInterval(install,500);
 
 (async()=>{
  const auditDocxKpiGeometryV524110=(blob,preferLiveSnapshot)=>{
