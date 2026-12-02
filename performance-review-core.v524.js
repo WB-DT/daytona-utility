@@ -3884,7 +3884,9 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
  }
  window.renderCompletePriorReviewDocx=async function(blobOrBuffer,container,fileName){
   container=freshDocxContainer(container);
-  const arrayBuffer=blobOrBuffer instanceof ArrayBuffer?blobOrBuffer.slice(0):await blobOrBuffer.arrayBuffer();
+  let arrayBuffer=blobOrBuffer instanceof ArrayBuffer?blobOrBuffer.slice(0):await blobOrBuffer.arrayBuffer();
+  // Sanitize the DOCX to fix KPI header labels (unified pipeline)
+  if(typeof window.sanitize=== 'function'){ arrayBuffer=await window.sanitize(new Blob([arrayBuffer])).then(r=>r.arrayBuffer()); }
   try{
    await window.ensureDocumentLibraries('docx');
    if(!window.docx||typeof window.docx.renderAsync!=='function')throw new Error('docx-preview did not load.');
