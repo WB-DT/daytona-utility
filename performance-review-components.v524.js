@@ -92,7 +92,7 @@ const KPI_DISPLAY_LABELS={
  'percent call linking':'% Call Linking',
  'percent call notes':'% Call Notes',
  acw:'ACW',
- 'availability per shift':'Availability Per Shift Total Working Days / Days Worked / Average Hours',
+ 'availability per shift':'Availability Per Shift\nTotal Working Days / Days Worked / Average Hours',
  'aux accuracy':'AUX Accuracy',
  'average break':'Average Break - Minutes',
  'average lunch':'Average Lunch - Minutes',
@@ -137,7 +137,7 @@ function kpiFormatCellBoxV524(cell,ns){
  if(!props){props=doc.createElementNS(ns,'w:tcPr');cell.insertBefore(props,cell.firstChild)}
  [...props.children].filter(child=>['tcMar','vAlign','textDirection','noWrap','fitText','hideMark'].includes(child.localName)).forEach(child=>props.removeChild(child));
  const margins=doc.createElementNS(ns,'w:tcMar');
- for(const [name,width] of [['top',90],['left',110],['bottom',90],['right',110]])margins.appendChild(sized(name,{w:width,type:'dxa'}));
+ for(const [name,width] of [['top',70],['left',90],['bottom',70],['right',90]])margins.appendChild(sized(name,{w:width,type:'dxa'}));
  props.appendChild(margins);props.appendChild(sized('vAlign',{val:'center'}));
 }
 function kpiSetCellWidthV524(cell,ns,percent){
@@ -182,7 +182,7 @@ function setKpiCellV449(cell,value,rating,ns,percent){
  const doc=cell.ownerDocument,code=/^(EE|ME|BE)$/.test(rating)?rating:'',hex=kpiCellColorsV524105[code];
  const {node,paragraph,rPr,commit}=kpiPrepareCellV524(cell,ns,percent,true);
  const props=rPr?rPr.cloneNode(true):node('rPr');
- kpiNormalizeRunV524(props,doc,ns,18,false);
+ kpiNormalizeRunV524(props,doc,ns,14,false);
  [...props.children].filter(child=>child.localName==='color').forEach(child=>props.removeChild(child));
  if(hex)props.appendChild(kpiMakeV524(doc,ns).sized('color',{val:hex}));
  const paint=(run,bold)=>{const own=props.cloneNode(true);if(bold&&![...own.children].some(child=>child.localName==='b'))own.appendChild(node('b'));run.insertBefore(own,run.firstChild)};
@@ -254,7 +254,7 @@ function applyLiveKpisToDocxV449(doc,ns,snapshot){
   children(row,'tc').forEach(cell=>row.removeChild(cell));
   snapshot.forEach((item,index)=>{const cell=ungroupKpiCell(template.cloneNode(true));write(cell,item,index);row.appendChild(cell)});
  };
- const header=(cell,item,index)=>{const lines=kpiDisplayLabel(item).split('\n');kpiWriteCellV524(cell,ns,lines,columnPercent(index),lines.map(()=>16))};
+ const header=(cell,item,index)=>{const lines=kpiDisplayLabel(item).split('\n');kpiWriteCellV524(cell,ns,lines,columnPercent(index),lines.map(()=>13))};
  rebuildBand(rows[previousBand],count,previousTitle);
  buildRow(previousHeader,header);
  buildRow(previousValues,(cell,item,index)=>setKpiCellV449(cell,item.previous,item.previousRating,ns,columnPercent(index)));
