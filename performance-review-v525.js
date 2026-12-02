@@ -309,8 +309,6 @@ async function storeSignedFile(file) {
 
   let uploaded = false;
   let fileLink = '';
-  let fileId = '';
-  let uploadMessage = '';
   let uploadError = '';
   try {
     const response = await fetch(SIGNED_UPLOAD_FLOW_URL, {
@@ -336,18 +334,16 @@ async function storeSignedFile(file) {
     if (!response.ok) throw new Error(data.message || data.error || ('HTTP ' + response.status));
     uploaded = data.success !== false;
     fileLink = String(data.fileLink || '');
-    fileId = String(data.fileId || '');
     if (!fileLink) {
       fileLink = 'https://wbmasonco.sharepoint.com/sites/PodLeads/Shared%20Documents/' +
         reviewSharePointFolderV525().split('/').map(encodeURIComponent).join('/') + '/' + encodeURIComponent(savedName);
     }
-    uploadMessage = String(data.message || 'Uploaded successfully');
-    if (!uploaded) throw new Error(uploadMessage || 'SharePoint upload was not accepted.');
+    if (!uploaded) throw new Error(String(data.message || 'SharePoint upload was not accepted.'));
   } catch (error) {
     uploadError = String(error?.message || error);
   }
 
-  return { signedName: savedName, key, sharePointPath, uploaded, fileLink, fileId, uploadMessage, uploadError };
+  return { signedName: savedName, key, sharePointPath, uploaded, fileLink, uploadError };
 }
 
 /* ---------- canonical file naming + year folder ---------- */
