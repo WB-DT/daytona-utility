@@ -3888,8 +3888,12 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   // Sanitize the DOCX to fix KPI header labels (unified pipeline)
   let sanitizedBuffer=arrayBuffer;
   if(typeof window.sanitize=== 'function'){
-   try{ sanitizedBuffer=await window.sanitize(new Blob([arrayBuffer])).then(r=>r.arrayBuffer()); }
-   catch(e){ console.warn('[v429] sanitizer error, proceeding without sanitization:',e.message); }
+   try{
+    const v449Snapshot=typeof window.__kpiSnapshotV524100==='function'?window.__kpiSnapshotV524100():undefined;
+    const reportSelection={login:true,avaya:true};
+    sanitizedBuffer=await window.sanitize(new Blob([arrayBuffer]),v449Snapshot,reportSelection).then(r=>r.arrayBuffer());
+   }
+   catch(e){ sanitizedBuffer=arrayBuffer; }
   }
   arrayBuffer=sanitizedBuffer;
   try{
