@@ -5187,7 +5187,7 @@ iframe[loading="lazy"]{content-visibility:auto}
         } finally {
             mvQueueProcessing = false;
             const remaining = await mvRefreshBackupAndStatus();
-            if (delivered > 0) window.showToast(`${delivered} queued Masonville update${delivered === 1 ? "" : "s"} delivered.`, "success");
+            if (delivered > 0 && options.notify) window.showToast(`${delivered} queued Masonville update${delivered === 1 ? "" : "s"} delivered.`, "success");
             if (options.notify && remaining.length > 0) window.showToast(`${remaining.length} Masonville update${remaining.length === 1 ? " is" : "s are"} still safely queued.`, "processing");
         }
     };
@@ -5335,18 +5335,16 @@ iframe[loading="lazy"]{content-visibility:auto}
         const requestedRecordId = String(accountId || currentRecordId || "").trim();
         const originatingSelectedRecordId = String(currentRecordId || "").trim();
         if (isAccountGuidResolving) {
-            window.showToast?.("Waiting for the Dynamics account GUID before Masonville submission...", "processing");
             try { await accountGuidResolutionPromise; } catch (_) {}
         }
         const selectedRecordStillMatches = String(currentRecordId || "").trim() === originatingSelectedRecordId;
         const cleanAccountGuid = cleanActGuid(currentAccountGuid);
-        if (!selectedRecordStillMatches || !isValidActGuid(cleanAccountGuid)) {
-            const error = new Error(`Masonville update blocked: no valid Dynamics account GUID is available for account ${requestedRecordId || "unknown"}.`);
-            error.code = "ACT_MISSING_ACCOUNT_GUID";
-            error.accountId = requestedRecordId;
-            console.error(error.message, window.getAccountGuidResolutionState());
-            window.showToast?.("Masonville update blocked because the Dynamics account GUID is unavailable. The ACT note remains saved.", "error");
-            throw error;
+        // Silent push: a missing GUID pauses the item in the queue instead of interrupting the save.
+        const guidBlockedReason = (!selectedRecordStillMatches || !isValidActGuid(cleanAccountGuid))
+            ? `Masonville update blocked: no valid Dynamics account GUID is available for account ${requestedRecordId || "unknown"}.`
+            : "";
+        if (guidBlockedReason) {
+            console.warn(guidBlockedReason, window.getAccountGuidResolutionState());
         }
 
         // ISReq remains a direct Dataverse operation and does not use the failing Flow endpoint.
@@ -5355,23 +5353,23 @@ iframe[loading="lazy"]{content-visibility:auto}
         }
 
         let repOwnerGuid = "";
+        let ownerPausedReason = "";
 
         // Resolve the rep owner in Dynamics before queuing. MVGO Catalog Requests (ISReq) are
-        // exempt and go to Matthew Rogers. Only a definitive no-match/multiple-match blocks;
-        // a temporary lookup failure (network, 401, 5xx) leaves the update queued for retry.
+        // exempt and go to Matthew Rogers. Only a definitive no-match/multiple-match pauses the
+        // item; a temporary lookup failure (network, 401, 5xx) leaves it queued for retry. This is
+        // a silent push, so neither case interrupts the ACT save or shows the rep a message.
         if (repOwnerName) {
             try {
                 const owner = await window.resolveMasonvilleRepOwnerName(repOwnerName);
                 repOwnerGuid = owner.systemuserid;
             } catch (error) {
                 if (error.isPermanent) {
-                    console.warn(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics.`, error);
-                    const pauseError = new Error(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics. This item must be assigned to the correct rep or not sent.`);
-                    pauseError.isPermanent = true;
-                    pauseError.code = error.code || "ACT_UNRESOLVED_REP_OWNER";
-                    throw pauseError;
+                    ownerPausedReason = error.message || `No active Masonville user matched rep ${repOwnerName}.`;
+                    console.warn(`Masonville update paused for rep "${repOwnerName}": ${ownerPausedReason}`);
+                } else {
+                    console.warn(`Masonville owner lookup is temporarily unavailable for "${repOwnerName}"; the update will retry.`, error);
                 }
-                console.warn(`Masonville owner lookup is temporarily unavailable for "${repOwnerName}"; the update will retry.`, error);
             }
         }
 
@@ -5409,8 +5407,17 @@ iframe[loading="lazy"]{content-visibility:auto}
 
         // Store before attempting network delivery so a 503, timeout, tab close, or refresh cannot lose the update.
         await mvPut(item);
+        // Paused items stay in the queue (and on the queue pill) instead of interrupting the rep.
+        if (guidBlockedReason || ownerPausedReason) {
+            item.status = "Blocked";
+            item.nextAttemptUtc = null;
+            item.lastStatus = 0;
+            item.lastError = guidBlockedReason || `Masonville update paused: ${ownerPausedReason}`;
+            await mvPut(item);
+            return { delivered: false, queued: true, blocked: true, queueId: id, error: new Error(item.lastError) };
+        }
         try {
-            const result = await mvSend(item, { showCountdown: true });
+            const result = await mvSend(item);
             mvArchive(item, result);
             await mvDelete(item.id);
             console.log("Power Automate Sync Successful", item.id);
@@ -5427,7 +5434,6 @@ iframe[loading="lazy"]{content-visibility:auto}
                 item.nextAttemptUtc = new Date(Date.now() + mvRetryDelay(item.attempts, error.retryAfter)).toISOString();
             }
             await mvPut(item);
-            window.showToast(`Masonville service unavailable. Update saved safely and queued for retry.`, "processing");
             return { delivered: false, queued: true, queueId: item.id, error };
         }
     };
@@ -5458,7 +5464,7 @@ iframe[loading="lazy"]{content-visibility:auto}
         await mvRefreshBackupAndStatus();
         clearInterval(mvQueueTimer);
         mvQueueTimer = setInterval(() => window.processMasonvilleQueue(), 2 * 60 * 1000);
-        window.addEventListener("online", () => window.processMasonvilleQueue({ notify: true }));
+        window.addEventListener("online", () => window.processMasonvilleQueue({ notify: false }));
         document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") window.processMasonvilleQueue(); });
         setTimeout(() => window.processMasonvilleQueue(), 2500);
     };
@@ -7167,20 +7173,17 @@ allRaw.forEach(r => {
         try {
           window.setMasonvilleDeliveryStatus?.("sending", { accountId: masonvilleAccountId });
           const masonvilleResult = await window.pushToMasonvilleSilent(masonvilleAccountId, pushNotes, masonvilleType);
+          // Silent push: delivery state is recorded for the queue badge only, never surfaced as a toast.
           if (masonvilleResult?.delivered) {
             window.setMasonvilleDeliveryStatus?.("delivered", { accountId: masonvilleAccountId, queueId: masonvilleResult.queueId });
-            window.showToast("Saved to the account and successfully sent to Masonville.", "success");
           } else if (masonvilleResult?.queued) {
             window.setMasonvilleDeliveryStatus?.("queued", { accountId: masonvilleAccountId, queueId: masonvilleResult.queueId });
-            window.showToast("Saved to the account. Masonville delivery is queued and will retry automatically.", "processing");
           } else {
             window.setMasonvilleDeliveryStatus?.("accepted", { accountId: masonvilleAccountId });
-            window.showToast("Saved to the account. Masonville accepted the update.", "success");
           }
         } catch (masonvilleError) {
           window.setMasonvilleDeliveryStatus?.("failed", { accountId: masonvilleAccountId });
-          console.warn("Masonville sync deferred after successful ACT save:", masonvilleError);
-          window.showToast("Saved to the account, but Masonville delivery could not be confirmed.", "error");
+          console.warn("Masonville push deferred after successful ACT save:", masonvilleError);
         }
       } else {
         window.setMasonvilleDeliveryStatus?.("skipped", { accountId: masonvilleAccountId });
