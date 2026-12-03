@@ -2,7 +2,7 @@
    Matches Billy Boles - October 2026 (80).docx output structure. */
 (function(){
 'use strict';
-if(window.__referenceDocxFormatV533)return;window.__referenceDocxFormatV533=true;
+if(window.__referenceDocxFormatV5333)return;window.__referenceDocxFormatV5333=true;
 const C={blue:'1F4E78',slate:'44546A',light:'F2F2F2',white:'FFFFFF',black:'111111',red:'9C0006'};
 const el=id=>document.getElementById(id);
 const val=id=>{const n=el(id);if(!n)return'';if(n.tagName==='SELECT'){const o=n.options?.[n.selectedIndex];return String(o?.value?o.textContent:'').replace(/\s+/g,' ').trim()}return String(n.value||n.textContent||'').trim()};
@@ -17,7 +17,7 @@ function collectReferenceModel(){
  const seen=new Set(),kpis=[];
  rows.forEach((row,index)=>{const label=String(row.querySelector('.sbs-kpi-label-input')?.value||row.querySelector('.sbs-kpi-label')?.textContent||row.cells?.[0]?.textContent||`KPI ${index+1}`).replace(/\s+/g,' ').trim();const key=(row.dataset.columnKey||label).toLowerCase();if(!label||seen.has(key))return;seen.add(key);const read=(selector,cell)=>{const n=row.querySelector(selector)||row.cells?.[cell]?.querySelector('input,textarea,select')||row.cells?.[cell];return String(n?.value||n?.dataset?.rating||n?.dataset?.statusCode||n?.textContent||'').replace(/\s+/g,' ').trim()};kpis.push({name:label,previous:read('.sbs-parsed-value,.sbs-previous-value,[data-previous-value]',1),previousStatus:read('.sbs-previous-rating,.sbs-parsed-rating,[data-rating-key^="parsed:"]',2),current:read('.sbs-current-value,.sbs-current-input,[data-current-value]',3),currentStatus:read('.sbs-current-rating,[data-rating-key^="current:"]',4)});});
  const cur=d['review-period']||'Current Month';let prev='Previous Month',m=cur.match(/^([A-Za-z]+)\s+(\d{4})$/);if(m){const dt=new Date(Date.parse(m[1]+' 1, '+m[2]));if(!isNaN(dt)){dt.setMonth(dt.getMonth()-1);prev=dt.toLocaleString('en-US',{month:'long',year:'numeric'})}}
- return Object.freeze({version:'v533.2',collectedAt:new Date().toISOString(),fields:Object.freeze(d),metadata:Object.freeze({employeeName:d['employee-name'],reviewPeriod:cur}),periods:Object.freeze({previous:prev,current:cur}),kpis:Object.freeze(kpis.map(x=>Object.freeze(x)))});
+ return Object.freeze({version:'v533.3',collectedAt:new Date().toISOString(),fields:Object.freeze(d),metadata:Object.freeze({employeeName:d['employee-name'],reviewPeriod:cur}),periods:Object.freeze({previous:prev,current:cur}),kpis:Object.freeze(kpis.map(x=>Object.freeze(x)))});
 }
 function getReviewModel(){return typeof window.collectReviewDocumentModel==='function'?window.collectReviewDocumentModel():collectReferenceModel()}
 
@@ -31,15 +31,31 @@ function textBox(text,opt={}){const x=window.docx;const lines=String(text??'').r
 function code(status){const s=(' '+String(status||'').toUpperCase().replace(/[^A-Z]+/g,' ')+' ');if(/ EE | EXCEED | GREEN | ABOVE /.test(s))return'EE';if(/ BE | BELOW | RED | MISS /.test(s))return'BE';if(/ ME | MEET | YELLOW | SAME | FLAT /.test(s))return'ME';return''}
 function metric(value,status){const c=code(status),arrow=c==='EE'?'↑':c==='BE'?'↓':c==='ME'?'→':'',v=String(value||'').trim(),missing=!v||!v.replace(/[-–—]/g,'').trim();return c?(missing?'':v+' ')+arrow+' ('+c+')':missing?'—':v}
 function metricStyle(status){const c=code(status);return c==='EE'?{fill:'DCFCE7',color:'14532D'}:c==='BE'?{fill:'FEE2E2',color:'7F1D1D'}:c==='ME'?{fill:'FEF3C7',color:'713F12'}:{fill:C.white,color:C.black}}
-function periodTable(model){const x=window.docx,kpis=(model.kpis||[]).filter(k=>!(/^Optional KPI \d+$/i.test(String(k.name||''))&&!String(k.previous||'').trim()&&!String(k.current||'').trim())),out=[];if(!kpis.length)return[para('No KPI values were available at export time.',{color:C.red})];
- const groups=[];for(let i=0;i<kpis.length;i+=8)groups.push(kpis.slice(i,i+8));
- groups.forEach(group=>{
-  const width=100/group.length;
-  const month=(label)=>row([cell(label,{span:group.length,width:100,fill:C.light,color:C.red,bold:true,center:true,size:17})]);
-  const headers=()=>row(group.map(k=>cell(String(k.name||'KPI').replace(/\bAss\s+igned\b/gi,'Assigned').replace(/\s+/g,' ').trim(),{fill:C.slate,color:C.white,bold:true,center:true,width,size:14})));
-  const values=(current)=>row(group.map(k=>{const st=current?(k.currentStatus||k.status):k.previousStatus,sty=metricStyle(st);return cell(metric(current?k.current:k.previous,st),{fill:sty.fill,color:sty.color,bold:!!code(st),center:true,width,size:14})}));
-  out.push(new x.Table({width:{size:100,type:x.WidthType.PERCENTAGE},layout:x.TableLayoutType.FIXED,rows:[month('Last month - '+model.periods.previous),headers(),values(false),month('This month - '+model.periods.current),headers(),values(true)]}));
- });return out;
+function periodTable(model){
+ const x=window.docx,kpis=(model.kpis||[]).filter(k=>!(/^Optional KPI \d+$/i.test(String(k.name||''))&&!String(k.previous||'').trim()&&!String(k.current||'').trim())),out=[];
+ if(!kpis.length)return[para('No KPI values were available at export time.',{color:C.red})];
+ const PAGE_DXA=15000,GROUP_SIZE=8;
+ function cleanLabel(value){return String(value||'KPI').replace(/\bAss\s+igned\b/gi,'Assigned').replace(/\s*\/\s*/g,' / ').replace(/\s+/g,' ').trim()}
+ function dxaCell(text,opt={}){return new x.TableCell({
+  columnSpan:opt.span||undefined,
+  width:{size:opt.width,type:x.WidthType.DXA},
+  shading:shade(opt.fill||C.white),verticalAlign:x.VerticalAlign.CENTER,
+  borders:{top:border(),bottom:border(),left:border(),right:border()},margins:{top:55,bottom:55,left:55,right:55},
+  children:[new x.Paragraph({alignment:opt.center?x.AlignmentType.CENTER:x.AlignmentType.LEFT,spacing:{before:0,after:0},children:[new x.TextRun({text:String(text??''),font:'Arial',size:opt.size||14,bold:!!opt.bold,color:opt.color||C.black})]})]
+ })}
+ for(let offset=0;offset<kpis.length;offset+=GROUP_SIZE){
+  const group=kpis.slice(offset,offset+GROUP_SIZE),count=group.length,colWidth=Math.floor(PAGE_DXA/count),grid=Array(count).fill(colWidth);grid[grid.length-1]+=PAGE_DXA-grid.reduce((a,b)=>a+b,0);
+  function monthRow(label){return new x.TableRow({cantSplit:true,children:[dxaCell(label,{span:count,width:PAGE_DXA,fill:C.light,color:C.red,bold:true,center:true,size:17})]})}
+  function headerRow(){return new x.TableRow({cantSplit:true,children:group.map((k,i)=>dxaCell(cleanLabel(k.name),{width:grid[i],fill:C.slate,color:C.white,bold:true,center:true,size:12}))})}
+  function valueRow(current){return new x.TableRow({cantSplit:true,children:group.map((k,i)=>{const st=current?(k.currentStatus||k.status):k.previousStatus,sty=metricStyle(st);return dxaCell(metric(current?k.current:k.previous,st),{width:grid[i],fill:sty.fill,color:sty.color,bold:!!code(st),center:true,size:13})})})}
+  out.push(new x.Table({
+   width:{size:PAGE_DXA,type:x.WidthType.DXA},
+   layout:x.TableLayoutType.FIXED,
+   columnWidths:grid,
+   rows:[monthRow('Last month - '+model.periods.previous),headerRow(),valueRow(false),monthRow('This month - '+model.periods.current),headerRow(),valueRow(true)]
+  }));
+ }
+ return out;
 }
 function reviewSection(model){const x=window.docx,d=model.fields,children=[];
  children.push(para('WB Mason | Daytona One on One / End of Month Document',{size:17,after:20}));
@@ -61,5 +77,5 @@ async function exportReferenceDocx(){if(window.__reviewDocxExportPromise)return 
 window.buildReferenceReviewDocxSectionV533=reviewSection;
 window.exportCompletedReviewDocx=exportReferenceDocx;
 window.collectReferenceReviewDocumentModelV533=collectReferenceModel;
-window.__reviewDocxReferenceFormat={version:'v533.2',reviewSection,periodTable,reportSection};
+window.__reviewDocxReferenceFormat={version:'v533.3',reviewSection,periodTable,reportSection};
 })();
