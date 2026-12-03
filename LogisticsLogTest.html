@@ -1591,80 +1591,9 @@ function csrRowsFromTimeOffSnapshots(timeRows){
     .map((timeRow,index)=>parseCsrTrackerSnapshot(timeRow?.cr714_csrattendancetracker,timeRow,index))
     .filter(row=>row&&String(row.cr714_csrattendancetrackerid||"").trim());
 }
-
-function cleanNightShiftId(value){return String(value||"").replace(/[{}]/g,"").trim();}
-function nightShiftScheduleIsActive(row){return Number(row?.statecode??0)===0&&row?.cr714_active!==false&&String(row?.cr714_active??"").toLowerCase()!=="false";}
-function nightShiftTimeOffIsCancelled(row){return Number(row?.statecode??0)!==0||String(row?.cr714_cancelledrequest??"").toLowerCase()==="true";}
-function nightShiftSchedulePatch(timeRow){
-  const dates=chooseTimeOffNativeDates(timeRow),date=dates.start||appDateOnly(timeRow?.cr714_startdate)||appDateOnly(timeRow?.cr714_enddate);
-  return {
-    cr714_date:date?`${date}T00:00:00Z`:null,
-    cr714_manageronduty:String(timeRow?.cr714_name||"").trim(),
-    cr714_manageremail:String(timeRow?.cr714_email||"").trim().toLowerCase(),
-    cr714_active:!nightShiftTimeOffIsCancelled(timeRow)
-  };
-}
-function nightShiftPatchDiff(scheduleRow,payload){
-  const patch={};
-  if(appDateOnly(scheduleRow?.cr714_date)!==appDateOnly(payload.cr714_date))patch.cr714_date=payload.cr714_date;
-  if(String(scheduleRow?.cr714_manageronduty||"").trim()!==payload.cr714_manageronduty)patch.cr714_manageronduty=payload.cr714_manageronduty;
-  if(String(scheduleRow?.cr714_manageremail||"").trim().toLowerCase()!==payload.cr714_manageremail)patch.cr714_manageremail=payload.cr714_manageremail;
-  if(nightShiftScheduleIsActive(scheduleRow)!==payload.cr714_active)patch.cr714_active=payload.cr714_active;
-  return patch;
-}
-
-async function patchLinkedNightShiftScheduleOnSave(timeOffId,fields){
-  const linkedId=cleanNightShiftId(timeOffId);if(!linkedId)throw new Error("Time Off row ID is missing for the Night Shift Schedule patch.");
-  const token=await getDataverseToken();if(!token)throw new Error("Authentication missing for Night Shift Schedule patch.");
-  const headers={Authorization:`Bearer ${token}`,Accept:"application/json",Prefer:'odata.include-annotations="OData.Community.Display.V1.FormattedValue",odata.maxpagesize=5000'};
-  const select="cr714_night_shift_scheduleid,cr714_timeofflogid,cr714_date,cr714_manageronduty,cr714_manageremail,cr714_active,statecode,statuscode";
-  let rows=[];
-  try{
-    const filter=encodeURIComponent(`cr714_timeofflogid eq '${linkedId.replace(/'/g,"''")}'`);
-    rows=await fetchAllOData(`${DATAVERSE_URL}/api/data/v9.2/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=${select}&$filter=${filter}`,headers);
-  }catch(error){
-    console.warn("Linked Night Shift filter query failed; using a client-side link match",error);
-    const allRows=await fetchAllOData(`${DATAVERSE_URL}/api/data/v9.2/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=${select}`,headers);
-    rows=allRows.filter(row=>cleanNightShiftId(row?.cr714_timeofflogid).toLowerCase()===linkedId.toLowerCase());
-  }
-  if(!rows.length)throw new Error("No Night Shift Schedule row is linked to this Time Off record.");
-  const payload={};
-  if(fields.active===false){
-    payload.cr714_active=false;
-  }else{
-    const date=appDateOnly(fields.date),name=String(fields.managerName||"").trim(),email=String(fields.managerEmail||"").trim().toLowerCase();
-    if(!date)throw new Error("Night Shift Manager date is missing.");
-    if(!name)throw new Error("Night Shift Manager name is missing.");
-    if(!email)throw new Error("Night Shift Manager email is missing.");
-    payload.cr714_date=`${date}T00:00:00Z`;
-    payload.cr714_manageronduty=name;
-    payload.cr714_manageremail=email;
-    payload.cr714_active=true;
-  }
-  await Promise.all(rows.map(row=>dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,cleanNightShiftId(row.cr714_night_shift_scheduleid),payload,"Night Shift Schedule save")));
-  return rows.length;
-}
-async function reconcileNightShiftScheduleRows(scheduleRows,timeRows){
-  if(!Array.isArray(scheduleRows))return {patched:0,deactivated:0,skipped:0};
-  const timeById=new Map((timeRows||[]).map(row=>[cleanNightShiftId(row?.cr714_timeoff_2id).toLowerCase(),row]).filter(([id])=>id));
-  let patched=0,deactivated=0,skipped=0;
-  for(const scheduleRow of scheduleRows){
-    const scheduleId=cleanNightShiftId(scheduleRow?.cr714_night_shift_scheduleid),timeOffId=cleanNightShiftId(scheduleRow?.cr714_timeofflogid).toLowerCase();
-    if(!scheduleId||!timeOffId){skipped++;continue;}
-    const timeRow=timeById.get(timeOffId);
-    if(!timeRow){skipped++;continue;}
-    const payload=nightShiftSchedulePatch(timeRow),patch=nightShiftPatchDiff(scheduleRow,payload);
-    if(!Object.keys(patch).length)continue;
-    await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,scheduleId,patch,"Night Shift Schedule reconciliation");
-    Object.assign(scheduleRow,patch);
-    patched++;
-    if(patch.cr714_active===false)deactivated++;
-  }
-  return {patched,deactivated,skipped};
-}
 function mergeNightShiftScheduleRows(rows){
   const norm=value=>String(value||"").trim().toLowerCase().replace(/\s+/g," ");
-  const sourceRows=(rows||[]).filter(row=>nightShiftScheduleIsActive(row)&&appDateOnly(row?.cr714_date)&&String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim());
+  const sourceRows=(rows||[]).filter(row=>appDateOnly(row?.cr714_date)&&String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim());
   const sourceKeys=new Set();
   sourceRows.forEach(row=>{
     const date=appDateOnly(row.cr714_date),email=String(row.cr714_manageremail||"").trim().toLowerCase(),suppliedName=String(row.cr714_manageronduty||"").trim();
@@ -1674,7 +1603,7 @@ function mergeNightShiftScheduleRows(rows){
     const duplicate=(S.records||[]).some(record=>{if(record.date!==date||record.cancelled||scheduleEmailBucket(record)!=="Night Manager")return false;const e=emp(record.empId)||{};return (email&&norm(e.email||record.managerEmail)===email)||norm(e.name||record.managerName||record.empId)===norm(name);});
     if(duplicate)return;
     if(!employee&&!(S.employees||[]).some(e=>e.id===empId))S.employees.push({id:empId,name,email,dept:"Management",title:"Night Shift Manager",status:"Active",shift:"Night"});
-    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,timeOffLogId:cleanNightShiftId(row.cr714_timeofflogid),source:"night-shift-schedule",cancelled:false});
+    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,source:"night-shift-schedule",cancelled:false});
   });
 }
 async function pullFromDataverse(silent = false, options = {}) {
@@ -1712,7 +1641,7 @@ async function pullFromDataverse(silent = false, options = {}) {
     const timeFilter = incremental ? `${operationalIdFilter} and (${todayModifiedFilter})` : operationalIdFilter;
     const timeUrl = `${api}/${TABLE_TIMEOFF}?$select=${timeSelect}&$filter=${encodeURIComponent(timeFilter)}&$orderby=modifiedon desc`;
     updateSyncCover(incremental ? "Pulling today's Time Off changes..." : "Pulling Time Off history...");
-    const nightShiftUrl=`${api}/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=cr714_night_shift_scheduleid,modifiedon,cr714_date,cr714_manageremail,cr714_manageronduty,cr714_timeofflogid,cr714_active,statecode,statuscode&$orderby=cr714_date asc`;
+    const nightShiftUrl=`${api}/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=cr714_night_shift_scheduleid,cr714_date,cr714_manageremail,cr714_manageronduty&$orderby=cr714_date asc`;
     const [allEmps,initialTimeRows,nightShiftScheduleRows]=await Promise.all([
       fetchAllOData(empUrl,headers),
       fetchAllOData(timeUrl,headers),
@@ -2132,11 +2061,6 @@ const cancelledDvIds = new Set(
       S.records = newRecords;
       S.makeups = newMakeups;
     }
-    if(Array.isArray(nightShiftScheduleRows)){
-      updateSyncCover("Patching linked Night Shift Schedule rows from the Time Off Log...");
-      const nightShiftResult=await reconcileNightShiftScheduleRows(nightShiftScheduleRows,timeRows);
-      if(nightShiftResult.patched||nightShiftResult.deactivated)console.info("Night Shift Schedule reconciliation",nightShiftResult);
-    }
     mergeNightShiftScheduleRows(nightShiftScheduleRows);
     recalculateAfterDedupe();
     saveEmailCalendarBaseline(emailBaselineBeforeLoad);
@@ -2238,10 +2162,9 @@ const cancelledDvIds = new Set(
   try{
     if (isNightShift) {
       if (!target.dvId) throw new Error("Night Shift Schedule ID is missing.");
-      if(target.timeOffLogId)await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:true});
-      await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,target.dvId,{cr714_active:false},"Night Shift Schedule");
+      await dataverseDelete(TABLE_NIGHT_SHIFT_SCHEDULE, target.dvId, "Night Shift Schedule");
       S.records = S.records.filter(r => r.dvId !== target.dvId);
-      save();backModal();render();toast("Night Shift Manager entry cancelled; the linked Time Off row was retained for tracking");
+      save();backModal();render();toast("Night Shift Manager entry deleted from Dataverse");
       return;
     }
     const familyIds=[...new Set((target.familyDvIds?.length?target.familyDvIds:[target.dvId]).filter(Boolean))];
@@ -2395,7 +2318,7 @@ const OCC_WINDOW_DAYS = 90;
 const ORG_FIELDS = [["dept","Department"],["repName","Reps"],["supervisor","Supervisor"],["manager","Manager"]];
 const MU_STATUS = ["Scheduled", "Completed"];
 
-const TABS = [["dashboard","Dashboard"],["occurrenceOverview","Occurrence Overview"],["calendar","Calendar"],["team","Team & Records"],["cancellations","Cancellations"],["csrAttendance","CSR Attendance Tracker"],["employeeData","Employee Data"],["pending","Pending Requests"],["email","Attendance Email"]];
+const TABS = [["dashboard","Dashboard"],["calendar","Calendar"],["team","Team & Records"],["cancellations","Cancellations"],["csrAttendance","CSR Attendance Tracker"],["employeeData","Employee Data"],["pending","Pending Requests"],["email","Attendance Email"]];
 
 const STATE_DB_NAME="wf-attendance-cache-v33-csr-submitted-date";
 const STATE_DB_VERSION=1;
@@ -3728,11 +3651,21 @@ function renderOccurrenceOverview(){
       ${history.map(r=>renderOccurrenceOverviewRow(r,selectedId,historyFrom,historyTo)).join("")||`<tr class="norow"><td colspan="8" class="empty">No occurrence records are loaded for this rep.</td></tr>`}
     </tbody></table></div>`;
 }
+  
 function renderTeam(){
   const m=metrics();
+  // Lock Rolling 90 Days strictly to today so changing the Selected Period never alters it
+  const asOfToday = today();
+  const rolling90Start = addDays(asOfToday, -OCC_WINDOW_DAYS + 1);
+
   const teamRows=m.emps.map(e=>{
     const rs=m.recs.filter(r=>r.empId===e.id);
-    const occ=filteredGroupedOccurrenceCount(e.id,m.from,m.to), dw=dynamicOccurrenceWindow(), n90=filteredGroupedOccurrenceCount(e.id,dw.from,dw.to), lv=level(n90);
+    const occ=filteredGroupedOccurrenceCount(e.id,m.from,m.to);
+    const n90=filteredGroupedOccurrenceCount(e.id,rolling90Start,asOfToday);
+    const lv=level(n90);
+    const lastOccRec=(S.records||[])
+      .filter(r=>r.empId===e.id && isOcc(r))
+      .sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")))[0];
     const perfect=rs.length&&!occ;
     return {
       e, 
@@ -3745,8 +3678,10 @@ function renderTeam(){
       occurrences: occ,
       rolling90: n90,
       rollingLevel: lv,
-        oss: ossUsed(e.id, m.from, m.to), 
-        perfect,
+      levelSort: lv ? n90 : -1,
+      lastOccDate: lastOccRec?.date || "",
+      oss: ossUsed(e.id, m.from, m.to), 
+      perfect,
       status: e.status
     };
   });
@@ -3761,22 +3696,29 @@ function renderTeam(){
 
   const arrow = k => tsKey === k ? (tsDir < 0 ? "↓" : "↑") : "";
   
-  const teamHtml = `<div class="section-title"><h2>Team Summary (${teamRows.length})</h2><span class="small muted">Stats for ${fmt(m.from)} → ${fmt(m.to)} · tap a row for details</span></div>
+  const teamHtml = `<div class="section-title"><h2>Team Summary (${teamRows.length})</h2><span class="small muted">Selected period: ${fmt(m.from)} → ${fmt(m.to)} · Rolling 90 days: ${fmt(rolling90Start)} → ${fmt(asOfToday)} · tap a row for details</span></div>
   <div class="card tbl-wrap mb"><table><thead><tr>
     <th data-team-sort="name">Employee ${arrow("name")}</th>
     <th data-team-sort="dept">Department ${arrow("dept")}</th>
     <th data-team-sort="supervisor">Supervisor ${arrow("supervisor")}</th>
     <th data-team-sort="manager">Manager ${arrow("manager")}</th>
     <th data-team-sort="recordsCount">Records ${arrow("recordsCount")}</th>
-    <th data-team-sort="occurrences">Occurrences ${arrow("occurrences")}</th>
+    <th data-team-sort="occurrences">Selected Period ${arrow("occurrences")}</th>
+    <th data-team-sort="rolling90">Rolling 90 Days ${arrow("rolling90")}</th>
+    <th data-team-sort="levelSort">Current Level ${arrow("levelSort")}</th>
+    <th data-team-sort="lastOccDate">Last Occurrence ${arrow("lastOccDate")}</th>
     <th data-team-sort="oss">OSS used ${arrow("oss")}</th>
   </tr></thead><tbody>
-  ${teamRows.map(({e,recordsCount,occurrences,rolling90,rollingLevel,oss})=>`<tr data-emp="${esc(e.id)}">
-    <td><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b>${esc(e.name)}</b><span class="badge ${rollingLevel?rollingLevel.cls:"ok"}" title="Dynamic filtered occurrence count ${fmt(dynamicOccurrenceWindow().from)} through ${fmt(dynamicOccurrenceWindow().to)}">${rolling90} occ. / filtered window</span></div><div class="small muted">${esc(e.id)}</div></td>
+  ${teamRows.map(({e,recordsCount,occurrences,rolling90,rollingLevel,lastOccDate,oss})=>`<tr data-emp="${esc(e.id)}">
+    <td><b>${esc(e.name)}</b><div class="small muted">${esc(e.id)}</div></td>
     <td>${esc(e.dept)}</td><td>${esc(e.supervisor)}</td><td>${esc(e.manager)}</td>
-    <td>${recordsCount}</td><td>${occurrences}</td>
+    <td>${recordsCount}</td>
+    <td><b>${occurrences}</b></td>
+    <td><b>${rolling90}</b></td>
+    <td>${rollingLevel?`<span class="badge ${rollingLevel.cls}">${rollingLevel.name}</span>`:`<span class="badge ok">Clear</span>`}</td>
+    <td style="white-space:nowrap;">${lastOccDate?fmt(lastOccDate):"—"}</td>
     <td>${oss}/${OSS_LIMIT}</td>
-  </tr>`).join("")||`<tr class="norow"><td colspan="7" class="empty">No employees match the filters.</td></tr>`}
+  </tr>`).join("")||`<tr class="norow"><td colspan="10" class="empty">No employees match the filters.</td></tr>`}
   </tbody></table></div>`;
 
   const recs = filteredRecords().sort((a, b) => UI.sortDir * (a[UI.sortKey] < b[UI.sortKey] ? -1 : a[UI.sortKey] > b[UI.sortKey] ? 1 : 0));
@@ -4859,19 +4801,13 @@ function recordModal(rid,presetDate){
             }
           }
 
-          const effectiveTimeOffId=cleanNightShiftId(targetRec.source==="night-shift-schedule"?targetRec.timeOffLogId:targetRec.dvId);
-          if(effectiveTimeOffId){
+          if(targetRec.dvId){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
-            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||effectiveTimeOffId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-            await patchDataverseRecord(effectiveTimeOffId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
-            const wasNightShift=canonicalRecordType(targetRec)==="Night Shift Manager",isNightShift=String(type||"").trim().toLowerCase()==="night shift manager";
-            if(wasNightShift||isNightShift){
-              const selectedManager=emp(empId);
-              await patchLinkedNightShiftScheduleOnSave(effectiveTimeOffId,isNightShift?{date:dFrom,managerName:selectedManager?.name||targetRec.managerName||"",managerEmail:selectedManager?.email||targetRec.managerEmail||"",active:true}:{active:false});
-            }
-            const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(effectiveTimeOffId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
-            if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:effectiveTimeOffId,_snapshotSource:true});
+            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
+            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
+            const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(targetRec.dvId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
+            if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:targetRec.dvId,_snapshotSource:true});
           }else if(targetRec.attendanceId){
             await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId,employeeName:emp(empId)?.name||""});
           }else{
