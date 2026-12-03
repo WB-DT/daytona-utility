@@ -4665,6 +4665,66 @@ iframe[loading="lazy"]{content-visibility:auto}
         };
     };
 
+    // Resolve a Masonville system user from a rep name: exact full name first, then a
+    // punctuation/spacing-insensitive match so "Ashley O'Steen" finds "Ashley Osteen"
+    // (and the reverse). Temporary failures (network, 401, 5xx) are flagged retryable so
+    // the queue retries instead of blocking; only a definitive no-match or multiple-match
+    // is permanent.
+    function normalizeRepOwnerName(value) {
+        return String(value || "")
+            .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, "");
+    }
+    function repOwnerLookupTemporaryError(message, status) {
+        const error = new Error(message);
+        error.code = "ACT_OWNER_LOOKUP_TEMPORARY";
+        error.temporary = true;
+        if (status) error.status = status;
+        return error;
+    }
+    function repOwnerLookupPermanentError(message, code) {
+        const error = new Error(message);
+        error.code = code || "ACT_UNRESOLVED_REP_OWNER";
+        error.isPermanent = true;
+        return error;
+    }
+    window.resolveMasonvilleRepOwnerName = async function(repName) {
+        const name = String(repName || "").trim().replace(/\s+/g, " ");
+        if (!name) throw repOwnerLookupPermanentError("Masonville owner lookup skipped: the rep name is blank.");
+        const apiBase = "https://wbmasonco.crm.dynamics.com/api/data/v9.2";
+        const scope = "https://wbmasonco.crm.dynamics.com/user_impersonation";
+        const queryActiveUsers = async (filter) => {
+            const url = `${apiBase}/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${encodeURIComponent(`${filter} and isdisabled eq false`)}&$top=200`;
+            let response;
+            try {
+                response = await window.actAuthorizedFetch(url, {
+                    headers: { Accept: "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" }
+                }, scope, true);
+            } catch (networkError) {
+                throw repOwnerLookupTemporaryError(`Masonville owner lookup could not reach Dynamics for ${name}: ${networkError.message}`);
+            }
+            if (!response.ok) throw repOwnerLookupTemporaryError(`Masonville owner lookup failed for ${name}: HTTP ${response.status}`, response.status);
+            const body = await response.json().catch(() => ({}));
+            return Array.isArray(body.value) ? body.value : [];
+        };
+        const toOwner = (user) => ({ systemuserid: String(user.systemuserid || "").replace(/[{}]/g, "").trim(), fullname: String(user.fullname || name) });
+        const exact = await queryActiveUsers(`fullname eq '${name.replace(/'/g, "''")}'`);
+        const exactValid = exact.filter(user => user && user.systemuserid);
+        if (exactValid.length === 1) return toOwner(exactValid[0]);
+        if (exactValid.length > 1) throw repOwnerLookupPermanentError(`More than one active Masonville user matched rep ${name}.`, "ACT_AMBIGUOUS_REP_OWNER");
+        // Fallback: ignore hyphens, apostrophes, punctuation and spacing.
+        const target = normalizeRepOwnerName(name);
+        if (!target) throw repOwnerLookupPermanentError(`No active Masonville user matched rep ${name}.`);
+        const tokens = name.split(" ").map(normalizeRepOwnerName).filter(Boolean);
+        const seed = tokens.find(token => token.length >= 3) || tokens[tokens.length - 1] || target;
+        const loose = await queryActiveUsers(`contains(fullname,'${seed.replace(/'/g, "''")}')`);
+        const looseValid = loose.filter(user => user && user.systemuserid && normalizeRepOwnerName(user.fullname) === target);
+        if (looseValid.length === 1) return toOwner(looseValid[0]);
+        if (looseValid.length > 1) throw repOwnerLookupPermanentError(`More than one active Masonville user matched rep ${name} once hyphens and spacing were ignored.`, "ACT_AMBIGUOUS_REP_OWNER");
+        throw repOwnerLookupPermanentError(`No active Masonville user matched rep ${name}.`);
+    };
+
     window.createMasonvilleSalesCallDirect = async function({ accountId, notesPayload, type = "ISReq", companyName = "", repOwnerName = "", activityDate = "" }) {
         const MASONVILLE_API_BASE = "https://wbmasonco.crm.dynamics.com/api/data/v9.2";
         // Mirrors the existing Power Automate CreateRecord owner bind for MVGO Catalog ISREQ records.
@@ -4686,23 +4746,10 @@ iframe[loading="lazy"]{content-visibility:auto}
         const normalizedType = isMvgoCatalogRequest ? "ISReq" : "ISLead";
         let resolvedOriginalOwnerId = "";
         if (!isMvgoCatalogRequest && finalRepName) {
-            const safeRepName = finalRepName.replace(/'/g, "''");
-            const ownerUrl = `${MASONVILLE_API_BASE}/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${encodeURIComponent(`fullname eq '${safeRepName}' and isdisabled eq false`)}&$top=2`;
-            const ownerResponse = await window.actAuthorizedFetch(ownerUrl, {
-                headers: { Accept: "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" }
-            }, "https://wbmasonco.crm.dynamics.com/user_impersonation", true);
-            if (!ownerResponse.ok) throw new Error(`Original rep owner lookup failed for ${finalRepName}: ${ownerResponse.status}`);
-            const ownerMatches = (await ownerResponse.json()).value || [];
-            if (ownerMatches.length !== 1 || !ownerMatches[0]?.systemuserid) {
-                const e = new Error(ownerMatches.length > 1
-                    ? `More than one active Masonville user matched original rep ${finalRepName}.`
-                    : `No active Masonville user matched original rep ${finalRepName}.`);
-                // Rep name cannot be resolved: pause the sync so the item is not assigned to the wrong owner.
-                e.isPermanent = true;
-                e.code = "ACT_UNRESOLVED_REP_OWNER";
-                throw e;
-            }
-            resolvedOriginalOwnerId = cleanGuid(ownerMatches[0].systemuserid);
+            // Exact match, then hyphen/spacing-insensitive match. Temporary lookup failures
+            // throw a retryable error so the queued item is not permanently blocked.
+            const owner = await window.resolveMasonvilleRepOwnerName(finalRepName);
+            resolvedOriginalOwnerId = cleanGuid(owner.systemuserid);
         }
         const payload = {
             mss_salescalltriggerdetails: finalNotes,
@@ -5032,6 +5079,14 @@ iframe[loading="lazy"]{content-visibility:auto}
                 }
             }
 
+            // Resolve the rep owner when the queued payload has none. A temporary lookup
+            // failure keeps the item in Retry; a missing or ambiguous match blocks it.
+            if (!isValidActGuid(item.payload.repOwnerGuid) && item.payload.repOwnerName) {
+                const owner = await window.resolveMasonvilleRepOwnerName(item.payload.repOwnerName);
+                item.payload.repOwnerGuid = owner.systemuserid;
+                await mvPut(item);
+            }
+
             const response = await fetch(MASONVILLE_FLOW_URL, {
                 method: "POST",
                 headers: {
@@ -5110,14 +5165,16 @@ iframe[loading="lazy"]{content-visibility:auto}
                     item.lastStatus = error.status || 0;
                     item.lastError = error.responseText || error.message || "Network error";
                     item.nextAttemptUtc = new Date(Date.now() + mvRetryDelay(item.attempts, error.retryAfter)).toISOString();
+                    // Owner-lookup network/401/5xx failures are transient: keep retrying them.
+                    const temporaryLookup = error.temporary === true || error.code === "ACT_OWNER_LOOKUP_TEMPORARY";
                     // Block items with non-retryable HTTP client errors (4xx except 408 and 429).
-                    if (error.status && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+                    if (!temporaryLookup && error.status && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
                         item.status = "Blocked";
                         item.nextAttemptUtc = null;
                         item.lastError = `Blocked by ACT: HTTP ${error.status} is not retryable. ${item.lastError}`;
                     }
                     // Block permanent errors from ACT's own validation.
-                    if (error.isPermanent || error.code === "ACT_MISSING_ACCOUNT_GUID") {
+                    if (!temporaryLookup && (error.isPermanent || error.code === "ACT_MISSING_ACCOUNT_GUID")) {
                         item.status = "Blocked";
                         item.nextAttemptUtc = null;
                     }
@@ -5297,35 +5354,29 @@ iframe[loading="lazy"]{content-visibility:auto}
             return await window.createMasonvilleSalesCallDirect({ accountId, notesPayload, type: "ISReq", companyName, repOwnerName });
         }
 
-        // Verify the rep owner can be resolved in Dynamics before queuing.
-        // MVGO Catalog Requests (ISReq) are exempt and can go to Matthew Rogers.
-        // Other items must be assigned to the correct rep or not sent at all.
+        let repOwnerGuid = "";
+
+        // Resolve the rep owner in Dynamics before queuing. MVGO Catalog Requests (ISReq) are
+        // exempt and go to Matthew Rogers. Only a definitive no-match/multiple-match blocks;
+        // a temporary lookup failure (network, 401, 5xx) leaves the update queued for retry.
         if (repOwnerName) {
             try {
-                const safeRepName = repOwnerName.replace(/'/g, "''");
-                const ownerUrl = `https://wbmasonco.crm.dynamics.com/api/data/v9.2/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${encodeURIComponent(`fullname eq '${safeRepName}' and isdisabled eq false`)}&$top=2`;
-                const ownerResponse = await window.actAuthorizedFetch(ownerUrl, {
-                    headers: { "Content-Type": "application/json", Accept: "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" }
-                }, "https://wbmasonco.crm.dynamics.com/user_impersonation", true);
-                if (!ownerResponse.ok) throw new Error(`Owner lookup failed: ${ownerResponse.status}`);
-                const ownerMatches = (await ownerResponse.json()).value || [];
-                if (ownerMatches.length !== 1 || !ownerMatches[0]?.systemuserid) {
-                    throw new Error(ownerMatches.length > 1
-                        ? `More than one active Masonville user matched rep ${repOwnerName}.`
-                        : `No active Masonville user matched rep ${repOwnerName}.`);
-                }
+                const owner = await window.resolveMasonvilleRepOwnerName(repOwnerName);
+                repOwnerGuid = owner.systemuserid;
             } catch (error) {
-                console.warn(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics.`, error);
-                const pauseError = new Error(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics. This item must be assigned to the correct rep or not sent.`);
-                pauseError.isPermanent = true;
-                pauseError.code = "ACT_UNRESOLVED_REP_OWNER";
-                throw pauseError;
+                if (error.isPermanent) {
+                    console.warn(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics.`, error);
+                    const pauseError = new Error(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics. This item must be assigned to the correct rep or not sent.`);
+                    pauseError.isPermanent = true;
+                    pauseError.code = error.code || "ACT_UNRESOLVED_REP_OWNER";
+                    throw pauseError;
+                }
+                console.warn(`Masonville owner lookup is temporarily unavailable for "${repOwnerName}"; the update will retry.`, error);
             }
         }
 
-        let repOwnerGuid = "";
         try {
-            if (msalAccount && msalAccount.username) {
+            if (!repOwnerGuid && msalAccount && msalAccount.username) {
                 const userEmail = msalAccount.username.toLowerCase().replace(/'/g, "''");
                 const userRes = await window.actAuthorizedFetch(
                     `https://wbmasonco.crm.dynamics.com/api/data/v9.2/systemusers?$filter=internalemailaddress eq '${userEmail}'&$select=systemuserid`,
@@ -5368,7 +5419,7 @@ iframe[loading="lazy"]{content-visibility:auto}
             item.attempts = 1;
             item.lastStatus = error.status || 0;
             item.lastError = error.responseText || error.message || "Network error";
-            if (error.code === "ACT_MISSING_ACCOUNT_GUID" || error.isPermanent) {
+            if (!error.temporary && (error.code === "ACT_MISSING_ACCOUNT_GUID" || error.isPermanent)) {
                 item.status = "Blocked";
                 item.nextAttemptUtc = null;
             } else {
