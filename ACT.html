@@ -4694,9 +4694,13 @@ iframe[loading="lazy"]{content-visibility:auto}
             if (!ownerResponse.ok) throw new Error(`Original rep owner lookup failed for ${finalRepName}: ${ownerResponse.status}`);
             const ownerMatches = (await ownerResponse.json()).value || [];
             if (ownerMatches.length !== 1 || !ownerMatches[0]?.systemuserid) {
-                throw new Error(ownerMatches.length > 1
+                const e = new Error(ownerMatches.length > 1
                     ? `More than one active Masonville user matched original rep ${finalRepName}.`
                     : `No active Masonville user matched original rep ${finalRepName}.`);
+                // Rep name cannot be resolved: pause the sync so the item is not assigned to the wrong owner.
+                e.isPermanent = true;
+                e.code = "ACT_UNRESOLVED_REP_OWNER";
+                throw e;
             }
             resolvedOriginalOwnerId = cleanGuid(ownerMatches[0].systemuserid);
         }
@@ -4775,7 +4779,7 @@ iframe[loading="lazy"]{content-visibility:auto}
     // Store first, deliver second. IndexedDB is the durable browser store and
     // localStorage is a second emergency mirror. The original timestamps travel
     // with every retry so backfilled notes retain the time the user created them.
-    const MASONVILLE_FLOW_URL = "https://e25b831597b0e29e9b9b7f764adfe8.0f.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/9600fc61adea438ba498b1542e38cf47/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=Z8KzQY52W_xgt246b_SliGmBgZLFc4MbF9OkFe01Z7Q";
+    const MASONVILLE_FLOW_URL = "https://e25b831597b0e29e9b9b7f764adfe8.0f.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/00/workflows/e7ed74e387aa49728f5422edd2bead03/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=sdf1DclHInbQhW26kQpS_xRIrQf_grCLQMnDJhFW-3M";
     const MV_QUEUE_DB = "ACTMasonvilleDeliveryQueue";
     const MV_QUEUE_STORE = "pending";
     const MV_QUEUE_BACKUP_KEY = "ACT_MVGO_NOTE_QUEUE_BACKUP_V1";
@@ -4860,8 +4864,19 @@ iframe[loading="lazy"]{content-visibility:auto}
     }
 
     async function mvDelete(id) {
-        try { await mvDbRequest("readwrite", store => store.delete(id)); }
-        catch (error) { console.warn("IndexedDB queue delete failed.", error); }
+        // Retry the delete a few times so the item is actually removed from IndexedDB.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try { await mvDbRequest("readwrite", store => store.delete(id)); break; }
+            catch (error) {
+                console.warn("IndexedDB queue delete failed.", error);
+                if (attempt < 2) await new Promise(r => setTimeout(r, 100 * (attempt + 1)));
+            }
+        }
+        // Verify the item is gone from IndexedDB; if not, log a warning.
+        try {
+            const remaining = await mvDbRequest("readonly", store => store.get(id));
+            if (remaining) console.warn("Masonville queue item still present in IndexedDB after delete.", id);
+        } catch (_) {}
         const items = (await mvGetQueue()).filter(x => x.id !== id);
         mvWriteBackup(items);
         await mvRefreshBackupAndStatus();
@@ -4999,6 +5014,10 @@ iframe[loading="lazy"]{content-visibility:auto}
                         companyName: verification.accountName || "",
                         repOwnerName: item.payload.repOwnerName || "",
                         activityDate: item.originalCreatedUtc || item.payload.originalCreatedDate || ""
+                    }).catch(error => {
+                        // Preserve the error but ensure it has a status for retry logic.
+                        if (!error.status) error.status = 0;
+                        throw error;
                     });
                     window.markActDiagnosticAction?.("masonville-email-timeline-created", {
                         accountId: verification.accountNumber,
@@ -5091,6 +5110,17 @@ iframe[loading="lazy"]{content-visibility:auto}
                     item.lastStatus = error.status || 0;
                     item.lastError = error.responseText || error.message || "Network error";
                     item.nextAttemptUtc = new Date(Date.now() + mvRetryDelay(item.attempts, error.retryAfter)).toISOString();
+                    // Block items with non-retryable HTTP client errors (4xx except 408 and 429).
+                    if (error.status && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+                        item.status = "Blocked";
+                        item.nextAttemptUtc = null;
+                        item.lastError = `Blocked by ACT: HTTP ${error.status} is not retryable. ${item.lastError}`;
+                    }
+                    // Block permanent errors from ACT's own validation.
+                    if (error.isPermanent || error.code === "ACT_MISSING_ACCOUNT_GUID") {
+                        item.status = "Blocked";
+                        item.nextAttemptUtc = null;
+                    }
                     await mvPut(item);
                     console.warn("Masonville delivery retained for retry.", item.id, error);
                     // Stop a batch after a service/network failure to avoid hammering the Flow environment.
@@ -5267,6 +5297,32 @@ iframe[loading="lazy"]{content-visibility:auto}
             return await window.createMasonvilleSalesCallDirect({ accountId, notesPayload, type: "ISReq", companyName, repOwnerName });
         }
 
+        // Verify the rep owner can be resolved in Dynamics before queuing.
+        // MVGO Catalog Requests (ISReq) are exempt and can go to Matthew Rogers.
+        // Other items must be assigned to the correct rep or not sent at all.
+        if (repOwnerName) {
+            try {
+                const safeRepName = repOwnerName.replace(/'/g, "''");
+                const ownerUrl = `https://wbmasonco.crm.dynamics.com/api/data/v9.2/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${encodeURIComponent(`fullname eq '${safeRepName}' and isdisabled eq false`)}&$top=2`;
+                const ownerResponse = await window.actAuthorizedFetch(ownerUrl, {
+                    headers: { "Content-Type": "application/json", Accept: "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" }
+                }, "https://wbmasonco.crm.dynamics.com/user_impersonation", true);
+                if (!ownerResponse.ok) throw new Error(`Owner lookup failed: ${ownerResponse.status}`);
+                const ownerMatches = (await ownerResponse.json()).value || [];
+                if (ownerMatches.length !== 1 || !ownerMatches[0]?.systemuserid) {
+                    throw new Error(ownerMatches.length > 1
+                        ? `More than one active Masonville user matched rep ${repOwnerName}.`
+                        : `No active Masonville user matched rep ${repOwnerName}.`);
+                }
+            } catch (error) {
+                console.warn(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics.`, error);
+                const pauseError = new Error(`Masonville sync paused: unable to resolve rep "${repOwnerName}" in Dynamics. This item must be assigned to the correct rep or not sent.`);
+                pauseError.isPermanent = true;
+                pauseError.code = "ACT_UNRESOLVED_REP_OWNER";
+                throw pauseError;
+            }
+        }
+
         let repOwnerGuid = "";
         try {
             if (msalAccount && msalAccount.username) {
@@ -5337,6 +5393,15 @@ iframe[loading="lazy"]{content-visibility:auto}
             const backupItems = JSON.parse(localStorage.getItem(MV_QUEUE_BACKUP_KEY) || "[]");
             if ((!dbItems || dbItems.length === 0) && backupItems.length) {
                 for (const item of backupItems) await mvDbRequest("readwrite", store => store.put(item));
+            }
+            // Reset any items stuck in "Sending" status from a crashed/interrupted session so they retry.
+            const recoveredItems = await mvGetQueue();
+            for (const item of recoveredItems) {
+                if (item.status === "Sending") {
+                    item.status = "Retry";
+                    item.nextAttemptUtc = new Date().toISOString();
+                    await mvPut(item);
+                }
             }
         } catch (error) { console.warn("Masonville queue recovery check failed.", error); }
         await mvRefreshBackupAndStatus();
