@@ -6110,6 +6110,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  var ids={
   'btn-export-review-docx':1,
   'btn-export-review-docx-top':1,
+  'btn-export-true-docx':1,
   'btn-save-completed-review-v18':1
  };
  document.addEventListener('click',function(event){
