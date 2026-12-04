@@ -4685,7 +4685,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const opportunityStops=periodKind==='quarter'?['Opportunities This Quarter','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan']:['Opportunities This Month','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan'];
     const snapshot={
       fileName:fileName||'', rawText:String(rawText), previousPeriod, periodKind, metrics,
-      opportunities:sectionText(lines,opportunityStart,opportunityStops),
+      opportunities:sectionText(lines,opportunityStart,opportunityStops)||extractOpportunitySectionV98(rawText),
       parserAudit:{version:'v52441-cell-alignment-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
     };
     window.previousReviewSnapshot=snapshot;
