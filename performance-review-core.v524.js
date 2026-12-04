@@ -4686,7 +4686,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const opportunityStops=periodKind==='quarter'?['Opportunities This Quarter','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan']:['Opportunities This Month','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan'];
     const snapshot={
       fileName:fileName||'', rawText:String(rawText), previousPeriod, periodKind, metrics,
-      opportunities:sectionText(lines,opportunityStart,opportunityStops)||extractOpportunitySectionV98(rawText),
+      opportunities:sectionText(lines,opportunityStart,opportunityStops),
       parserAudit:{version:'v52441-cell-alignment-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
     };
     window.previousReviewSnapshot=snapshot;
@@ -7549,7 +7549,7 @@ function addFullKpiRow(){
  const row=prepareClonedKpiRow(reference.cloneNode(true));body.appendChild(row);qa('input,select,textarea',row).forEach(el=>emit(el,'input'));(q('.exact-kpi-name-editor,.sbs-kpi-label-input,input',row)||row).focus?.();return true;
 }
 function handleAddKpi(e){const btn=e.target.closest('.month-kpi-add,#month-kpi-add,[data-action="add-kpi"]');if(!btn)return;e.preventDefault();e.stopImmediatePropagation();if(!addFullKpiRow()&&typeof window.addCustomKpi==='function')window.addCustomKpi();}
-function opportunitiesValue(){const box=q('#eom-opportunities-last-month');const boxValue=box?clean(box.value):'';if(boxValue)return normalizeMultiline(boxValue);const snapValue=window.previousReviewSnapshot&&typeof window.previousReviewSnapshot==='object'?window.previousReviewSnapshot.opportunities||window.previousReviewOpportunitiesLastMonth||'':'';if(snapValue)return normalizeMultiline(snapValue);const cellValue=window.__lastCellParseResult&&typeof window.__lastCellParseResult==='object'?window.__lastCellParseResult.opportunitiesLastMonth||'':'';if(cellValue)return normalizeMultiline(cellValue);const eomValue=window.__lastEomParseResult&&typeof window.__lastEomParseResult==='object'?window.__lastEomParseResult.opportunitiesLastMonth||'':'';if(eomValue)return normalizeMultiline(eomValue);return''}
+function opportunitiesValue(){const box=q('#eom-opportunities-last-month');return box?normalizeMultiline(box.value):normalizeMultiline(window.previousReviewSnapshot?.opportunities||window.previousReviewOpportunitiesLastMonth||'')}
 function opportunitiesHtml(value){return normalizeMultiline(value).split('\n').filter(Boolean).map(line=>`<span class="parsed-opportunity-line">${esc(line)}</span>`).join('')}
 function patchOpportunities(root,value){if(!root||!value)return;qa('.eom-feedback-title,.old-eom-feedback-title,.summary-row .key',root).forEach(title=>{if(!/opportunities\s+last\s+month/i.test(title.textContent||''))return;const target=title.classList.contains('key')?q('.val',title.closest('.summary-row')):title.nextElementSibling;if(target){target.innerHTML=opportunitiesHtml(value);target.style.whiteSpace='pre-wrap';target.dataset.printField='opportunities-last-month'}})}
 function syncOpportunitiesToPrint(){const value=opportunitiesValue();if(!value)return'';if(window.previousReviewSnapshot&&typeof window.previousReviewSnapshot==='object')window.previousReviewSnapshot.opportunities=value;['summary-preview','print-summary','standalone-eom-print-root','eom-template-print-root','submitted-print-root'].forEach(id=>patchOpportunities(q(`#${id}`),value));return value}
@@ -8496,18 +8496,14 @@ function opportunity(){
  return '';
 }
 function syncOpportunity(){pending=0;var b=document.getElementById('eom-opportunities-last-month');if(!b)return;var v=opportunity();if(v&&v!==lastOpportunity){b.value=v;lastOpportunity=v;b.dataset.source='previous-review-file';b.dataset.previousOpportunityLoaded='true';b.dispatchEvent(new Event('change',{bubbles:true}));}else if(!v&&b.dataset.source==='previous-review-file'){b.value='';b.dataset.previousOpportunityLoaded='false';}}
-function schedule(){clearTimeout(pending);pending=setTimeout(syncOpportunity,60)}
-function opportunitiesParseAttempted(){var box=document.getElementById('eom-opportunities-last-month');return!!(window.__binaryComparisonRender||window.__lastCellParseResult||box&&box.dataset.source==='previous-review-file');}
-function opportunitiesParseSettled(){return!!(window.previousReviewSnapshot&&window.previousReviewSnapshot.parserAudit);}
-function updateOpportunitiesLoadingNote(){var box=document.getElementById('eom-opportunities-last-month');var note=document.getElementById('page2-opportunities-last-month-source');if(!box||!note)return;if(opportunitiesParseAttempted()&&!opportunitiesParseSettled()&&!clean(box.value)){note.textContent='Parsing the previous review now…';note.style.opacity='1'}else if(box.dataset.source==='previous-review-file'){note.textContent='Parsed once from the selected previous-review file. Your edits are retained.'}else{note.textContent='Parsed automatically from the selected previous-review file.'}}
+function schedule(){clearTimeout(pending);pending=setTimeout(syncOpportunity,60);}
 function clearStaticArchive(){
  var links=document.getElementById('sp-file-links');if(links&&!document.getElementById('employee-name')?.value)links.replaceChildren();
  ['emp-shift','emp-break','employee-signature','manager-signature'].forEach(id=>document.querySelectorAll('#'+id).forEach(el=>{if(!el.dataset.runtimeHydrated)el.value='';}));
  var picker=document.getElementById('historical-review-select');if(picker&&!window.previousReviewSnapshot&&!window.selectedHistoricalReviewPeriod){picker.selectedIndex=0;picker.value='';}
 }
 ['previous-review-parsed','previous-review-loaded','historical-review-selected','historical-review-period-changed','review-file-composition-changed'].forEach(n=>{window.addEventListener(n,schedule);document.addEventListener(n,schedule);});
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{clearStaticArchive();schedule();updateOpportunitiesLoadingNote();},{once:true});else{clearStaticArchive();schedule();updateOpportunitiesLoadingNote();}
-window.addEventListener('previous-review-parsed',updateOpportunitiesLoadingNote,{once:true});window.addEventListener('previous-review-file-processed',updateOpportunitiesLoadingNote,{once:true});
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{clearStaticArchive();schedule();},{once:true});else{clearStaticArchive();schedule();}
 })();
 
 
@@ -8754,7 +8750,7 @@ async function commit(reason){
 
  document.documentElement.dataset.kpiSaved='v105-'+reason;window.dispatchEvent(new CustomEvent('kpi-deferred-commit-complete',{detail:{reason:reason,count:rows.length}}));return rows;
 }
-function trigger(e){var b=e.target&&e.target.closest&&e.target.closest('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final');if(!b)return;if(bypass.has(b)){bypass.delete(b);return;}e.stopImmediatePropagation();e.preventDefault();var box=document.getElementById('eom-opportunities-last-month');var parseAttempted=!!window.__binaryComparisonRender||!!window.__lastCellParseResult||!!(box&&box.dataset.source==='previous-review-file');var parseSettled=!!(window.previousReviewSnapshot&&window.previousReviewSnapshot.parserAudit);if(box&&!clean(box.value)&&parseAttempted&&!parseSettled){bypass.add(b);window.showToast&&window.showToast('Waiting for the previous review to finish parsing (up to 30 seconds)...');var waited=0;var check=function(){if(window.previousReviewSnapshot&&window.previousReviewSnapshot.parserAudit){commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){b.click();});                                                                            }else if(waited>=30000){window.showToast&&window.showToast('The previous review did not finish parsing in time. Exporting with blank Opportunities Last Month.');commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){b.click();});}else{waited+=2000;setTimeout(check,2000);}};check();return;}commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){bypass.add(b);b.click();});}
+function trigger(e){var b=e.target&&e.target.closest&&e.target.closest('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final');if(!b)return;if(bypass.has(b)){bypass.delete(b);return;}e.stopImmediatePropagation();e.preventDefault();commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){bypass.add(b);b.click();});}
 document.addEventListener('click',trigger,true);
 function initial(){window.__deferredKpiRowsV105=collect();document.documentElement.dataset.kpiSaveMode='load-and-final-actions-v105';}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initial,{once:true});else initial();
