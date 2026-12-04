@@ -4360,6 +4360,70 @@ async function sendReminderEmail(targetRec) {
 
   if (!res.ok) throw new Error(`Outlook send failed: ${await res.text()}`);
 }
+
+async function sendMissedMakeupEmail(m, parentRecord, statusOverride) {
+  const employee = emp(m.empId) || {};
+  const repName = employee.name || parentRecord?.cr714_name || m.empId || "Team Member";
+
+  // Resolve the Department Head from the original form submission, falling back to the rep's manager chain
+  const rawDeptHead = String(parentRecord?.deptHead || "").trim();
+  const fallbackHead = (employee.manager && employee.manager !== "—") ? employee.manager : (employee.srManager || "");
+  const deptHeadName = rawDeptHead || fallbackHead || "Leadership";
+  const deptHeadEmp = (S.employees || []).find(e =>
+    String(e.name || "").trim().toLowerCase() === deptHeadName.toLowerCase()
+  );
+  const toEmail = deptHeadEmp?.email || "anslee.laroche@wbmason.com";
+
+  const schedDateIso = m.activeSegment?.date || m.dateMissed || "";
+  const scheduledDate = schedDateIso ? fmt(schedDateIso) : (m.activeSegment?.displayDate || "—");
+  const scheduledTime = m.activeSegment
+    ? `${to12Hour(m.activeSegment.start)} - ${to12Hour(m.activeSegment.end)} (${formatDuration(m.activeSegment.duration)})`
+    : `${hoursToHHMM(m.hoursOwed)}h`;
+  const missedDate = m.dateMissed && m.dateMissed !== schedDateIso ? fmt(m.dateMissed) : "";
+  const statusLabel = statusOverride || m.status || "Missed";
+  const cleanNotes = String(m.notes || "").split("\n").filter(line => !line.startsWith("Schedule:")).join("\n").trim();
+
+  const htmlBody = `
+  <div style="font-family: 'Segoe UI', Arial, sans-serif; color: #172033; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+    <div style="background: #dc2626; color: #fff; padding: 16px 20px;">
+      <h2 style="margin: 0; font-size: 20px;">MISSED MAKE-UP SHIFT NOTICE</h2>
+    </div>
+    <div style="padding: 20px; background: #fff;">
+      <p style="margin-top: 0; font-size: 15px;">Hi${deptHeadName !== "Leadership" ? ` ${esc(deptHeadName)}` : ""},</p>
+      <p style="font-size: 15px;">This is a notification that <strong>${esc(repName)}</strong> missed their scheduled make-up shift.</p>
+      <p style="font-size: 14px; font-weight: 600; color: #b91c1c;">Please follow up with the representative regarding their missed make-up time.</p>
+      
+      <div style="margin: 16px 0; padding: 14px 16px; background: #f8fafc; border-left: 4px solid #7c3aed; border-radius: 4px;">
+        <div style="margin-bottom: 6px; font-size: 14px;"><strong>Rep Name:</strong> ${esc(repName)}</div>
+        ${missedDate ? `<div style="margin-bottom: 6px; font-size: 14px;"><strong>Original Absence Date:</strong> ${esc(missedDate)}</div>` : ""}
+        <div style="margin-bottom: 6px; font-size: 14px;"><strong>Scheduled Make-Up Date:</strong> ${esc(scheduledDate)}</div>
+        <div style="margin-bottom: 6px; font-size: 14px;"><strong>Scheduled Shift:</strong> ${esc(scheduledTime)}</div>
+        <div style="margin-bottom: 6px; font-size: 14px;"><strong>Status:</strong> ${esc(statusLabel)}</div>
+        ${cleanNotes ? `<div style="font-size: 14px;"><strong>Request Notes:</strong><br><span style="white-space: pre-wrap; color: #475569;">${esc(cleanNotes)}</span></div>` : ""}
+      </div>
+      <p style="margin-bottom: 0; color: #64748b; font-size: 13px;">Thank you,<br>Workforce Team</p>
+    </div>
+  </div>`;
+
+  const token = await window.getToken("https://graph.microsoft.com/Mail.Send");
+  const res = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      message: {
+        subject: `Missed Make-Up Shift Notice: ${repName}`,
+        body: { contentType: "HTML", content: htmlBody },
+        toRecipients: [{ emailAddress: { address: toEmail } }]
+      },
+      saveToSentItems: true
+    })
+  });
+
+  if (!res.ok) throw new Error(`Outlook send failed: ${await res.text()}`);
+}
   
 function recordModal(rid,presetDate){
   const bEl = document.querySelector(".modal-window-body"), tEl = document.querySelector("#modalHost .tbl-wrap");
@@ -5053,7 +5117,10 @@ function makeupModal(mid, fromRec) {
     <div><label>Notes</label><textarea id="uNotes" rows="2">${esc(cleanNotes)}</textarea></div>
     <div class="mt"><label>Workforce Notes</label><textarea id="uWfNotes" rows="2" placeholder="Enter workforce notes here...">${esc(m.workforceBody || "")}</textarea></div>
     <div class="mfoot">
-      ${mid ? `<button class="btn ghost" id="uDel" style="margin-right:auto">${m.status === "Cancelled" ? "Restore request" : "Cancel request"}</button>` : ""}
+      ${mid ? `<div style="margin-right:auto; display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn ghost" id="uDel">${m.status === "Cancelled" ? "Restore request" : "Cancel request"}</button>
+        ${isAppAdmin() ? `<button class="btn ghost" id="uRemind" style="color:var(--orange);">&#128276; Notify Dept Head</button>` : ""}
+      </div>` : ""}
       <button class="btn ghost" onclick="closeModal()">Cancel</button>
       <button class="btn" id="uSave">Save Shift</button>
     </div>`);
@@ -5067,6 +5134,37 @@ function makeupModal(mid, fromRec) {
         m.status = isCancelled ? "Scheduled" : "Cancelled";
         save(); backModal(); render();
         toast(isCancelled ? "Shift restored" : "Shift cancelled");
+      }
+    };
+  }
+
+  if (mid && $("#uRemind")) {
+    $("#uRemind").onclick = async () => {
+      const employee = emp(m.empId) || {};
+      const rawDeptHead = String(parentRecord?.deptHead || "").trim();
+      const fallbackHead = (employee.manager && employee.manager !== "—") ? employee.manager : (employee.srManager || "");
+      const deptHeadName = rawDeptHead || fallbackHead || "Leadership";
+      const deptHeadEmp = (S.employees || []).find(e =>
+        String(e.name || "").trim().toLowerCase() === deptHeadName.toLowerCase()
+      );
+      const toEmail = deptHeadEmp?.email || "anslee.laroche@wbmason.com";
+
+      if (!confirm(`Send a missed make-up shift notice to ${deptHeadName} (${toEmail})?`)) return;
+
+      const btn = $("#uRemind");
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const selectedStatus = $("#uStatus")?.value || m.status || "Missed";
+        await sendMissedMakeupEmail(m, parentRecord, selectedStatus);
+        toast("Missed make-up shift notice sent!");
+        btn.textContent = "Sent";
+        setTimeout(() => { btn.disabled = false; btn.innerHTML = "&#128276; Notify Dept Head"; }, 3000);
+      } catch (e) {
+        console.error("Missed Make-Up Email Error:", e);
+        toast("Failed to send notice: " + e.message);
+        btn.disabled = false;
+        btn.innerHTML = "&#128276; Notify Dept Head";
       }
     };
   }
@@ -5927,6 +6025,7 @@ function render(){
       body.manager-view-lock #mDel,
       body.manager-view-lock #mDelDay,
       body.manager-view-lock #mRemind,
+      body.manager-view-lock #uRemind,
       body.manager-view-lock #uSave,
       body.manager-view-lock #uDel,
       body.manager-view-lock #uOccMinus,
