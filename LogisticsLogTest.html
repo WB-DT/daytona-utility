@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- 2026-12-04 fix: normalized Dataverse leave-type object/formatted-value shapes and resolved effective Night Shift Time Off 2 IDs. -->
 <!-- Merge audit: compared against Workforce (25).html on 2026-12-04; no safe net-new Workforce-only functions or UI IDs were found. Logistics implementation preserved. -->
 
 <html lang="en">
@@ -1064,8 +1065,25 @@ function format24Hour(timeStr) {
   return `${String(h).padStart(2,'0')}:${m}`;
 }
 
+function leaveTypeCandidates(val) {
+  if(val===null||val===undefined)return [];
+  if(typeof val!=="object")return [val];
+  const preferred=[
+    "cr714_leavetype@OData.Community.Display.V1.FormattedValue",
+    "cr714_typeofleave@OData.Community.Display.V1.FormattedValue",
+    "cr714_leavetype","cr714_typeofleave","rawLeaveType","leaveType","type",
+    "label","Label","name","Name","value","Value"
+  ];
+  const values=[];
+  preferred.forEach(k=>{if(val[k]!==undefined&&val[k]!==null&&val[k]!=="")values.push(val[k]);});
+  Object.keys(val).forEach(k=>{
+    if(/(leave.*type|type.*leave)/i.test(k)&&val[k]!==undefined&&val[k]!==null&&val[k]!=="")values.push(val[k]);
+  });
+  return [...new Set(values.filter(v=>typeof v!=="object").map(v=>String(v).trim()).filter(Boolean))];
+}
 function mapLeaveType(val) {
-  const raw=String(val||"").trim();
+  const candidates=leaveTypeCandidates(val);
+  const raw=candidates.join(" | ").trim();
   if(!raw)return "Present";
   const s=raw.toLowerCase().replace(/[\/_-]+/g," ").replace(/\s+/g," ").trim();
   if(/\b(unplanned)\b/.test(s))return "Unplanned";
@@ -1092,7 +1110,11 @@ function mapLeaveType(val) {
   if(/\b(pto|planned time off|vacation|personal time)\b/.test(s))return "PTO";
   if(/\b(call out|callout|absent|sick)\b/.test(s))return "Call Out";
   if(/\b(final|verbal|written)\b/.test(s))return "Present";
-  console.warn("Unmapped leave type, preserving without creating an occurrence:",raw);
+  console.warn("Unmapped leave type, preserving without creating an occurrence", {
+    recordId: val&&typeof val==="object"?(val.cr714_timeoff_2id||val.cr714_nightshiftmanagerscheduleid||val.cr714_id||""):"",
+    extractedValues:candidates,
+    record:val
+  });
   return "Present";
 }
 function lunchDeductionFromRecord(r){
@@ -2229,7 +2251,14 @@ const cancelledDvIds = new Set(
   const newState=!target.cancelled;
   try{
     if (isNightShift) {
-      const scheduleId=cleanNightShiftId(target.dvId),timeOffId=cleanNightShiftId(target.timeOffLogId);
+      const scheduleId=cleanNightShiftId(target.dvId);
+      const linkedRecord=S.records.find(r=>r!==target&&cleanNightShiftId(r.dvId)===scheduleId&&cleanNightShiftId(r.timeOffLogId));
+      const timeOffId=cleanNightShiftId(
+        target.timeOffLogId||target.timeOffId||target.linkedTimeOffId||target.cr714_timeoff_2id||
+        target._cr714_timeoff_value||target["_cr714_timeoff_value"]||target["cr714_timeoff@odata.bind"]||
+        linkedRecord?.timeOffLogId
+      );
+      if(timeOffId&&!target.timeOffLogId)target.timeOffLogId=timeOffId;
       if(!scheduleId)throw new Error("Night Shift Schedule ID is missing. Nothing was changed.");
       if(!timeOffId)throw new Error("Linked Time Off 2 ID is missing. Sync before removing this assignment.");
       await patchDataverseRecord(timeOffId,{cr714_cancelledrequest:true});
