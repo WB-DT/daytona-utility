@@ -49,7 +49,12 @@ function employeeName() {
 function employeeId() { return clean(document.getElementById('employee-id')?.value || ''); }
 function reviewType() {
   const select = document.getElementById('review-type');
-  return clean(select?.value || select?.selectedOptions?.[0]?.textContent || 'EOM').toUpperCase();
+  const value = clean(select?.value);
+  if (value) return value.toUpperCase();
+  const label = clean(select?.selectedOptions?.[0]?.textContent);
+  /* An unselected review type shows its placeholder ("— Select Review Type —"); never let that
+     placeholder reach the canonical file name. */
+  return !label || /^[\u2014\u2013-]|^(select|choose|pick)\b/i.test(label) ? 'EOM' : label.toUpperCase();
 }
 function reviewTypeLabel() {
   const select = document.getElementById('review-type');
