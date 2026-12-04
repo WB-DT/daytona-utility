@@ -5569,7 +5569,7 @@ restoreAll();render();
     queueMicrotask(()=>{queued=false;const force=forceNext;forceNext=false;window.renderExactKpiWorkspace?.(force);window.refreshKpiMappings?.();window.ensureCompleteMonthComparison?.()});
   }
   window.requestFastMonthWorkspaceRender=requestFastRender;
-  ['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(name=>window.addEventListener(name,()=>{requestFastRender(true);updateOpportunitiesLoadingNote();},{passive:true}));
+  ['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(name=>window.addEventListener(name,()=>requestFastRender(true),{passive:true}));
   document.addEventListener('change',event=>{if(['employee-name','review-period','department','review-type'].includes(event.target?.id))requestFastRender(true)},true);
 })();
 
@@ -5666,7 +5666,7 @@ restoreAll();render();
   };
 function schedule(){if(queued)return;queued=true;queueMicrotask(()=>{queued=false;decorate()})}
  document.addEventListener('DOMContentLoaded',schedule,{once:true});
- ['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(n=>window.addEventListener(n,()=>{schedule();updateOpportunitiesLoadingNote();},{passive:true}));
+ ['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(n=>window.addEventListener(n,schedule,{passive:true}));
  document.addEventListener('click',e=>{if(e.target.closest('.month-kpi-refresh,.month-kpi-add,.month-kpi-edit'))setTimeout(schedule,0)},true);
  const oldRender=window.renderExactKpiWorkspace;window.renderExactKpiWorkspace=function(){const r=oldRender?.apply(this,arguments);schedule();return r};try{renderExactKpiWorkspace=window.renderExactKpiWorkspace}catch(_){}
  window.refreshKpiRowControls=decorate;
@@ -7142,7 +7142,7 @@ let idle=0;const runIdle=fn=>{if(idle&&typeof window.cancelIdleCallback==='funct
 // Replace continuous DOM watching with bounded, event-driven maintenance.
 const refresh=()=>runIdle(()=>{window.rebuildCorrectedHeader?.();window.runFinalAccessibilityReviewV69?.()});
 document.addEventListener('DOMContentLoaded',refresh,{once:true});window.addEventListener('load',refresh,{once:true});
-['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(n=>window.addEventListener(n,()=>{refresh();updateOpportunitiesLoadingNote();},{passive:true}));
+['previous-review-parsed','previous-review-file-processed','kpi-flow-data-ready'].forEach(n=>window.addEventListener(n,refresh,{passive:true}));
 document.addEventListener('click',e=>{if(e.target.closest('header,.btn-row'))setTimeout(refresh,0)},true);
 // Release large transient preview DOM when a preview is closed.
 window.addEventListener('pagehide',()=>{try{const c=document.getElementById('comparison-docx');if(c)c.replaceChildren();const i=document.getElementById('comparison-iframe');if(i)i.src='about:blank'}catch(_){}});
@@ -8496,13 +8496,18 @@ function opportunity(){
  return '';
 }
 function syncOpportunity(){pending=0;var b=document.getElementById('eom-opportunities-last-month');if(!b)return;var v=opportunity();if(v&&v!==lastOpportunity){b.value=v;lastOpportunity=v;b.dataset.source='previous-review-file';b.dataset.previousOpportunityLoaded='true';b.dispatchEvent(new Event('change',{bubbles:true}));}else if(!v&&b.dataset.source==='previous-review-file'){b.value='';b.dataset.previousOpportunityLoaded='false';}}
-function schedule(){clearTimeout(pending);pending=setTimeout(syncOpportunity,60)}function updateOpportunitiesLoadingNote(){var box=document.getElementById('eom-opportunities-last-month');var note=document.getElementById('page2-opportunities-last-month-source');var loading=!window.previousReviewSnapshot||!window.previousReviewSnapshot.opportunities;if(box&&note){if(loading&&box.dataset.source==='previous-review-file'){note.textContent='Parsing the previous review now…';note.style.opacity='1'}else if(!loading&&box.dataset.source==='previous-review-file'){note.textContent='Parsed once from the selected previous-review file. Your edits are retained.'}else if(!box||!box.dataset.source){note.textContent='Parsed automatically from the selected previous-review file.'}}}function clearStaticArchive(){
+function schedule(){clearTimeout(pending);pending=setTimeout(syncOpportunity,60)}
+function opportunitiesParseAttempted(){var box=document.getElementById('eom-opportunities-last-month');return!!(window.__binaryComparisonRender||window.__lastCellParseResult||box&&box.dataset.source==='previous-review-file');}
+function opportunitiesParseSettled(){return!!(window.previousReviewSnapshot&&window.previousReviewSnapshot.parserAudit);}
+function updateOpportunitiesLoadingNote(){var box=document.getElementById('eom-opportunities-last-month');var note=document.getElementById('page2-opportunities-last-month-source');if(!box||!note)return;if(opportunitiesParseAttempted()&&!opportunitiesParseSettled()&&!clean(box.value)){note.textContent='Parsing the previous review now…';note.style.opacity='1'}else if(box.dataset.source==='previous-review-file'){note.textContent='Parsed once from the selected previous-review file. Your edits are retained.'}else{note.textContent='Parsed automatically from the selected previous-review file.'}}
+function clearStaticArchive(){
  var links=document.getElementById('sp-file-links');if(links&&!document.getElementById('employee-name')?.value)links.replaceChildren();
  ['emp-shift','emp-break','employee-signature','manager-signature'].forEach(id=>document.querySelectorAll('#'+id).forEach(el=>{if(!el.dataset.runtimeHydrated)el.value='';}));
  var picker=document.getElementById('historical-review-select');if(picker&&!window.previousReviewSnapshot&&!window.selectedHistoricalReviewPeriod){picker.selectedIndex=0;picker.value='';}
 }
 ['previous-review-parsed','previous-review-loaded','historical-review-selected','historical-review-period-changed','review-file-composition-changed'].forEach(n=>{window.addEventListener(n,schedule);document.addEventListener(n,schedule);});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{clearStaticArchive();schedule();updateOpportunitiesLoadingNote();},{once:true});else{clearStaticArchive();schedule();updateOpportunitiesLoadingNote();}
+window.addEventListener('previous-review-parsed',updateOpportunitiesLoadingNote,{once:true});window.addEventListener('previous-review-file-processed',updateOpportunitiesLoadingNote,{once:true});
 })();
 
 
@@ -8749,7 +8754,7 @@ async function commit(reason){
 
  document.documentElement.dataset.kpiSaved='v105-'+reason;window.dispatchEvent(new CustomEvent('kpi-deferred-commit-complete',{detail:{reason:reason,count:rows.length}}));return rows;
 }
-function trigger(e){var b=e.target&&e.target.closest&&e.target.closest('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final');if(!b)return;if(bypass.has(b)){bypass.delete(b);return;}e.stopImmediatePropagation();e.preventDefault();var box=document.getElementById('eom-opportunities-last-month');var parseInFlight=!window.previousReviewSnapshot||!window.previousReviewSnapshot.opportunities;if(box&&!clean(box.value)&&box.dataset.source==='previous-review-file'&&box.dataset.previousOpportunityLoaded==='false'&&parseInFlight){window.showToast&&window.showToast('Opportunities Last Month is still parsing the previous review. Wait for it to finish before exporting.');return;}if(box&&!clean(box.value)&&!window.previousReviewSnapshot&&(window.__binaryComparisonRender||window.__lastCellParseResult)){window.showToast&&window.showToast('The previous review is still loading. Export will ship a blank Opportunities Last Month section until parsing finishes.');return;}commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){bypass.add(b);b.click();});}
+function trigger(e){var b=e.target&&e.target.closest&&e.target.closest('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final');if(!b)return;if(bypass.has(b)){bypass.delete(b);return;}e.stopImmediatePropagation();e.preventDefault();var box=document.getElementById('eom-opportunities-last-month');var parseAttempted=!!window.__binaryComparisonRender||!!window.__lastCellParseResult||!!(box&&box.dataset.source==='previous-review-file');var parseSettled=!!(window.previousReviewSnapshot&&window.previousReviewSnapshot.parserAudit);if(box&&!clean(box.value)&&parseAttempted&&!parseSettled){window.showToast&&window.showToast('The previous review is still parsing. Wait for it to finish before exporting, or export now and the Opportunities Last Month section will be blank.');return;}commit(b.id.indexOf('submit')>=0?'complete':'docx').then(function(){bypass.add(b);b.click();});}
 document.addEventListener('click',trigger,true);
 function initial(){window.__deferredKpiRowsV105=collect();document.documentElement.dataset.kpiSaveMode='load-and-final-actions-v105';}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initial,{once:true});else initial();
