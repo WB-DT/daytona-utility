@@ -8597,8 +8597,37 @@ function syncPage3Kpi(){kpiTimer=0;window.__reviewDocxBlob=null;window.__reviewD
 if(window.__v98CompactPreviousReviewMemory)return;window.__v98CompactPreviousReviewMemory=true;
 var lastFile='';
 function clean(v){return String(v==null?'':v).replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim();}
-function compact(result){if(!result||typeof result!=='object')return null;var opp=clean(result.opportunitiesLastMonth||result.opportunities||'');return{text:clean(result.text||''),cells:Array.isArray(result.cells)?result.cells.slice():[],periods:Array.isArray(result.periods)?result.periods.map(function(p){return{heading:p.heading,page:p.page,pairs:Array.isArray(p.pairs)?p.pairs.slice():[]};}):[],opportunitiesLastMonth:opp,opportunities:opp};}
-function applyOpportunity(value){value=clean(value);if(value.length<20)return false;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.readOnly=true;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;return true;}
+function extractOpportunity(result){
+ if(!result)return '';
+ var labels=['opportunitieslastmonth','opportunitieslast','opportunitylastmonth'];
+ var normalizeKey=function(v){return clean(v).toLowerCase().replace(/[^a-z0-9]/g,'');};
+ var seen=new Set(),queue=[result],fallback='';
+ while(queue.length){
+  var node=queue.shift();if(node==null)continue;
+  if(typeof node==='string'){if(!fallback)fallback=node;continue;}
+  if(typeof node!=='object'||seen.has(node))continue;seen.add(node);
+  if(Array.isArray(node)){
+   if(node.length>=2&&labels.includes(normalizeKey(node[0]))){var pairValue=clean(node.slice(1).filter(x=>typeof x!=='object').join(' '));if(pairValue)return pairValue;}
+   node.forEach(x=>queue.push(x));continue;
+  }
+  for(const key of Object.keys(node)){
+   var value=node[key],nk=normalizeKey(key);
+   if(labels.includes(nk)||nk==='opportunities'){
+    if(typeof value==='string'&&clean(value))return clean(value);
+    if(value!=null&&typeof value!=='object'&&clean(value))return clean(value);
+   }
+   if(value&&typeof value==='object')queue.push(value);
+  }
+ }
+ var text=clean(result.text||result.rawText||result.allText||fallback).replace(/\r\n?/g,'\n');
+ if(text){
+  var match=text.match(/Opportunities\s+Last\s+Month\s*[:\-]?\s*([\s\S]*?)(?=\n\s*(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|Action\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\b|$)/i);
+  if(match&&clean(match[1]))return clean(match[1]);
+ }
+ return '';
+}
+function compact(result){if(!result||typeof result!=='object')return null;var opp=extractOpportunity(result);return{text:clean(result.text||''),cells:Array.isArray(result.cells)?result.cells.slice():[],periods:Array.isArray(result.periods)?result.periods.map(function(p){return{heading:p.heading,page:p.page,pairs:Array.isArray(p.pairs)?p.pairs.slice():[]};}):[],opportunitiesLastMonth:opp,opportunities:opp};}
+function applyOpportunity(value){value=clean(value);if(!value)return false;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.readOnly=true;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;window.previousReviewSnapshot.opportunitiesLastMonth=value;return true;}
 function finish(){
  var source=window.__lastCellParseResult||window.__lastEomParseResult;var small=compact(source);if(small){window.__lastCellParseResult=small;window.__lastEomParseResult=small;applyOpportunity(small.opportunitiesLastMonth);}
  /* Remove duplicate large parsed-review aliases after the authoritative snapshot exists. */
@@ -8609,7 +8638,7 @@ function finish(){
  document.documentElement.dataset.previousReviewMemory='compact-v98';
 }
 window.addEventListener('previous-review-file-processed',finish);
-window.addEventListener('previous-review-parsed',function(e){var d=e&&e.detail;if(d&&d.fileName&&d.fileName===lastFile)return;lastFile=d&&d.fileName||'';if(d&&d.opportunities)applyOpportunity(d.opportunities);queueMicrotask(finish);});
+window.addEventListener('previous-review-parsed',function(e){var d=e&&e.detail;if(d&&d.fileName&&d.fileName===lastFile)return;lastFile=d&&d.fileName||'';if(d)applyOpportunity(extractOpportunity(d));queueMicrotask(finish);});
 window.compactPreviousReviewMemoryV98=finish;
 })();
 
