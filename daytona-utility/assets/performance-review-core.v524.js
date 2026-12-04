@@ -6868,7 +6868,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
   return rows.slice(0,12);
  }
  function feedback(){return [
-  ['Opportunities Last Month',first('eom-opportunities-last-month','opportunities-last-month')],
+  ['Opportunities Last Month',opportunitiesValue()],
   ['Opportunities This Month',first('eom-opportunities-month','eom-opportunities-this-month')],
   ['Opportunities for This Year',first('eom-opportunities-year')],
   ['Best Practices and Tips',first('eom-best-practices','ext-best-practices')],
