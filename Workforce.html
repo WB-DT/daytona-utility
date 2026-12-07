@@ -1819,7 +1819,7 @@ async function pullFromDataverse(silent = false, options = {}) {
 const cancelledDvIds = new Set(
   (S.records || [])
     .filter(r => r.cancelled && !(r.cancelledDates || []).includes(r.date))
-    .flatMap(r => r.familyDvIds || [r.dvId])
+    .map(r => r.dvId)
     .filter(Boolean)
 );
     const newRecords = [], newMakeups = [];
@@ -1847,14 +1847,13 @@ const cancelledDvIds = new Set(
         if(child.dates.length!==1)return;
         const parent=parents.find(p=>p!==child&&p.start<=child.start&&p.end>=child.end);
         if(!parent)return;
-        child.suppressedBy=parent;
-        parent.familyRows=parent.familyRows||[parent];
-        parent.familyRows.push(child);
-        overlapAudit.push({employee:child.row.cr714_name||"",type:child.type,createdon:child.row.createdon||"",parentId:parent.row.cr714_id||parent.row.cr714_autoid||"",suppressedId:child.row.cr714_id||child.row.cr714_autoid||"",date:child.start,hours:child.hours});
+        const related=[...new Set([...(parent.familyRows||[parent]),...(child.familyRows||[child])])];
+        related.forEach(member=>member.familyRows=related);
+        overlapAudit.push({employee:child.row.cr714_name||"",type:child.type,createdon:child.row.createdon||"",parentId:parent.row.cr714_id||parent.row.cr714_autoid||"",relatedId:child.row.cr714_id||child.row.cr714_autoid||"",date:child.start,hours:child.hours,action:"linked-not-suppressed"});
       });
     });
-    S.settings.overlapFamilyAudit={completedAt:new Date().toISOString(),suppressed:overlapAudit};
-    preparedTimeRows.filter(item=>!item.suppressedBy).forEach(item => {
+    S.settings.overlapFamilyAudit={completedAt:new Date().toISOString(),linked:overlapAudit,suppressed:[]};
+    preparedTimeRows.forEach(item => {
         const r=item.row;
         const email = String(r.cr714_email || "").trim().toLowerCase();
         const name = String(r.cr714_name || "").trim();
@@ -4249,23 +4248,33 @@ function sameCalendarRequest(a,b){
   return [...aIds].some(id=>bIds.has(id));
 }
 function calendarRequestFamily(record){return (S.records||[]).filter(row=>sameCalendarRequest(row,record));}
+function samePhysicalCalendarRequest(a,b){
+  const aDv=normalizeDvId(a?.dvId),bDv=normalizeDvId(b?.dvId);
+  if(aDv&&bDv)return aDv===bDv;
+  const aRequest=normalizeMatchId(a?.requestId),bRequest=normalizeMatchId(b?.requestId);
+  if(aRequest&&bRequest)return aRequest===bRequest;
+  const aBase=String(a?.rid||"").replace(/-\d+$/,"");
+  const bBase=String(b?.rid||"").replace(/-\d+$/,"");
+  return !!aBase&&aBase===bBase;
+}
+function physicalCalendarRequestRows(record){return (S.records||[]).filter(row=>samePhysicalCalendarRequest(row,record));}
 function rangeWeekdaysInclusive(from,to){
   const dates=[];if(!validCalendarIso(from)||!validCalendarIso(to)||from>to)return dates;
   for(let cur=from;cur<=to&&dates.length<730;cur=addDays(cur,1))if(!isWeekend(cur))dates.push(cur);
   return dates;
 }
 function replaceCalendarRequestFamily(target,changes){
-  const family=calendarRequestFamily(target);
+  const family=physicalCalendarRequestRows(target);
   const source=family.slice().sort((a,b)=>String(a.date||"").localeCompare(String(b.date||"")))[0]||target;
   const workDates=rangeWeekdaysInclusive(changes.startDate,changes.endDate);
   if(!workDates.length)throw new Error("The selected range does not contain a weekday.");
   const totalCents=Math.round((Number(changes.hours)||0)*100),baseCents=Math.floor(totalCents/workDates.length);
   const stableBase=String(target.dvId||target.requestId||String(target.rid||uid("r")).replace(/-\d+$/,"")).replace(/[{}]/g,"");
-  S.records=(S.records||[]).filter(row=>!sameCalendarRequest(row,target));
+  S.records=(S.records||[]).filter(row=>!samePhysicalCalendarRequest(row,target));
   const replacements=workDates.map((date,idx)=>({...source,
     rid:`${stableBase}-${idx}`,dvId:target.dvId||source.dvId||"",requestId:target.requestId||source.requestId||"",date,
-    familyDvIds:[...new Set(changes.familyDvIds||target.familyDvIds||source.familyDvIds||[target.dvId].filter(Boolean))],
-    familyRequestIds:[...new Set(changes.familyRequestIds||target.familyRequestIds||source.familyRequestIds||[target.requestId].filter(Boolean))],
+    familyDvIds:[...new Set(target.familyDvIds||source.familyDvIds||[target.dvId].filter(Boolean))],
+    familyRequestIds:[...new Set(target.familyRequestIds||source.familyRequestIds||[target.requestId].filter(Boolean))],
     familySourceRows:(changes.familySourceRows||target.familySourceRows||source.familySourceRows||[]).map(row=>({...row})),
     rawRequestBody:changes.rawRequestBody??source.rawRequestBody??changes.notes??"",
     rawWorkforceBody:changes.rawWorkforceBody??source.rawWorkforceBody??changes.wfNotes??"",
@@ -4947,18 +4956,13 @@ function recordModal(rid,presetDate){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
             const requestDates=dFrom===dTo?usFrom:`${usFrom} - ${usTo}`;
-            const familyIds=[...new Set([targetRec.dvId,...(targetRec.familyDvIds||[])].map(normalizeDvId).filter(Boolean))];
-            const sourceRows=targetRec.familySourceRows||[];
-            pendingFamilyWrites=familyIds.map(dvId=>{
-              const source=sourceRows.find(row=>normalizeDvId(row.dvId)===dvId)||{};
-              const requestId=source.requestId||targetRec.requestId||"";
-              const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||dvId,cr714_id:requestId,createdon:source.createdon||targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-              const payload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
-              return {dvId,requestId,payload};
-            });
-            const settled=await Promise.allSettled(pendingFamilyWrites.map(write=>patchAndVerifyMovedRequest(write.dvId,write.payload,{metadata:{candidateDvIds:familyIds.filter(id=>id!==write.dvId),requestId:write.requestId}})));
-            const failures=settled.map((result,index)=>({result,write:pendingFamilyWrites[index]})).filter(item=>item.result.status==="rejected");
-            if(failures.length)throw new Error(`Calendar family update was only partially confirmed (${pendingFamilyWrites.length-failures.length}/${pendingFamilyWrites.length}). ${failures.map(item=>`${item.write.dvId}: ${item.result.reason?.message||item.result.reason}`).join(" | ")}`);
+            const selectedDvId=normalizeDvId(targetRec.dvId);
+            const selectedSource=(targetRec.familySourceRows||[]).find(row=>normalizeDvId(row.dvId)===selectedDvId)||{};
+            const selectedRequestId=selectedSource.requestId||targetRec.requestId||"";
+            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||selectedDvId,cr714_id:selectedRequestId,createdon:selectedSource.createdon||targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
+            const updatePayload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
+            pendingFamilyWrites=[{dvId:selectedDvId,requestId:selectedRequestId,payload:updatePayload}];
+            await patchAndVerifyMovedRequest(selectedDvId,updatePayload,{metadata:{candidateDvIds:[],requestId:selectedRequestId}});
             if(targetRec.attendanceId&&!String(targetRec.attendanceId).startsWith("snapshot-")&&normalizeDvId(targetRec.attendanceId)!==normalizeDvId(targetRec.dvId)){
               await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId||"",employeeName:emp(empId)?.name||""});
             }
@@ -4971,7 +4975,7 @@ function recordModal(rid,presetDate){
           }
 
           const familyUpdate=replaceCalendarRequestFamily(targetRec,{startDate:dFrom,endDate:dTo,empId,type,hours,notes,wfNotes:cleanWfNotes,rawWorkforceBody:wfNotesForDv,groupWithDate,partialShift,shiftTrade,fmla,voicemail,oss,voucher,completed,occurrence,managerApproval:"Approved"});
-          toast(groupWithDate ? `Grouped with ${fmt(groupWithDate)}` : `Request updated across ${familyUpdate.updatedDays} calendar day${familyUpdate.updatedDays===1?"":"s"}`);
+          toast(groupWithDate ? `Grouped with ${fmt(groupWithDate)}` : `Selected request updated across ${familyUpdate.updatedDays} calendar day${familyUpdate.updatedDays===1?"":"s"}; related original requests were retained`);
         } catch (err) {
           console.error("Update failed:", err);
           const writes=pendingFamilyWrites.length?pendingFamilyWrites:[];
