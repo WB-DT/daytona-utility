@@ -598,6 +598,15 @@ body.team-page-active main#view{max-width:none;width:100%;padding:16px 24px}
 
 #emailPreview .email-preview-drag-person.email-field-selected{outline:3px solid #f59e0b!important;outline-offset:3px;box-shadow:0 0 0 5px rgba(245,158,11,.18)!important}
 #emailBold.active,#emailUnderline.active{background:#0f6cbd!important;color:#fff!important;border-color:#0f6cbd!important}
+
+.redelivery-status{display:inline-flex;align-items:center;gap:7px;min-height:32px;padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--muted);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.redelivery-status:hover{border-color:var(--brand);color:var(--text)}
+.redelivery-status[data-state="pending"]{background:#fff4ce;border-color:#d6a700;color:#7a5200}
+.redelivery-status[data-state="retrying"]{background:#e8f3ff;border-color:#0f6cbd;color:#0f548c}
+.redelivery-status[data-state="clear"]{background:#e8f7ed;border-color:#107c10;color:#0b5a0b}
+.redelivery-status[data-state="failed"]{background:#fde7e9;border-color:#d13438;color:#a4262c}
+.redelivery-status .redelivery-count{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:currentColor;color:#fff;font-size:11px}
+.redelivery-status[data-state="clear"] .redelivery-count{display:none}
 </style>
 </head>
 <body>
@@ -617,6 +626,9 @@ body.team-page-active main#view{max-width:none;width:100%;padding:16px 24px}
     <h1>Workforce</h1>
     <span class="sync-dot" id="syncStatus" role="status" aria-live="polite" data-state="idle" title="Sync status"></span>
     <div class="spacer"></div>
+    <button class="redelivery-status" id="redeliveryStatus" type="button" data-state="clear" title="No updates are waiting for redelivery" aria-live="polite">
+      <span aria-hidden="true">&#8635;</span><span id="redeliveryStatusText">Redelivery clear</span><span class="redelivery-count" id="redeliveryStatusCount">0</span>
+    </button>
     <button class="btn ghost sm" id="syncBtn" title="Pull latest data from Dataverse">&#8635; Sync</button>
   </div>
   <nav id="nav"></nav>
@@ -1324,24 +1336,47 @@ function normalizeMatchId(value) {
 function normalizeDvId(value) {
   return String(value || "").replace(/[{}]/g, "").trim().toLowerCase();
 }
-const WORKFORCE_PENDING_CACHE = "wf.pending.calendar.updates.v1";
+window.WORKFORCE_PENDING_CACHE = window.WORKFORCE_PENDING_CACHE || "wf.pending.calendar.updates.v1";
 function readPendingCalendarUpdates(){
-  try { return JSON.parse(localStorage.getItem(WORKFORCE_PENDING_CACHE) || "{}"); }
+  try { return JSON.parse(localStorage.getItem(window.WORKFORCE_PENDING_CACHE) || "{}"); }
   catch (error) { console.warn("Pending calendar cache could not be read", error); return {}; }
 }
-function cachePendingCalendarUpdate(dvId, payload){
+function pendingRedeliverySummary(){
+  const entries=Object.values(readPendingCalendarUpdates());
+  return {count:entries.length,attempts:entries.reduce((sum,item)=>sum+Number(item.attempts||0),0),lastError:entries.map(item=>item.lastError).filter(Boolean).at(-1)||"",oldest:entries.map(item=>item.savedAt).filter(Boolean).sort()[0]||""};
+}
+function updateRedeliveryStatus(stateOverride=""){
+  const button=document.getElementById("redeliveryStatus"),text=document.getElementById("redeliveryStatusText"),count=document.getElementById("redeliveryStatusCount");
+  if(!button||!text||!count)return;
+  const summary=pendingRedeliverySummary();
+  const state=stateOverride||(summary.count?(summary.attempts?"failed":"pending"):"clear");
+  button.dataset.state=state;count.textContent=String(summary.count);
+  text.textContent=state==="retrying"?`Redelivering ${summary.count}`:summary.count?`${summary.count} pending ${summary.count===1?"redelivery":"redeliveries"}`:"Redelivery clear";
+  button.title=summary.count?`${summary.count} LOA update${summary.count===1?" is":"s are"} cached for redelivery. Attempts: ${summary.attempts}.${summary.lastError?` Last error: ${summary.lastError}`:""} Click for details or use Sync to retry.`:"No updates are waiting for redelivery.";
+}
+function showRedeliveryStatus(){
+  const entries=Object.values(readPendingCalendarUpdates()).sort((a,b)=>String(a.savedAt||"").localeCompare(String(b.savedAt||"")));
+  if(!entries.length)return toast("No updates are waiting for redelivery");
+  const rows=entries.map((item,index)=>`<tr><td>${index+1}</td><td>${esc(item.requestId||"Unknown")}</td><td>${esc(item.savedAt?new Date(item.savedAt).toLocaleString():"Unknown")}</td><td>${Number(item.attempts||0)}</td><td>${esc(item.lastError||"Waiting for Sync")}</td></tr>`).join("");
+  openModal(`<h2>Pending Redelivery</h2><p class="small muted">These LOA dataset updates are queued for PATCH and remain stored until Dataverse confirms delivery.</p><div class="table-wrap"><table><thead><tr><th>#</th><th>Request</th><th>Queued</th><th>Attempts</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div><div class="row" style="margin-top:14px"><button class="btn" id="retryRedeliveryNow">Retry now</button><button class="btn ghost" onclick="closeModal()">Close</button></div>`,"Pending Redelivery");
+  const retry=document.getElementById("retryRedeliveryNow");if(retry)retry.onclick=async()=>{retry.disabled=true;updateRedeliveryStatus("retrying");try{await pullFromDataverse(false);}finally{updateRedeliveryStatus();closeModal();}};
+}
+function cachePendingCalendarUpdate(dvId, payload, metadata={}){
   const id = normalizeDvId(dvId);
   if(!id) return;
   const pending = readPendingCalendarUpdates();
-  pending[id] = { dvId:id, payload, savedAt:new Date().toISOString(), attempts:Number(pending[id]?.attempts||0) };
-  localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  const candidateDvIds=[...new Set([id,...(metadata.candidateDvIds||[])].map(normalizeDvId).filter(Boolean))];
+  pending[id] = { dvId:id, candidateDvIds, requestId:metadata.requestId||pending[id]?.requestId||"", payload, savedAt:new Date().toISOString(), attempts:Number(pending[id]?.attempts||0), status:"queued" };
+  localStorage.setItem(window.WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  updateRedeliveryStatus();
 }
 function clearPendingCalendarUpdate(dvId){
   const id = normalizeDvId(dvId), pending = readPendingCalendarUpdates();
   if(!id || !pending[id]) return;
   delete pending[id];
-  if(Object.keys(pending).length) localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
-  else localStorage.removeItem(WORKFORCE_PENDING_CACHE);
+  if(Object.keys(pending).length) localStorage.setItem(window.WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  else localStorage.removeItem(window.WORKFORCE_PENDING_CACHE);
+  updateRedeliveryStatus();
 }
 function markPendingCalendarAttempt(dvId, error){
   const id = normalizeDvId(dvId), pending = readPendingCalendarUpdates();
@@ -1349,329 +1384,31 @@ function markPendingCalendarAttempt(dvId, error){
   pending[id].attempts = Number(pending[id].attempts||0) + 1;
   pending[id].lastAttemptAt = new Date().toISOString();
   pending[id].lastError = String(error?.message || error || "Unknown error");
-  localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  localStorage.setItem(window.WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  updateRedeliveryStatus("failed");
 }
 async function replayPendingCalendarUpdates(){
   const pending = readPendingCalendarUpdates();
   const entries = Object.values(pending);
-  if(!entries.length) return { attempted:0, recovered:0, failed:0 };
+  if(!entries.length){updateRedeliveryStatus();return { attempted:0, recovered:0, failed:0 };}
+  updateRedeliveryStatus("retrying");
   let recovered=0, failed=0;
   for(const entry of entries){
-    try { await patchAndVerifyMovedRequest(entry.dvId, entry.payload, { skipCacheWrite:true }); recovered++; }
-    catch(error){ markPendingCalendarAttempt(entry.dvId, error); failed++; console.error("Pending calendar update retry failed", entry.dvId, error); }
+    const candidates=[...new Set([entry.dvId,...(entry.candidateDvIds||[])].map(normalizeDvId).filter(Boolean))];
+    let delivered=false,lastError=null;
+    for(const candidate of candidates){
+      try {
+        await patchAndVerifyMovedRequest(candidate,entry.payload,{skipCacheWrite:true,cacheKey:entry.dvId});
+        if(candidate!==entry.dvId) clearPendingCalendarUpdate(entry.dvId);
+        delivered=true;recovered++;break;
+      } catch(error){ lastError=error; }
+    }
+    if(!delivered){ markPendingCalendarAttempt(entry.dvId,lastError); failed++; console.error("Pending calendar update remains queued",entry,lastError); }
   }
+  updateRedeliveryStatus();
   return { attempted:entries.length, recovered, failed };
 }
-function occurrenceNumber(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  const text = String(value).trim().toLowerCase().replace(/[.!]+$/g, "").trim();
-  if (!text) return null;
-  if (["true", "yes", "y", "1"].includes(text)) return 1;
-  if (["false", "no", "n", "0"].includes(text)) return 0;
-  const n = Number(text);
-  if (Number.isFinite(n)) return n;
-  const occurrenceMatch = text.match(/(?:occ(?:urrence)?\s*[:=-]?\s*)?(-?\d+(?:\.\d+)?)\s*(?:occ(?:urrence)?s?)?/i);
-  if (occurrenceMatch) {
-    const parsed = Number(occurrenceMatch[1]);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-function uniqueBy(items, keyFn) {
-  // Deduplication is intentionally disabled. Every source row remains visible.
-  return Array.isArray(items) ? [...items] : [];
-}
-function recordDedupeKey(r) { return ""; }
-function makeupDedupeKey(m) { return ""; }
-function uniqueRecords(items) { return Array.isArray(items) ? [...items] : []; }
-function displayRecordKey(r) { return String(r?.rid || r?.dvId || Math.random()); }
-function consolidatedDisplayRecords(items) {
-  // Preserve one display item per loaded row. Do not merge overlapping requests.
-  return (Array.isArray(items) ? items : []).map(r => ({...r, _variants:[r]}));
-}
-function uniqueMakeups(items) { return Array.isArray(items) ? [...items] : []; }
-function extractGroupWithTag(wfNotes) {
-  const m = String(wfNotes || "").match(/\[GroupWith:(\d{4}-\d{2}-\d{2})\]/i);
-  return m ? m[1] : "";
-}
-function extractCancelledDatesTag(wfNotes) {
-  const m = String(wfNotes || "").match(/\[(?:SkipDates|CancelledDates):([0-9,-]+)\]/i);
-  return m ? m[1].split(",").map(s => s.trim()).filter(validCalendarIso) : [];
-}
-function stripGroupWithTag(wfNotes) {
-  return String(wfNotes || "")
-    .replace(/\s*\[GroupWith:\d{4}-\d{2}-\d{2}\]/gi, "")
-    .replace(/\s*\[(?:SkipDates|CancelledDates):[0-9,-]+\]/gi, "")
-    .trim();
-}
-function injectGroupWithTag(wfNotes, groupDate) {
-  const clean = stripGroupWithTag(wfNotes);
-  if (!groupDate) return clean;
-  return clean ? `${clean}\n[GroupWith:${groupDate}]` : `[GroupWith:${groupDate}]`;
-}
-function injectCancelledDatesTag(wfNotes, cancelledDates) {
-  const clean = String(wfNotes || "").replace(/\s*\[(?:SkipDates|CancelledDates):[0-9,-]+\]/gi, "").trim();
-  const valid = [...new Set((cancelledDates || []).filter(validCalendarIso))].sort();
-  if (!valid.length) return clean;
-  return clean ? `${clean}\n[SkipDates:${valid.join(",")}]` : `[SkipDates:${valid.join(",")}]`;
-}
 
-function recalculateAfterDedupe() {
-  const tdy = today();
-
-  // 1. Clear legacy "waived" flags and extract any saved manual group tags from wfNotes
-  (S.records || []).forEach(r => {
-    r.waived = false;
-    const rawWf = r.rawWorkforceBody || r.wfNotes || "";
-    const extracted = extractGroupWithTag(rawWf);
-    if (extracted && !r.groupWithDate) r.groupWithDate = extracted;
-    if (r.wfNotes) r.wfNotes = stripGroupWithTag(r.wfNotes);
-  });
-
-  // 2. Auto-miss past-due scheduled make-up shifts
-  (S.makeups || []).forEach(m => {
-    if (m.status === "Scheduled" || m.status === "Pending") {
-      const targetDate = m.activeSegment ? m.activeSegment.date : m.dueDate;
-      if (targetDate < tdy) m.status = "Missed";
-    }
-  });
-
-  // 3. Mark Make-Up Time request cards "Completed" ONLY when all of their shifts are Completed
-  (S.records || []).forEach(r => {
-    if (canonicalRecordType(r) === "Make up Time") {
-      const linkedShifts = (S.makeups || []).filter(m =>
-        (m.dvId && r.dvId && m.dvId === r.dvId) ||
-        (m.rid && m.rid === r.rid) ||
-        (m.parentMid && r.rid && r.rid.startsWith(m.parentMid))
-      );
-      if (linkedShifts.length > 0) {
-        r.completed = linkedShifts.every(s => s.status === "Completed");
-      }
-    }
-  });
-
-  return { removedRecords: 0, removedMakeups: 0 };
-}
-
-function currentDataRange() {
-  const [from, to] = range();
-  return from <= to ? [from, to] : [to, from];
-}
-  
-function pipeValue(value){return String(value??"").replace(/\|/g,"/").replace(/[\r\n]+/g," ").trim();}
-function csrAttendanceSnapshot(row){
-  const fields=[
-    ["CSRAttendanceTrackerId",row.cr714_csrattendancetrackerid],
-    ["ID",row.cr714_id],
-    ["EmployeeName",row.cr714_employeename],
-    ["StartDate",row.cr714_startdate?String(row.cr714_startdate).slice(0,10):""],
-    ["EndDate",row.cr714_enddate?String(row.cr714_enddate).slice(0,10):""],
-    ["TypeOfLeave",row.cr714_typeofleave],
-    ["Occurrence",occurrenceNumber(row.cr714_occurrence)??0],
-    ["Notes",row.cr714_notes]
-  ];
-  return fields.map(([key,value])=>`${key}=${pipeValue(value)}`).join("|");
-}
-function isApprovedTimeOffRow(row){return /^approved\b/i.test(String(row?.cr714_managerapproval||"").trim());}
-function approvalOccurrence(row){
-  const explicit=occurrenceNumber(row?.cr714_occurrence);if(explicit!==null)return explicit;
-  const approval=String(row?.cr714_managerapproval||"").toLowerCase();
-  return /\boccurrence\b/.test(approval)&&!/\bno\s+occurr?ence\b/.test(approval)&&!/\bno\s+occurance\b/.test(approval)?1:0;
-}
-function csrSnapshotFromApprovedTimeOff(row){
-  const choice=chooseTimeOffNativeDates(row),start=choice.start||"",end=choice.end||start;
-  if(!start||!end)return {snapshot:"",reason:"Approved row has no resolvable start/end date"};
-  const trackerId=String(row?.cr714_timeoff_2id||"").replace(/[{}]/g,"").trim();
-  if(!trackerId)return {snapshot:"",reason:"Approved row has no Time Off GUID"};
-  const notes=String(row?.cr714_approvalnotes||row?.cr714_requestnotes||row?.cr714_wfnotes||"").trim();
-  const fields=[["CSRAttendanceTrackerId",trackerId],["ID",row?.cr714_id],["EmployeeName",row?.cr714_name],["StartDate",start],["EndDate",end],["TypeOfLeave",row?.cr714_leavetype],["Occurrence",approvalOccurrence(row)],["Notes",notes]];
-  return {snapshot:fields.map(([key,value])=>`${key}=${pipeValue(value)}`).join("|"),reason:""};
-}
-function csrToTimeOffPayload(row,employee){
-  const start=row.cr714_startdate?String(row.cr714_startdate).slice(0,10):"";
-  const end=row.cr714_enddate?String(row.cr714_enddate).slice(0,10):start;
-  const toUs=iso=>{if(!iso)return "";const [y,m,d]=iso.split("-");return `${m}/${d}/${y}`;};
-  const displayRange=start===end?toUs(start):`${toUs(start)} - ${toUs(end)}`;
-  return {
-    cr714_id:String(row.cr714_id||`CSR-${String(row.cr714_csrattendancetrackerid||uid("csr")).replace(/[{}-]/g,"").slice(0,20)}`),
-    cr714_name:String(row.cr714_employeename||employee?.name||""),
-    cr714_email:String(employee?.email||""),
-    cr714_department:String(employee?.dept||""),
-    cr714_leavetype:String(row.cr714_typeofleave||""),
-    cr714_requestnotes:String(row.cr714_notes||""),
-    cr714_occurrence:String(occurrenceNumber(row.cr714_occurrence)??0),
-    cr714_csrattendancetracker:csrAttendanceSnapshot(row)
-  };
-}
-async function createDataverseRow(tableName,payload,headers){
-  const res=await fetch(`${DATAVERSE_URL}/api/data/v9.2/${tableName}`,{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload)});
-  if(!res.ok)throw new Error(`Dataverse POST failed [${res.status}]: ${await res.text()}`);
-  const entity=res.headers.get("OData-EntityId")||"",match=entity.match(/\(([^)]+)\)/);
-  return match?match[1]:"";
-}
-async function reconcileCsrIntoTimeOff(timeRows,attendanceRows,empMapByName,headers){
-  const byId=new Map(),byEmployeeDate=new Map(),claimedTimeOffIds=new Set(),createdRows=[];
-  const trackerAttendanceId=value=>{
-    const match=String(value||"").match(/(?:^|\|)CSRAttendanceTrackerId=([^|]*)/i);
-    return String(match?.[1]||"").replace(/[{}]/g,"").trim().toLowerCase();
-  };
-  const rowKey=row=>String(row?.cr714_timeoff_2id||row?.cr714_id||"").replace(/[{}]/g,"").trim().toLowerCase();
-  timeRows.forEach(row=>{
-    const id=normalizeMatchId(row.cr714_id);if(id)byId.set(id,row);
-    const name=String(row.cr714_name||"").trim().toUpperCase();
-    const dates=chooseTimeOffNativeDates(row).dates;
-    dates.forEach(date=>{const key=`${name}|${date}`;if(name){const rows=byEmployeeDate.get(key)||[];rows.push(row);byEmployeeDate.set(key,rows);}});
-  });
-  let created=0,updated=0,failed=0;const errors=[],unmatched=[];
-  for(const csr of attendanceRows){
-        const start=csr.cr714_startdate?String(csr.cr714_startdate).slice(0,10):"";
-        if(!start)continue;
-        const end=csr.cr714_enddate?String(csr.cr714_enddate).slice(0,10):start;
-        const name=String(csr.cr714_employeename||"").trim();
-        const strippedName = name.toLowerCase().replace(/['".,\-]/g, "");
-        const employee=empMapByName.get(name.toLowerCase()) || empMapByName.get(strippedName);
-        if(!employee){unmatched.push({employeeName:name,requestId:csr.cr714_id||"",attendanceId:csr.cr714_csrattendancetrackerid||"",startDate:start,reason:"Employee was not found in the loaded employee list"});continue;}
-    const id=normalizeMatchId(csr.cr714_id),key=`${name.toUpperCase()}|${start}`;
-    const attendanceId=String(csr.cr714_csrattendancetrackerid||"").replace(/[{}]/g,"").trim().toLowerCase();
-    let target=(id&&byId.get(id))||null;
-    if(target&&claimedTimeOffIds.has(rowKey(target)))target=null;
-    if(!target){
-      let candidates=(byEmployeeDate.get(key)||[]).filter(row=>!claimedTimeOffIds.has(rowKey(row)));
-      if(candidates.length>1&&attendanceId){
-        const trackerMatches=candidates.filter(row=>trackerAttendanceId(row.cr714_csrattendancetracker)===attendanceId);
-        if(trackerMatches.length===1)candidates=trackerMatches;
-      }
-      if(candidates.length>1){
-        const detailMatches=candidates.filter(row=>{
-          const dates=chooseTimeOffNativeDates(row).dates;
-          const rowEnd=dates.length?dates[dates.length-1]:start;
-          return rowEnd===end&&String(row.cr714_leavetype||"").trim().toLowerCase()===String(csr.cr714_typeofleave||"").trim().toLowerCase();
-        });
-        if(detailMatches.length===1)candidates=detailMatches;
-      }
-      if(candidates.length===1)target=candidates[0];
-      else if(candidates.length>1){
-        unmatched.push({employeeName:name,requestId:csr.cr714_id||"",attendanceId:csr.cr714_csrattendancetrackerid||"",startDate:start,reason:`Ambiguous match: ${candidates.length} Time Off rows share this employee and date`});
-        continue;
-      }
-    }
-    const payload=csrToTimeOffPayload(csr,employee);
-    try{
-      if(!target){
-        const newId=await createDataverseRow(TABLE_TIMEOFF,payload,headers);
-        target={...payload,cr714_timeoff_2id:newId,createdon:new Date().toISOString(),modifiedon:new Date().toISOString()};
-        timeRows.push(target);createdRows.push(target);created++;
-        if(id)byId.set(id,target);
-        const rows=byEmployeeDate.get(key)||[];rows.push(target);byEmployeeDate.set(key,rows);
-      }else{
-        const existingTracker=String(target.cr714_csrattendancetracker??"").trim();
-        if(!existingTracker){
-          const trackerPayload={cr714_csrattendancetracker:payload.cr714_csrattendancetracker};
-          await dataversePatch(TABLE_TIMEOFF,target.cr714_timeoff_2id,trackerPayload,"Time Off CSR tracker backfill");
-          Object.assign(target,trackerPayload);updated++;
-        }
-      }
-      const claimedKey=rowKey(target);if(claimedKey)claimedTimeOffIds.add(claimedKey);
-    }catch(error){failed++;errors.push({employeeName:name,requestId:csr.cr714_id||"",attendanceId:csr.cr714_csrattendancetrackerid||"",startDate:start,action:target?"Update":"Create",reason:error?.message||String(error)});console.warn("Silent CSR-to-Time-Off reconciliation skipped a row",error);}
-  }
-  return {created,updated,failed,unmatched,errors,createdRows,processed:attendanceRows.length,completedAt:new Date().toISOString()};
-}
-function updateTrackerFillNotice({state='running',processed=0,total=0,updated=0,skipped=0,errors=0,message=''}){
-  bindTrackerFillNoticeDismiss();
-  const notice=document.getElementById('trackerFillNotice'),copy=document.getElementById('trackerFillCopy'),meter=document.getElementById('trackerFillMeter');
-  if(!notice||!copy||!meter)return;
-  const percent=total?Math.min(100,Math.round((processed/total)*100)):0;
-  notice.dataset.visible='true';notice.dataset.state=state;meter.style.width=`${percent}%`;
-  copy.innerHTML=message||`Tracker fill <b>${processed}/${total}</b> · filled ${updated}${skipped?` · skipped ${skipped}`:''}${errors?` · errors ${errors}`:''}`;
-  notice.title=`Processed ${processed} of ${total}; filled ${updated}; skipped ${skipped}; errors ${errors}`;
-}
-function bindTrackerFillNoticeDismiss(){
-  const button=document.getElementById('trackerFillDismiss'),notice=document.getElementById('trackerFillNotice');
-  if(!button||!notice||button.dataset.bound==='true')return;
-  button.dataset.bound='true';
-  button.addEventListener('click',()=>{notice.dataset.visible='false';});
-}
-let blankTrackerBackfillInFlight=false;
-async function fillBlankCsrTrackerSnapshotsInBackground({api,timeSelect,headers,incremental,todayIso}){
-  if(blankTrackerBackfillInFlight)return;blankTrackerBackfillInFlight=true;
-  const errors=[],unmatched=[];let updated=0,processed=0;
-  try{
-    const blankFilterParts=[`(startswith(cr714_id,'M') or startswith(cr714_id,'A'))`,`(cr714_csrattendancetracker eq null or cr714_csrattendancetracker eq '')`,`startswith(cr714_managerapproval,'Approved')`,`(cr714_cancelledrequest eq false or cr714_cancelledrequest eq null)`];
-    if(incremental)blankFilterParts.push(`modifiedon ge ${odataDateTimeStart(todayIso)} and modifiedon le ${odataDateTimeEnd(todayIso)}`);
-    const blankUrl=`${api}/${TABLE_TIMEOFF}?$select=${timeSelect}&$filter=${encodeURIComponent(blankFilterParts.join(' and '))}&$orderby=modifiedon desc`;
-    updateTrackerFillNotice({state:'running',message:'Checking approved M/A rows with blank CSR tracker values...'});
-    const blankRows=await fetchAllOData(blankUrl,headers);
-    updateTrackerFillNotice({state:'running',processed:0,total:blankRows.length,updated:0,message:blankRows.length?`Tracker fill <b>0/${blankRows.length}</b> · starting`:'No approved blank M/A tracker values found'});
-    for(const row of blankRows){
-      if(String(row.cr714_csrattendancetracker??'').trim()){processed++;continue;}
-      if(!isApprovedTimeOffRow(row)){unmatched.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Skipped',reason:'Manager approval is not approved'});processed++;continue;}
-      const built=csrSnapshotFromApprovedTimeOff(row);
-      if(!built.snapshot){unmatched.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Skipped',reason:built.reason});processed++;continue;}
-      try{
-        await dataversePatch(TABLE_TIMEOFF,row.cr714_timeoff_2id,{cr714_csrattendancetracker:built.snapshot},'Approved Time Off CSR tracker backfill');
-        row.cr714_csrattendancetracker=built.snapshot;updated++;
-        (S.records||[]).filter(r=>String(r.dvId||'')===String(row.cr714_timeoff_2id||'')).forEach(r=>r.csrAttendanceTracker=built.snapshot);
-        const parsed=parseCsrTrackerSnapshot(built.snapshot,row,updated);
-        if(parsed){S.csrAttendanceRows=(S.csrAttendanceRows||[]).filter(existing=>String(existing._timeOffId||'')!==String(row.cr714_timeoff_2id||''));S.csrAttendanceRows.push(parsed);}
-      }catch(error){errors.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Update',reason:error?.message||String(error)});}
-      processed++;updateTrackerFillNotice({processed,total:blankRows.length,updated,skipped:unmatched.length,errors:errors.length});
-      if(processed%25===0)await new Promise(resolve=>setTimeout(resolve,0));
-    }
-    const report={created:0,updated,failed:errors.length,unmatched,errors,processed:blankRows.length,createdRows:[],completedAt:new Date().toISOString(),mode:'approved M/A blank-only CSR snapshot fill'};
-    S.settings.lastCsrReconcile=`${new Date().toLocaleString()} · approved M/A blank fill ${updated}, errors ${errors.length}, skipped ${unmatched.length}`;S.settings.csrReconciliationReport=report;
-    save();updateReconciliationBadge();updateSyncStatusIndicator();if(UI.tab==='csrAttendance')render();
-    updateTrackerFillNotice({state:'complete',processed:blankRows.length,total:blankRows.length,updated,skipped:unmatched.length,errors:errors.length,message:blankRows.length?`Tracker fill complete · <b>${updated}</b> approved M/A row(s) filled${unmatched.length?` · ${unmatched.length} skipped`:''}${errors.length?` · ${errors.length} errors`:''}`:'Tracker fill complete · no approved blank M/A values found'});
-  }catch(error){updateTrackerFillNotice({state:'error',processed,total:0,updated,skipped:unmatched.length,errors:errors.length+1,message:'Tracker fill paused · background error'});console.warn('Approved M/A CSR tracker background fill failed without blocking the app',error);S.settings.lastCsrReconcile=`${new Date().toLocaleString()} · approved M/A background fill failed: ${error?.message||String(error)}`;save();}
-  finally{blankTrackerBackfillInFlight=false;}
-}
-
-function parseCsrTrackerSnapshot(snapshot,timeRow,index){
-  const raw=String(snapshot||"").trim();
-  if(!raw)return null;
-  const values={};raw.split("|").forEach(part=>{const at=part.indexOf("=");if(at>0)values[part.slice(0,at).trim()]=part.slice(at+1).trim();});
-  const recognized=values.CSRAttendanceTrackerId||values.ID||values.EmployeeName||values.StartDate||values.EndDate||values.TypeOfLeave||values.Notes;
-  if(!recognized)return null;
-  const start=appDateOnly(values.StartDate)||appDateOnly(timeRow?.cr714_startdate);
-  const end=appDateOnly(values.EndDate)||appDateOnly(timeRow?.cr714_enddate)||start;
-  return {
-    cr714_csrattendancetrackerid:values.CSRAttendanceTrackerId||`snapshot-${timeRow?.cr714_timeoff_2id||index}`,
-    cr714_id:values.ID||timeRow?.cr714_id||"",
-    cr714_employeename:values.EmployeeName||timeRow?.cr714_name||"",
-    cr714_startdate:start?`${start}T00:00:00Z`:"",
-    cr714_enddate:end?`${end}T00:00:00Z`:"",
-    cr714_typeofleave:values.TypeOfLeave||timeRow?.cr714_leavetype||"",
-    cr714_notes:values.Notes||"",
-    cr714_occurrence:values.Occurrence||timeRow?.cr714_occurrence||"",
-    createdon:timeRow?.createdon||"",
-    _snapshotSource:true,_timeOffId:timeRow?.cr714_timeoff_2id||""
-  };
-}
-function csrRowsFromTimeOffSnapshots(timeRows){
-  return (timeRows||[])
-    .map((timeRow,index)=>parseCsrTrackerSnapshot(timeRow?.cr714_csrattendancetracker,timeRow,index))
-    .filter(row=>row&&String(row.cr714_csrattendancetrackerid||"").trim());
-}
-function mergeNightShiftScheduleRows(rows){
-  const norm=value=>String(value||"").trim().toLowerCase().replace(/\s+/g," ");
-  const sourceRows=(rows||[]).filter(row=>{
-    const active = row?.cr714_active;
-    const isActive = active === undefined || active === null || active === true || active === 1 || String(active).toLowerCase() === "true" || String(active) === "1";
-    return isActive && appDateOnly(row?.cr714_date) && String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim();
-  });
-  const sourceKeys=new Set();
-  sourceRows.forEach(row=>{
-    const date=appDateOnly(row.cr714_date),email=String(row.cr714_manageremail||"").trim().toLowerCase(),suppliedName=String(row.cr714_manageronduty||"").trim();
-    const employee=(S.employees||[]).find(e=>(email&&norm(e.email)===email)||(suppliedName&&norm(e.name)===norm(suppliedName)));
-    const name=suppliedName||employee?.name||email,empId=employee?.id||email||`NSM-${norm(name).replace(/[^a-z0-9]+/g,"-")}`,key=`${date}|${norm(email||name)}`;
-    if(sourceKeys.has(key))return;sourceKeys.add(key);
-    const duplicate=(S.records||[]).some(record=>{if(record.date!==date||record.cancelled||scheduleEmailBucket(record)!=="Night Manager")return false;const e=emp(record.empId)||{};return (email&&norm(e.email||record.managerEmail)===email)||norm(e.name||record.managerName||record.empId)===norm(name);});
-    if(duplicate)return;
-    if(!employee&&!(S.employees||[]).some(e=>e.id===empId))S.employees.push({id:empId,name,email,dept:"Management",title:"Night Shift Manager",status:"Active",shift:"Night"});
-    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),timeOffLogId:String(row.cr714_timeofflogid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,source:"night-shift-schedule",cancelled:false});
-  });
-}
 async function pullFromDataverse(silent = false, options = {}) {
   const emailBaselineBeforeLoad=captureEmailCalendarBaseline();
   const [rangeFrom, rangeTo] = currentDataRange();
@@ -2231,24 +1968,13 @@ const cancelledDvIds = new Set(
   const newState=!target.cancelled;
   try{
     if (isNightShift) {
-      if (target.cancelled) throw new Error("Night Shift Manager assignments are restored by creating or reactivating the assignment, not from Cancellations.");
-      if (!target.dvId) throw new Error("Night Shift Schedule ID is missing. Run Sync before retrying.");
-      if (!target.timeOffLogId) throw new Error("Linked Time Off 2 ID is missing. Run Sync before retrying; no records were changed.");
-      const managerLabel = target.managerName || emp(target.empId)?.name || "this manager";
-      const dateLabel = validCalendarIso(target.date) ? fmt(target.date) : (target.date || "the selected date");
-      const confirmed = confirm(`Cancel the Night Shift Manager assignment for ${managerLabel} on ${dateLabel}?\n\nThis will cancel the linked Time Off record and deactivate the Night Shift Schedule assignment. This action will not delete either Dataverse record.`);
-      if (!confirmed) { toast("Night Shift cancellation was not submitted"); return; }
+      if(!target.dvId||!target.timeOffLogId)throw new Error("Night Shift Schedule or linked Time Off 2 ID is missing. Run Sync before retrying.");
+      const managerLabel=target.managerName||emp(target.empId)?.name||"this manager",dateLabel=validCalendarIso(target.date)?fmt(target.date):(target.date||"the selected date");
+      if(!confirm(`Cancel the Night Shift Manager assignment for ${managerLabel} on ${dateLabel}?\n\nThis cancels the linked Time Off record and deactivates the Night Shift Schedule assignment. Neither record will be deleted.`)){toast("Night Shift cancellation was not submitted");return;}
       await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:true});
-      try {
-        await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,target.dvId,{cr714_active:false},"Night Shift Schedule");
-      } catch (scheduleError) {
-        try { await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:false}); }
-        catch (rollbackError) { throw new Error(`Night Shift cancellation failed and the Time Off rollback also failed. Run Sync before retrying. Schedule error: ${scheduleError.message}. Rollback error: ${rollbackError.message}`); }
-        throw new Error(`Night Shift cancellation failed. The linked Time Off row was restored successfully. ${scheduleError.message}`);
-      }
-      S.records = S.records.filter(r => normalizeDvId(r.dvId) !== normalizeDvId(target.dvId));
-      save();backModal();render();toast("Night Shift Manager assignment cancelled in both Dataverse tables");
-      return;
+      try{await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,target.dvId,{cr714_active:false},"Night Shift Schedule");}
+      catch(scheduleError){await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:false});throw new Error(`Night Shift cancellation failed; the linked Time Off row was restored. ${scheduleError.message}`);}
+      S.records=S.records.filter(r=>normalizeDvId(r.dvId)!==normalizeDvId(target.dvId));save();backModal();render();toast("Night Shift Manager assignment cancelled in both Dataverse tables");return;
     }
     const familyIds=[...new Set((target.familyDvIds?.length?target.familyDvIds:[target.dvId]).filter(Boolean))];
     if(familyIds.length)await Promise.all(familyIds.map(id=>patchDataverseRecord(id,{cr714_cancelledrequest:newState})));
@@ -2312,6 +2038,9 @@ async function deleteRecordFromDataverse(rid) {
 }
 
 async function dataversePatch(tableName,recordId,payload,label){
+  if(!tableName)throw new Error("Dataverse table name is required.");
+  if(!recordId)throw new Error(`${label||"Dataverse"} record ID is required; the local dataset was not changed.`);
+  if(!payload||!Object.keys(payload).length)throw new Error(`${label||"Dataverse"} update payload is empty; the local dataset was not changed.`);
   if(!recordId)throw new Error(`${label||"Dataverse"} record ID is missing`);
   const token=await getDataverseToken();
   if(!token)throw new Error("Authentication missing");
@@ -2901,7 +2630,7 @@ async function readTimeOffRequestBodies(dvId){
 }
 function sameStoredBody(actual,expected){return String(actual??"")===String(expected??"");}
 async function patchAndVerifyMovedRequest(dvId,payload,options={}){
-  if(!options.skipCacheWrite) cachePendingCalendarUpdate(dvId,payload);
+  if(!options.skipCacheWrite) cachePendingCalendarUpdate(dvId,payload,options.metadata||{});
   await patchDataverseRecord(dvId,payload);
   let stored=await readTimeOffRequestBodies(dvId);
   const bodyMatches=sameStoredBody(stored.cr714_requestnotes,payload.cr714_requestnotes)&&sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes);
@@ -2915,7 +2644,7 @@ async function patchAndVerifyMovedRequest(dvId,payload,options={}){
   if(!sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes))throw new Error(`Dataverse did not retain the Workforce Notes body for ${dvId}.`);
   if(payload.cr714_requestdates!==undefined&&!sameStoredBody(stored.cr714_requestdates,payload.cr714_requestdates))throw new Error(`Dataverse did not retain the Request Dates range for ${dvId}.`);
   if(appDateOnly(stored.cr714_startdate)!==appDateOnly(payload.cr714_startdate)||appDateOnly(stored.cr714_enddate)!==appDateOnly(payload.cr714_enddate))throw new Error(`Dataverse did not retain the requested calendar date range for ${dvId}.`);
-  clearPendingCalendarUpdate(dvId);
+  clearPendingCalendarUpdate(options.cacheKey||dvId);
   return stored;
 }
 async function moveCalendarRecord(rid,targetDate){
@@ -3188,6 +2917,23 @@ function filteredRecords(from,to){
 function emp(id){ return S.employees?.find(e=>e.id===id); }
 function isOcc(r){ return !r.cancelled && !r.waived && occurrenceNumber(r.occurrence) > 0; }
 
+function consolidatedDisplayRecords(records){
+  const rows=(records||[]).filter(Boolean),byKey=new Map();
+  const richness=row=>[row.dvId,row.requestId,row.rawRequestBody,row.rawWorkforceBody,row.notes,row.wfNotes,row.managerApproval,row.familyDvIds?.length,row.familySourceRows?.length].reduce((n,v)=>n+(v?1:0),0);
+  for(const row of rows){
+    const stable=normalizeDvId(row.dvId)||normalizeMatchId(row.requestId)||String(row.rid||"").replace(/-\d+$/,"")||`local:${row.empId||""}:${row.date||""}:${canonicalRecordType(row)}`;
+    const key=[stable,row.empId||"",row.date||"",canonicalRecordType(row),row.cancelled?"1":"0"].join("|");
+    const prior=byKey.get(key);
+    if(!prior){byKey.set(key,row);continue;}
+    const preferred=richness(row)>richness(prior)?row:prior,other=preferred===row?prior:row;
+    byKey.set(key,{...other,...preferred,
+      familyDvIds:[...new Set([...(other.familyDvIds||[]),...(preferred.familyDvIds||[]),other.dvId,preferred.dvId].filter(Boolean))],
+      familyRequestIds:[...new Set([...(other.familyRequestIds||[]),...(preferred.familyRequestIds||[]),other.requestId,preferred.requestId].filter(Boolean))],
+      familySourceRows:[...(other.familySourceRows||[]),...(preferred.familySourceRows||[])]
+    });
+  }
+  return [...byKey.values()].sort((a,b)=>String(a.date||"").localeCompare(String(b.date||""))||String(a.empId||"").localeCompare(String(b.empId||"")));
+}
 function recordOverlapsRange(r,from,to){const start=r.requestStartDate||r.date,end=r.requestEndDate||start;return !!start&&!!end&&start<=to&&end>=from;}
 const OCCURRENCE_ELIGIBLE_TYPES=new Set(["Call Out","Short Shift","Tardy","NCNS","Unplanned"]);
 function isOccurrenceEligible(r){
@@ -4986,7 +4732,7 @@ function recordModal(rid,presetDate){
             const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
             const requestDates=dFrom===dTo?usFrom:`${usFrom} - ${usTo}`;
             const updatePayload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
-            await patchAndVerifyMovedRequest(targetRec.dvId,updatePayload);
+            await patchAndVerifyMovedRequest(targetRec.dvId,updatePayload,{metadata:{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""}});
             if(targetRec.attendanceId&&!String(targetRec.attendanceId).startsWith("snapshot-")&&normalizeDvId(targetRec.attendanceId)!==normalizeDvId(targetRec.dvId)){
               await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId||"",employeeName:emp(empId)?.name||""});
             }
@@ -5003,11 +4749,13 @@ function recordModal(rid,presetDate){
         } catch (err) {
           console.error("Update failed:", err);
           if (err.message.includes("404")) {
-            S.records = S.records.filter(r => r.dvId !== targetRec.dvId);
-            S.makeups = S.makeups.filter(m => m.dvId !== targetRec.dvId);
-            save(); backModal(); render(); toast("Record was deleted in Dataverse. Removed locally.");
+            cachePendingCalendarUpdate(targetRec.dvId,updatePayload,{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""});
+            markPendingCalendarAttempt(targetRec.dvId,err);
+            toast("Dataverse did not accept the LOA update. The original calendar family was retained and the update was queued for redelivery on Sync.");
           } else {
-            toast("Failed to update record: " + err.message);
+            cachePendingCalendarUpdate(targetRec.dvId,updatePayload,{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""});
+            markPendingCalendarAttempt(targetRec.dvId,err);
+            toast("LOA update was not confirmed. The original calendar family was retained and the update was queued for redelivery on Sync.");
           }
         } finally {
           hideSyncCover();
@@ -6077,7 +5825,7 @@ function render(){
   // Force tab safety on re-renders
   if (isManagerView() && UI.tab === "email") UI.tab = "dashboard";
   
-  renderNav(); renderFilters(); setSync("");
+  renderNav(); renderFilters(); setSync(""); updateRedeliveryStatus();
   document.body.classList.toggle("employee-data-active",UI.tab==="employeeData");
   document.body.classList.toggle("email-page-active",UI.tab==="email");
   
@@ -6334,6 +6082,8 @@ $("#filterBar").addEventListener("click",e=>{ if(e.target.id==="fClear"){
   Object.assign(UI,{preset:"month",anchor:today(),from:null,to:null,dept:"",repName:"",title:"",supervisor:"",manager:"",q:"",type:""}); render(); }});
 
 $("#syncBtn").onclick=async(e)=>{await pullFromDataverse(false, {full: e.shiftKey});};
+$("#redeliveryStatus").onclick=showRedeliveryStatus;
+updateRedeliveryStatus();
 const reconcileReportBtn=$("#reconcileReportBtn"); if(reconcileReportBtn) reconcileReportBtn.onclick=reconciliationReportModal;
 updateReconciliationBadge();
 document.addEventListener("keydown",e=>{ if(e.key==="Escape") closeModal(); });
