@@ -4709,12 +4709,22 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const periodKind=headerMatch&&/quarter/i.test(headerMatch[0])?'quarter':'month';
     const opportunityStart=periodKind==='quarter'?'Opportunities Last Quarter':'Opportunities Last Month';
     const opportunityStops=periodKind==='quarter'?['Opportunities This Quarter','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan']:['Opportunities This Month','Opportunities for This Year','Ongoing Opportunities','Best Practices','Action Plan'];
+    const parsedOpportunities=sectionText(lines,opportunityStart,opportunityStops);
     const snapshot={
       fileName:fileName||'', rawText:String(rawText), previousPeriod, periodKind, metrics,
-      opportunities:sectionText(lines,opportunityStart,opportunityStops),
-      parserAudit:{version:'v52441-cell-alignment-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
+      opportunities:parsedOpportunities,opportunitiesLastMonth:parsedOpportunities,
+      parserAudit:{version:'v524109-opportunities-direct-apply',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false,opportunitiesFound:!!parsedOpportunities,opportunitiesLength:parsedOpportunities.length}
     };
     window.previousReviewSnapshot=snapshot;
+    window.previousReviewOpportunitiesLastMonth=parsedOpportunities;
+    window.__lastEomParseResult={...(window.__lastEomParseResult||{}),opportunities:parsedOpportunities,opportunitiesLastMonth:parsedOpportunities};
+    const applyParsedOpportunities=()=>{
+      const field=document.getElementById('eom-opportunities-last-month');
+      if(!field||!parsedOpportunities)return false;
+      field.value=parsedOpportunities;field.setAttribute('value',parsedOpportunities);field.readOnly=true;field.dataset.source='parsed-prior-review';
+      field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));return true;
+    };
+    applyParsedOpportunities();setTimeout(applyParsedOpportunities,100);setTimeout(applyParsedOpportunities,750);setTimeout(applyParsedOpportunities,2000);
     try{window.__priorReviewFileCacheV524104?.writeSnapshot?.(snapshot);}catch(_){ }
     try{window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:snapshot}));}catch(_){ }
     return snapshot;
@@ -10496,4 +10506,60 @@ async function restoreActive(reason){
 }
 async function init(){ui();await expire();await restoreActive('initial');setTimeout(()=>restoreActive('post-startup-750ms'),750);setTimeout(()=>restoreActive('post-startup-2500ms'),2500);window.addEventListener('auth-state-changed',()=>setTimeout(()=>restoreActive('auth-state-changed'),0));window.addEventListener('load',()=>setTimeout(()=>restoreActive('window-load'),250));document.addEventListener('input',e=>{if(e.target.closest?.('#main-app')&&!e.target.matches('[type=file]'))queue('input')},true);document.addEventListener('change',e=>{if(e.target.closest?.('#main-app')&&!e.target.matches('[type=file]'))queue('change',100)},true);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&dirty)queue('visibilitychange',0)});window.addEventListener('pagehide',()=>{if(dirty)queue('pagehide',0)});['previous-review-parsed','previous-review-file-processed','dataverse-current-month-kpis-applied','kpi-table-ready'].forEach(name=>window.addEventListener(name,()=>{if(!restoring)queue(name,100)}));try{bc=new BroadcastChannel(CH);bc.onmessage=e=>{const m=e.data||{};if(m.tab===TAB||m.reviewId!==activeId)return;if(m.type==='open')status('This review is open in another tab',true);if(m.type==='save'&&m.revision>(window.__activeSavedReview?.revision||0))status('Newer revision in another tab. Reload before editing.',true)}}catch(_){}status('Local review autosave ready')}
 window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.SavedReviewController=Object.freeze({version:'v524.107',initialize:init,create:()=>{activeId=crypto.randomUUID();return save('create')},save,restore,list,search,openPage,markSubmitted,attachSignedReview:signed,remove,expireOldDrafts:expire,clearAll,quota,getActiveReviewId:()=>activeId,audit:async()=>({database:DB,count:(await list()).length,activeId,dirty,quota:await quota()})});if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+
+/* ===== v524.110 Opportunities Last Month retry control ===== */
+(()=>{'use strict';
+ if(window.__opportunitiesRetryV524110)return;window.__opportunitiesRetryV524110=true;
+ const clean=value=>String(value??'').replace(/\r\n?/g,'\n').trim();
+ function parsedValue(){
+  return clean(
+   window.__lastEomParseResult?.opportunitiesLastMonth||
+   window.__lastEomParseResult?.opportunities||
+   window.__lastCellParseResult?.opportunitiesLastMonth||
+   window.__lastCellParseResult?.opportunities||
+   window.previousReviewSnapshot?.opportunitiesLastMonth||
+   window.previousReviewSnapshot?.opportunities||
+   window.previousReviewOpportunitiesLastMonth||''
+  );
+ }
+ function apply(value,source='parsed-retry'){
+  const field=document.getElementById('eom-opportunities-last-month');value=clean(value);
+  if(!field||!value)return false;
+  field.value=value;field.setAttribute('value',value);field.readOnly=true;field.dataset.source=source;field.dataset.previousOpportunityLoaded='true';
+  window.previousReviewOpportunitiesLastMonth=value;
+  window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};
+  window.previousReviewSnapshot.opportunities=value;window.previousReviewSnapshot.opportunitiesLastMonth=value;
+  field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
+  window.SavedReviewController?.queueSave?.('opportunities-retry',100);
+  return true;
+ }
+ async function retry(button){
+  if(button){button.disabled=true;button.classList.add('is-spinning');button.setAttribute('aria-busy','true')}
+  let value=parsedValue(),applied=apply(value);
+  if(!applied){
+   try{await window.__restorePriorReviewSnapshotV524106?.()}catch(error){console.warn('[Opportunities retry snapshot]',error)}
+   value=parsedValue();applied=apply(value);
+  }
+  if(!applied){
+   try{window.dispatchEvent(new CustomEvent('opportunities-last-month-retry-requested',{detail:{at:new Date().toISOString()}}))}catch(_){}
+   await new Promise(resolve=>setTimeout(resolve,250));value=parsedValue();applied=apply(value);
+  }
+  const field=document.getElementById('eom-opportunities-last-month');
+  if(field){field.dataset.retryStatus=applied?'applied':'not-found';field.title=applied?'Parsed Opportunities Last Month reapplied.':'No parsed Opportunities Last Month data is currently available.'}
+  if(button){button.disabled=false;button.classList.remove('is-spinning');button.removeAttribute('aria-busy');button.title=applied?'Parsed data reapplied':'No parsed data found'}
+  return applied;
+ }
+ function install(){
+  const field=document.getElementById('eom-opportunities-last-month');if(!field||document.getElementById('btn-refresh-opportunities-last-month'))return false;
+  const host=field.parentElement||field.closest?.('.form-group,.field-group,.input-group');if(!host)return false;
+  host.classList.add('opportunities-retry-host-v524110');
+  const button=document.createElement('button');button.type='button';button.id='btn-refresh-opportunities-last-month';button.className='opportunities-retry-btn-v524110';button.title='Retry parsed Opportunities Last Month';button.setAttribute('aria-label','Retry parsed Opportunities Last Month');button.innerHTML='<i class="fas fa-sync-alt" aria-hidden="true"></i>';
+  button.addEventListener('click',()=>retry(button));host.appendChild(button);
+  if(!document.getElementById('opportunities-retry-style-v524110')){const style=document.createElement('style');style.id='opportunities-retry-style-v524110';style.textContent='.opportunities-retry-host-v524110{position:relative!important}.opportunities-retry-host-v524110 #eom-opportunities-last-month{padding-right:38px!important}.opportunities-retry-btn-v524110{position:absolute;top:8px;right:8px;z-index:3;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid #536987;border-radius:7px;background:#17263b;color:#8ec5ff;cursor:pointer;box-shadow:0 2px 6px #0004}.opportunities-retry-btn-v524110:hover{background:#234063;color:#fff}.opportunities-retry-btn-v524110:focus-visible{outline:2px solid #67b7ff;outline-offset:2px}.opportunities-retry-btn-v524110.is-spinning i{animation:opportunities-retry-spin-v524110 .7s linear infinite}@keyframes opportunities-retry-spin-v524110{to{transform:rotate(360deg)}}';document.head.appendChild(style)}
+  return true;
+ }
+ window.retryOpportunitiesLastMonthV524110=retry;
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{install();setTimeout(install,500);setTimeout(install,2000)},{once:true});else{install();setTimeout(install,500);setTimeout(install,2000)}
+ window.addEventListener('saved-review-restored',install);window.addEventListener('previous-review-parsed',install);
 })();
