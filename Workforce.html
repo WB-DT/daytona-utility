@@ -2844,12 +2844,15 @@ async function patchAndVerifyMovedRequest(dvId,payload){
   let stored=await readTimeOffRequestBodies(dvId);
   const bodyMatches=sameStoredBody(stored.cr714_requestnotes,payload.cr714_requestnotes)&&sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes);
   const dateMatches=appDateOnly(stored.cr714_startdate)===appDateOnly(payload.cr714_startdate)&&appDateOnly(stored.cr714_enddate)===appDateOnly(payload.cr714_enddate);
-  if(!bodyMatches||!dateMatches){
+  const requestDatesMatch=payload.cr714_requestdates===undefined||sameStoredBody(stored.cr714_requestdates,payload.cr714_requestdates);
+  if(!bodyMatches||!dateMatches||!requestDatesMatch){
     await patchDataverseRecord(dvId,payload);
     stored=await readTimeOffRequestBodies(dvId);
   }
   if(!sameStoredBody(stored.cr714_requestnotes,payload.cr714_requestnotes))throw new Error(`Dataverse did not retain the Request Notes body for ${dvId}.`);
   if(!sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes))throw new Error(`Dataverse did not retain the Workforce Notes body for ${dvId}.`);
+  if(payload.cr714_requestdates!==undefined&&!sameStoredBody(stored.cr714_requestdates,payload.cr714_requestdates))throw new Error(`Dataverse did not retain the Request Dates range for ${dvId}.`);
+  if(appDateOnly(stored.cr714_startdate)!==appDateOnly(payload.cr714_startdate)||appDateOnly(stored.cr714_enddate)!==appDateOnly(payload.cr714_enddate))throw new Error(`Dataverse did not retain the requested calendar date range for ${dvId}.`);
   return stored;
 }
 async function moveCalendarRecord(rid,targetDate){
@@ -4917,7 +4920,12 @@ function recordModal(rid,presetDate){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
             const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
+            const requestDates=dFrom===dTo?usFrom:`${usFrom} - ${usTo}`;
+            const updatePayload={cr714_startdate:usFrom,cr714_enddate:usTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
+            await patchAndVerifyMovedRequest(targetRec.dvId,updatePayload);
+            if(targetRec.attendanceId&&!String(targetRec.attendanceId).startsWith("snapshot-")&&normalizeDvId(targetRec.attendanceId)!==normalizeDvId(targetRec.dvId)){
+              await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId||"",employeeName:emp(empId)?.name||""});
+            }
             const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(targetRec.dvId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
             if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:targetRec.dvId,_snapshotSource:true});
           }else if(targetRec.attendanceId){
