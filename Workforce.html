@@ -2234,27 +2234,18 @@ const cancelledDvIds = new Set(
       if (target.cancelled) throw new Error("Night Shift Manager assignments are restored by creating or reactivating the assignment, not from Cancellations.");
       if (!target.dvId) throw new Error("Night Shift Schedule ID is missing. Run Sync before retrying.");
       if (!target.timeOffLogId) throw new Error("Linked Time Off 2 ID is missing. Run Sync before retrying; no records were changed.");
-
       const managerLabel = target.managerName || emp(target.empId)?.name || "this manager";
       const dateLabel = validCalendarIso(target.date) ? fmt(target.date) : (target.date || "the selected date");
       const confirmed = confirm(`Cancel the Night Shift Manager assignment for ${managerLabel} on ${dateLabel}?\n\nThis will cancel the linked Time Off record and deactivate the Night Shift Schedule assignment. This action will not delete either Dataverse record.`);
-      if (!confirmed) {
-        toast("Night Shift cancellation was not submitted");
-        return;
-      }
-
+      if (!confirmed) { toast("Night Shift cancellation was not submitted"); return; }
       await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:true});
       try {
         await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,target.dvId,{cr714_active:false},"Night Shift Schedule");
       } catch (scheduleError) {
-        try {
-          await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:false});
-        } catch (rollbackError) {
-          throw new Error(`Night Shift cancellation failed and the Time Off rollback also failed. Run Sync before retrying. Schedule error: ${scheduleError.message}. Rollback error: ${rollbackError.message}`);
-        }
+        try { await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:false}); }
+        catch (rollbackError) { throw new Error(`Night Shift cancellation failed and the Time Off rollback also failed. Run Sync before retrying. Schedule error: ${scheduleError.message}. Rollback error: ${rollbackError.message}`); }
         throw new Error(`Night Shift cancellation failed. The linked Time Off row was restored successfully. ${scheduleError.message}`);
       }
-
       S.records = S.records.filter(r => normalizeDvId(r.dvId) !== normalizeDvId(target.dvId));
       save();backModal();render();toast("Night Shift Manager assignment cancelled in both Dataverse tables");
       return;
@@ -4325,7 +4316,7 @@ function replaceCalendarRequestFamily(target,changes){
     completed:changes.completed!==undefined?!!changes.completed:!!source.completed,
     occurrence:idx===0?(Number(changes.occurrence)||0):0,
     sourceStartDate:changes.startDate,sourceEndDate:changes.endDate,requestStartDate:changes.startDate,requestEndDate:changes.endDate,
-    parsedDisplayRange:[...workDates],dateSource:"manual edit: synchronized request range",dateConfidence:"high",
+    parsedDisplayRange:[...workDates],cancelledDates:extractCancelledDatesTag(changes.rawWorkforceBody??changes.wfNotes??""),dateSource:"manual edit: synchronized request range",dateConfidence:"high",
     rawLeaveType:changes.type,calendarTypeSource:"cr714_leavetype",managerApproval:changes.managerApproval!==undefined?changes.managerApproval:(target.managerApproval||source.managerApproval||"")
       }));
   S.records.push(...replacements);
@@ -4901,7 +4892,8 @@ function recordModal(rid,presetDate){
     const cleanWfNotes = stripGroupWithTag($("#mWfNotes").value.trim());
     const groupWithDate = $("#mGroupOcc") ? $("#mGroupOcc").value : "";
     const existingCancelledDates = rid ? extractCancelledDatesTag(r.rawWorkforceBody || r.wfNotes || "") : [];
-    const wfNotesForDv = injectCancelledDatesTag(injectGroupWithTag(cleanWfNotes, groupWithDate), existingCancelledDates);
+    const retainedCancelledDates = existingCancelledDates.filter(date => date !== r.date);
+    const wfNotesForDv = injectCancelledDatesTag(injectGroupWithTag(cleanWfNotes, groupWithDate), retainedCancelledDates);
     const partialShift = $("#mPartial").value.trim();
     const shiftTrade = type === "Shift Trade" ? ($("#mShiftTrade")?.value || "").trim() : "";
     const fmla = $("#mFmla").checked;
