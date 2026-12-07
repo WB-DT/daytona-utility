@@ -1,26 +1,6 @@
-/* Performance Review Portal v524.19 core asset.
+/* Performance Review Portal v523 core asset.
    Source: v522. Business logic, embedded payloads, authentication, Dataverse, workflow, and shared utilities. */
 'use strict';
-/* v525.18: shared Opportunities Last Month reader. Legacy submission/rendering
-   authorities live in separate scopes, so they must not call a later private
-   window.getOpportunitiesLastMonthV52518() declaration directly. */
-window.getOpportunitiesLastMonthV52518 = window.getOpportunitiesLastMonthV52518 || function(){
-  const box = document.getElementById('eom-opportunities-last-month');
-  const value = box ? box.value : (window.previousReviewSnapshot?.opportunities || window.previousReviewOpportunitiesLastMonth || '');
-  return String(value ?? '').replace(/\r\n?/g, '\n').trim();
-};
-/* v525.19: preserve Page 2 paragraphs in every HTML-to-DOCX route.
-   contenteditable emits one newline for Enter-created blocks, so every run of
-   newlines is a paragraph boundary. Do not wait for a blank line. */
-window.narrativeHtmlV52518 = function(value){
-  const clean = String(value ?? '').replace(/\r\n?/g, '\n').trim();
-  if(!clean) return '&nbsp;';
-  const escape = function(text){return String(text ?? '').replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];});};
-  return clean.split(/\n+/).map(function(paragraph){
-    return '<p class="review-narrative-paragraph" style="margin:0 0 8pt;line-height:1.25;white-space:normal;">' + escape(paragraph.trim()) + '</p>';
-  }).filter(function(html){return !/>\s*<\/p>$/.test(html);}).join('');
-};
-
 /* v524.2: one observer authority for all KPI DOM changes. */
 if(!window.KPIObserverHub){
  window.KPIObserverHub=(()=>{
@@ -166,24 +146,6 @@ if(!window.KPIObserverHub){
     msalInstance.setActiveAccount?.(account);
     return account;
   }
-  function getCurrentMsalAccountV52464(){
-    // Never enumerate the entire MSAL cache when this session already has an
-    // authoritative account. getAllAccounts() can throw multiple_matching_tokens
-    // when stale duplicate ID-token entries exist for the same corporate user.
-    let account=msalAccount||msalInstance.getActiveAccount?.()||null;
-    if(account)return setCurrentMsalAccount(account);
-    try{
-      const accounts=msalInstance.getAllAccounts();
-      account=accounts.find(a=>a?.tenantId===msalConfig.auth.tenantId)||accounts[0]||null;
-      return account?setCurrentMsalAccount(account):null;
-    }catch(error){
-      if(error?.errorCode==='multiple_matching_tokens'||/multiple_matching_tokens/i.test(String(error?.message||''))){
-        console.warn('[Auth v524.64] Duplicate MSAL cache entries detected. A specific active account is required; avoiding ambiguous cache enumeration.',error);
-        return null;
-      }
-      throw error;
-    }
-  }
   async function resolveCurrentMicrosoftUser(account,tokenResponse){
     account=setCurrentMsalAccount(account);
     if(!account)return '';
@@ -324,29 +286,12 @@ if(!window.KPIObserverHub){
   };
   window.__comparisonPreviewRendered = false;
   window.__pendingComparisonRender = null;
-  window.__comparisonViewerHasContentV524104 = function() {
-    const box = document.getElementById('comparison-docx');
-    const iframe = document.getElementById('comparison-iframe');
-    const boxShown = !!(box && box.isConnected && box.children.length && getComputedStyle(box).display !== 'none' && box.textContent.trim());
-    const frameShown = !!(iframe && iframe.getAttribute('src'));
-    return boxShown || frameShown;
-  };
   window.runPendingComparisonPreview = async function() {
-    // v524.104: the modal is reopened from page 3 after the viewer was emptied, and the
-    // in-memory Flow response may be gone. Re-render instead of trusting the old flag.
-    if (window.__comparisonViewerHasContentV524104()) { window.__comparisonPreviewRendered = true; return true; }
+    if (window.__comparisonPreviewRendered || typeof window.__pendingComparisonRender !== 'function') return;
     const iframeLoader = document.getElementById('iframe-loader');
     if (iframeLoader) iframeLoader.style.display = 'flex';
-    try {
-      if (typeof window.__pendingComparisonRender === 'function') await window.__pendingComparisonRender();
-      if (!window.__comparisonViewerHasContentV524104()) await window.__renderCachedPriorReviewV524104?.();
-    } catch (error) {
-      console.error('Comparison render failed', error);
-    } finally {
-      window.__comparisonPreviewRendered = true;
-      if (iframeLoader) iframeLoader.style.display = 'none';
-    }
-    return window.__comparisonViewerHasContentV524104();
+    try { await window.__pendingComparisonRender(); }
+    finally { window.__comparisonPreviewRendered = true; }
   };
 
 
@@ -402,7 +347,6 @@ if(!window.KPIObserverHub){
   window.resetDocZoom = function() { window.__docZoom = 1; window.applyDocZoom(); };
 
   window.setPanel1ArchiveLock = function(isLocked) {
-    if (!isLocked && window.__employeeLookupLoaderHold === true) return;
     const panel = document.getElementById('panel-1');
     const overlay = document.getElementById('panel1-lock-overlay');
     const nextBtn = document.getElementById('btn-next-panel1');
@@ -761,7 +705,8 @@ if(!window.KPIObserverHub){
 
     const task = (async () => {
       const isDataverse = scopes.some(scope => /crm\.dynamics\.com/i.test(scope));
-      let account = getCurrentMsalAccountV52464();
+      const accounts = msalInstance.getAllAccounts();
+      let account = msalAccount || msalInstance.getActiveAccount?.() || accounts[0] || null;
       if (!account) {
         window.setConnectionStatus('auth','warning','Auth: Sign-in required','Sign in before requesting Dataverse data.');
         const err = new Error('No signed-in Microsoft account is available.');
@@ -810,7 +755,7 @@ if(!window.KPIObserverHub){
   };
 
   window.connectReportsAndOpenApp = async function() {
-    const account = getCurrentMsalAccountV52464();
+    const account = msalAccount || msalInstance.getActiveAccount?.() || msalInstance.getAllAccounts()[0];
     if (!account) {
       window.showLoginConnectionError('Please sign in with Microsoft first.', false);
       return false;
@@ -885,7 +830,7 @@ if(!window.KPIObserverHub){
   window.logout = async function () {
     try { localStorage.removeItem(VERIFIED_NAME_CACHE_KEY); localStorage.removeItem(DAILY_LOGIN_CACHE_KEY); } catch (_) {}
     window.setConnectionStatus('auth','loading','Auth: Signing out','Signing out of Microsoft.');
-    const account = getCurrentMsalAccountV52464();
+    const account = msalAccount || msalInstance.getActiveAccount?.() || msalInstance.getAllAccounts()[0] || null;
     try {
       await msalInstance.logoutPopup({ account, postLogoutRedirectUri: msalConfig.auth.postLogoutRedirectUri, mainWindowRedirectUri: msalConfig.auth.postLogoutRedirectUri });
     } finally { window.location.reload(); }
@@ -955,8 +900,7 @@ if(!window.KPIObserverHub){
       window.setConnectionStatus('auth','error','Auth: Redirect failed',redirectError.message||'Microsoft redirect sign-in failed.');
     }
     // Keep MSAL account/token state across days. MSAL refreshes expired tokens itself.
-    const startupAccount = redirectResponse?.account ? setCurrentMsalAccount(redirectResponse.account) : getCurrentMsalAccountV52464();
-    const accounts = startupAccount ? [startupAccount] : [];
+    const accounts = redirectResponse?.account ? [redirectResponse.account] : msalInstance.getAllAccounts();
     const overlay = document.getElementById('login-overlay');
     const app = document.getElementById('main-app');
     const showLogin=(message)=>{if(app)app.style.display='none';if(overlay)overlay.style.display='flex';window.setConnectionStatus('auth','pending','Auth: Sign-in required',message||'Sign in with your current Microsoft account.');window.setConnectionStatus('pbi','idle','Metrics: Flow waiting','Power Automate metrics will load after sign-in.');window.setConnectionStatus('archive','idle','Archive: Waiting for sign-in','Archive access will use the signed-in manager.');};
@@ -2204,8 +2148,6 @@ if(!window.KPIObserverHub){
                   try {
                       const bytes = decodeBase64ToBytes(fileContentBase64);
                       if (!bytes) throw new Error('Flow returned file content, but it was not valid base64.');
-                      // v524.104: keep the saved prior review so page 3 can reopen it without another Flow call.
-                      window.__priorReviewFileCacheV524104?.write({ fileName, base64: fileContentBase64, contentType: returnedContentType, extension: returnedExtension });
 
                       if (fileNameLower.endsWith('.pdf') || returnedExtension === 'pdf' || String(returnedContentType).toLowerCase().includes('pdf')) {
                           const pdfLibraryPromise = window.ensureDocumentLibraries('pdf');
@@ -2374,12 +2316,6 @@ if(!window.KPIObserverHub){
               }
           } else {
               if (linksBox) linksBox.innerHTML = '<div style="padding:10px; font-size:0.85rem; color:var(--text-muted);">No archived reviews found for this name.</div>';
-              const cachedPriorReview = await window.__priorReviewFileCacheV524104?.read?.();
-              if (cachedPriorReview?.base64) {
-                  window.__comparisonPreviewRendered = false;
-                  window.__pendingComparisonRender = function() { return window.__renderCachedPriorReviewV524104(); };
-                  document.querySelectorAll('.btn-show-comparison').forEach(btn => btn.style.display = 'inline-flex');
-              }
               const histTextEl = document.getElementById('sp-history-summary-text'); if (histTextEl) histTextEl.innerText = "No Historical Reviews Found";
               if (historyRequestId === window.__historyRequestSequence && !historyController.signal.aborted) {
                   setLastReviewStatus('warning', 'No prior review found');
@@ -2397,59 +2333,8 @@ if(!window.KPIObserverHub){
       }
   };
 
-  async function waitForArchiveTerminalStateV52481(employeeName, generation, timeoutMs = 120000) {
-    const started = Date.now();
-    const terminalStates = new Set(['ok', 'warning', 'error']);
-    while (Date.now() - started < timeoutMs) {
-      if (val('employee-name') !== employeeName || generation !== window.__employeeLookupGeneration) {
-        return { status: 'stale' };
-      }
-      const archive = window.__connectionState?.archive || {};
-      const state = String(archive.state || '').toLowerCase();
-      const loading = state === 'loading' || document.body.classList.contains('archive-loader-active');
-      if (terminalStates.has(state) && !loading) {
-        return { status: state, label: archive.label || '', detail: archive.detail || '' };
-      }
-      await new Promise(resolve => setTimeout(resolve, 125));
-    }
-    return { status: 'timeout' };
-  }
-
-  // v524.93: a stalled Flow or a hung Dataverse page used to keep the Panel 1
-  // archive lock up forever, because nothing bounded the dependent lookups and
-  // the only failsafe was itself ignored while the loader hold was set.
-  // Bound each lookup so the pipeline always reaches its release path.
-  const ARCHIVE_LOOKUP_TIMEOUT_MS = 30000;
-  const METRICS_LOOKUP_TIMEOUT_MS = 45000;
-
-  function boundedLookupV52493(promise, timeoutMs, label, onTimeout) {
-    let timer = 0;
-    const deadline = new Promise(resolve => {
-      timer = setTimeout(() => {
-        try { if (typeof onTimeout === 'function') onTimeout(); } catch (error) { console.warn('[EmployeeLookup v524.93] Timeout cleanup failed:', error); }
-        console.warn(`[EmployeeLookup v524.93] ${label} did not settle within ${timeoutMs} ms; releasing the loader.`);
-        resolve({ status: 'timeout' });
-      }, timeoutMs);
-    });
-    return Promise.race([
-      Promise.resolve(promise).then(
-        value => ({ status: 'fulfilled', value }),
-        reason => ({ status: 'rejected', reason })
-      ),
-      deadline
-    ]).finally(() => clearTimeout(timer));
-  }
-
   async function autoFillEmployee() {
     const empName = val('employee-name');
-    const lookupGeneration = window.__employeeLookupGeneration = (window.__employeeLookupGeneration || 0) + 1;
-    if (empName) {
-      window.__employeeLookupLoaderHold = true;
-      window.__employeeLookupStartedAt = Date.now();
-      window.setPanel1ArchiveLock?.(true);
-      const phaseText = document.getElementById('archive-loader-phase-text');
-      if (phaseText) phaseText.textContent = 'Loading employee, prior review, and performance data...';
-    }
     window.pbiCache = {};
     window.currentMonthMetrics = {};
     
@@ -2484,8 +2369,6 @@ if(!window.KPIObserverHub){
         if (document.getElementById('comparison-docx')) {
             document.getElementById('comparison-docx').innerHTML = '';
         }
-        window.__employeeLookupLoaderHold = false;
-        window.setPanel1ArchiveLock?.(false);
         return;
     }
     
@@ -2589,68 +2472,15 @@ if(!window.KPIObserverHub){
     } catch(e) {
         console.error("Auto-fill API error: ", e);
     } finally {
-        // v524.93: the loader hold and Panel 1 lock are released on every exit
-        // path, including the stale-selection exits (Start Over clears the
-        // employee while a lookup is running). A newer lookup keeps ownership:
-        // it bumped the generation and will release its own hold.
-        const releaseLoaderOwnership = () => {
-          if (lookupGeneration !== window.__employeeLookupGeneration) return false;
-          window.__employeeLookupLoaderHold = false;
-          window.setPanel1ArchiveLock?.(false);
-          document.body.classList.remove('archive-loader-active');
-          clearTimeout(window.__panel1ArchiveLockFailsafe);
-          ['api-loader','iframe-loader'].forEach(id => {
-            const element = document.getElementById(id);
-            if (element) element.style.display = 'none';
-          });
-          if (loader) loader.style.display = 'none';
-          return true;
-        };
-        try {
-          if (val('employee-name') !== empName || lookupGeneration !== window.__employeeLookupGeneration) return;
-          updateMetricsUI();
-          setLastReviewLoading(true, 'Loading prior review and performance data — please wait before proceeding...');
-          const phaseText = document.getElementById('archive-loader-phase-text');
-          if (phaseText) phaseText.textContent = 'Loading prior review and performance data...';
+        if (val('employee-name') !== empName) { if(loader) loader.style.display = 'none'; return; }
+        updateMetricsUI(); 
+        
+        setLastReviewLoading(true, 'Checking prior review history — please wait before proceeding...');
+        window.fetchSharePointHistory(empName);
 
-          // fetchSharePointHistory resolves only after the Flow response has been
-          // parsed and applied to the review-history UI. Do not add a second polling
-          // wait after data arrival; wait for the real data promise and metrics only.
-          // Both dependent lookups are bounded so neither can pin the loader.
-          const historyResultPromise = boundedLookupV52493(
-            Promise.resolve().then(() => window.fetchSharePointHistory(empName)),
-            ARCHIVE_LOOKUP_TIMEOUT_MS,
-            'SharePoint history',
-            () => {
-              if (lookupGeneration !== window.__employeeLookupGeneration) return;
-              try { window.__historyRequestController?.abort?.(); } catch (_) {}
-              window.setConnectionStatus?.('archive','warning','Archive: Timed Out','Archive lookup exceeded 30 seconds. Continue the review or retry the lookup.');
-              setLastReviewStatus('warning', 'Prior review search timed out');
-            }
-          );
-          const metricsResultPromise = boundedLookupV52493(
-            Promise.resolve().then(() => fetchAllPbiDataInBackground(false)),
-            METRICS_LOOKUP_TIMEOUT_MS,
-            'Monthly metrics'
-          );
-          const [historyResult, metricsResult] = await Promise.all([historyResultPromise, metricsResultPromise]);
-
-          if (val('employee-name') !== empName || lookupGeneration !== window.__employeeLookupGeneration) return;
-          [historyResult, metricsResult]
-            .filter(result => result.status === 'rejected')
-            .forEach(result => console.error('[EmployeeLookup v524.93] Dependent lookup failed:', result.reason));
-          updateMetricsUI();
-          console.info('[EmployeeLookup v524.93] Selection pipeline settled and released loader ownership.', {
-            employee: empName,
-            employeeRecordLoaded: !!window.selectedEmployeeRecord,
-            history: historyResult.status,
-            historyDataApplied: historyResult.status === 'fulfilled',
-            metrics: metricsResult.status,
-            elapsedMs: Date.now() - (window.__employeeLookupStartedAt || Date.now())
-          });
-        } finally {
-          releaseLoaderOwnership();
-        }
+        fetchAllPbiDataInBackground(false);
+        
+        if(loader) loader.style.display = 'none';
     }
   }
 
@@ -3029,34 +2859,11 @@ if(!window.KPIObserverHub){
       const sectionHtml = (title, htmlValue) => `<div class="summary-section review-print-section"><h3>${esc(title)}</h3>${htmlValue || '—'}</div>`;
       const selectedText = (id) => { const el=document.getElementById(id); if(!el) return ''; if(el.tagName==='SELECT') return el.options[el.selectedIndex]?.text || el.value || ''; return el.value || ''; };
       const rating = (id) => RATING_LABELS[val(id)] || selectedText(id) || '—';
-      const workingDaysPresent = () => {
-        const fieldValue = val('m-days-present');
-        const parsedField = Number(String(fieldValue || '').match(/-?\d+(?:\.\d+)?/)?.[0]);
-        if (Number.isFinite(parsedField) && parsedField > 0) return parsedField;
-        const availabilityRow = [...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(candidate => String(candidate.dataset.columnKey || '').toLowerCase().startsWith('availability'));
-        const sources = [
-          availabilityRow?.querySelector('.sbs-current-value,input[data-current-value],.sbs-current-input')?.value,
-          availabilityRow?.dataset?.currentValue,
-          availabilityRow?.querySelector('.sbs-parsed-value,.sbs-parsed-value-input,input[data-previous-value]')?.value,
-          availabilityRow?.dataset?.previousValue
-        ];
-        for (const source of sources) {
-          const numbers = String(source || '').match(/-?\d+(?:\.\d+)?/g) || [];
-          const candidate = numbers.length > 1 ? Number(numbers[1]) : Number(numbers[0]);
-          if (Number.isFinite(candidate) && candidate > 0) {
-            const field = document.getElementById('m-days-present');
-            if (field) { field.value = String(candidate); field.setAttribute('value', String(candidate)); }
-            return candidate;
-          }
-        }
-        return '';
-      };
-      const formatMainPageDate = raw => { const value=String(raw||'').trim(); const iso=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/); if(iso){const date=new Date(Number(iso[1]),Number(iso[2])-1,Number(iso[3]));return date.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});} const us=value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if(us){const date=new Date(Number(us[3]),Number(us[1])-1,Number(us[2]));return date.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});} return value||'—'; };
       const familiarTitle = currentReviewType === 'eoq' ? 'End of Quarter & Performance Action Plan' : `${REVIEW_LABELS[currentReviewType] || selectedText('review-type') || 'Performance Review'} & Performance Action Plan`;
       let html = `<div class="familiar-review-form review-print-section">
         <div class="familiar-review-title">${esc(familiarTitle)}</div>
         <div class="familiar-review-meta">
-          <div><span>Date</span><strong>${display(formatMainPageDate(val('review-date')))}</strong></div>
+          <div><span>Date</span><strong>${display(val('review-date'))}</strong></div>
           <div><span>Review Period</span><strong>${display(selectedText('review-period'))}</strong></div>
           <div><span>Agent Name</span><strong>${display(selectedText('employee-name'))}</strong></div>
           <div><span>Manager</span><strong>${display(val('manager-name'))}</strong></div>
@@ -3064,10 +2871,9 @@ if(!window.KPIObserverHub){
         <div class="familiar-review-band">Subject / Driving Factor: Productivity and Quality Performance Overview</div>
         <div class="familiar-review-expectation"><strong>Summary of Expectations:</strong> This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.</div>
         <div class="familiar-review-period">${display((REVIEW_LABELS[currentReviewType] || selectedText('review-type')).toUpperCase())} · ${display(selectedText('review-period'))}</div>`;
-      html += section('Employee & Review Details', row('Employee', selectedText('employee-name')) + row('Employee ID', val('employee-id')) + row('Job Title', val('job-title')) + row('Department', val('department')) + row('Manager', val('manager-name')) + row('Supervisor', val('supervisor-name')) + row('SR Manager', val('sr-manager-name')) + row('Hire Date', formatMainPageDate(val('hire-date'))) + row('Tenure', val('tenure')) + row('Last Review Completed', formatMainPageDate(val('last-review-date'))) + row('Review Type', REVIEW_LABELS[val('review-type')] || selectedText('review-type')) + row('Review Date', formatMainPageDate(val('review-date'))) + row('Review Period', selectedText('review-period')) + row('Reviewer / Submitted By', val('reviewer-name')));
+      html += section('Employee & Review Details', row('Employee', selectedText('employee-name')) + row('Employee ID', val('employee-id')) + row('Job Title', val('job-title')) + row('Department', val('department')) + row('Manager', val('manager-name')) + row('Supervisor', val('supervisor-name')) + row('SR Manager', val('sr-manager-name')) + row('Hire Date', val('hire-date')) + row('Tenure', val('tenure')) + row('Last Review Completed', val('last-review-date')) + row('Review Type', REVIEW_LABELS[val('review-type')] || selectedText('review-type')) + row('Review Date', val('review-date')) + row('Review Period', selectedText('review-period')) + row('Reviewer / Submitted By', val('reviewer-name')));
       if (currentReviewType === 'eom') {
-        const workingDays = workingDaysPresent();
-        let metricRows = row('Working Days Present', workingDays ? `${workingDays} days worked` : '—');
+        let metricRows = row('Working Days Present', `${val('m-days-present') || '—'} ${document.getElementById('days-present-label')?.textContent || ''}`.trim());
         metricRows += row('Monthly Performance Rating', rating('eom-overall-rating'));
         metricRows += row('Attendance Rating', rating('eom-attendance-rating'));
         html += section('Attendance & Ratings', metricRows);
@@ -3113,11 +2919,10 @@ if(!window.KPIObserverHub){
       const snap=window.previousReviewSnapshot||{metrics:{}}; const prior=snap.metrics||{}; const cls=(id,v)=>{const a=String(id?val(id+'-arrow'):'').toLowerCase(),t=String(v||'').toLowerCase();if(a==='green'||t.includes('ee')||t.includes('↑'))return'kpi-good';if(a==='yellow'||t.includes('me')||t.includes('▶'))return'kpi-watch';if(a==='red'||t.includes('be')||t.includes('↓'))return'kpi-bad';return'kpi-neutral';}; const pv=l=>{l=String(l).toLowerCase();const exactKey=Object.keys(prior).find(k=>String(k).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()===l.replace(/[^a-z0-9]+/g,' ').trim());if(exactKey)return prior[exactKey];if(l.includes('outbound'))return prior['Outbound Calls'];if(l.includes('talk'))return prior['Avg. Talk Time'];if(l.includes('aux'))return prior['AUX Accuracy'];if(l.includes('handle'))return prior['Handle Time'];if(l.includes('lunch'))return prior['Avg. Lunch']||prior['Lunch Adherence'];if(l.includes('break'))return prior['Avg. Break']||prior['Break Adherence'];if(l.includes('reporting'))return prior['Reporting Accuracy'];if(l.includes('working'))return prior['Working Days Present'];return'';}; const metricList=(currentMetrics || []).map((m,i)=>{const label=metricDisplayLabel(m,i),value=formatMetricWithArrow(m.id,label);return{id:m.id,label,value,prior:pv(label),status:cls(m.id,value)};});
       const firstSix=metricList.slice(0,6);
       while(firstSix.length<6) firstSix.push({id:'',label:'KPI',value:'—',prior:'',status:'kpi-neutral'});
-      const availabilityRow=[...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(row=>(row.dataset.columnKey||'').toLowerCase().startsWith('availability per shift'));const availabilityCurrent=availabilityRow?.querySelector('.sbs-current-value,input[data-current-value]')?.value||availabilityRow?.cells?.[3]?.textContent||'';const availabilityParts=String(availabilityCurrent).split('/').map(value=>value.trim());const mappedDays=availabilityParts[1]&&/^\d+(?:\.\d+)?$/.test(availabilityParts[1])?availabilityParts[1]:val('m-days-present');if(mappedDays){const daysField=document.getElementById('m-days-present');if(daysField){daysField.value=mappedDays;daysField.setAttribute('value',mappedDays)}}const working=`${esc(mappedDays || '—')} ${esc(mappedDays?'days worked':(document.getElementById('days-present-label')?.textContent || ''))}`;
+      const working=`${esc(val('m-days-present') || '—')} ${esc(document.getElementById('days-present-label')?.textContent || '')}`;
       const signatureBlank=document.getElementById('physical-sig-toggle')?.checked;
       const signature=(id)=>signatureBlank ? '&nbsp;' : esc(val(id));
       const feedback=[
-        ['Opportunities Last Month',window.getOpportunitiesLastMonthV52518()],
         ['Opportunities This Month',val('eom-opportunities-month')],
         ['Opportunities for This Year',val('eom-opportunities-year')],
         ['Best Practices and Tips',val('eom-best-practices')],
@@ -3127,11 +2932,11 @@ if(!window.KPIObserverHub){
       const attendance=esc(RATING_LABELS[val('eom-attendance-rating')]||selectedTextValue('eom-attendance-rating')||'—'); const printKpis=[...firstSix,{id:'m-days-present',label:'Working Days Present',value:working,prior:pv('working'),status:'kpi-neutral'},{id:'',label:'Attendance Rating',value:attendance,prior:'',status:cls('',attendance)}]; const heads=printKpis.map(x=>`<th>${esc(x.label)}</th>`).join(''); const priorCells=printKpis.map(x=>`<td class="${cls('',x.prior)}">${esc(x.prior||'Not available')}</td>`).join(''); const currentCells=printKpis.map(x=>`<td class="${x.status}">${x.value||'—'}</td>`).join('');
       return `<div class="old-eom-form review-print-section">
         <div class="old-eom-title">Inside Sales Rep End of Month &amp; Performance Action Plan</div>
-        <table class="old-eom-meta"><tr><th>Date</th><td>${esc(((raw)=>{const value=String(raw||'').trim(),m=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);return m?new Date(Number(m[1]),Number(m[2])-1,Number(m[3])).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}):value})(val('review-date')))}</td><th>Review Period</th><td>${esc(selectedReviewPeriodText())}</td></tr><tr><th>Agent Name</th><td>${esc(selectedTextValue('employee-name'))}</td><th>Manager</th><td>${esc(val('manager-name'))}</td></tr></table>
+        <table class="old-eom-meta"><tr><th>Date</th><td>${esc(val('review-date'))}</td><th>Review Period</th><td>${esc(selectedReviewPeriodText())}</td></tr><tr><th>Agent Name</th><td>${esc(selectedTextValue('employee-name'))}</td><th>Manager</th><td>${esc(val('manager-name'))}</td></tr></table>
         <div class="old-eom-band" style="padding:.5rem;">Subject / Driving Factor: Productivity and Quality Performance Overview</div>
         <div style="padding:.55rem;border:1px solid var(--border);border-top:0;"><strong>Summary of Expectations:</strong> This one on one reviews performance for ${esc(selectedReviewPeriodText())}. Shift availability and department performance expectations outline the key performance indicators essential to success in the role.</div>
         <div class="review-comparison-wrap"><div class="old-eom-period">LAST REVIEW${snap.fileName?' · '+esc(snap.fileName):''}</div><table class="review-comparison-table"><thead><tr>${heads}</tr></thead><tbody><tr>${priorCells}</tr></tbody></table><div class="old-eom-period">THIS MONTH · ${esc(period.month)} ${esc(period.year)}</div><table class="review-comparison-table"><thead><tr>${heads}</tr></thead><tbody><tr>${currentCells}</tr></tbody></table></div>
-        ${feedback.map(x=>`<div class="old-eom-feedback"><div class="old-eom-feedback-title">${esc(x[0])}</div><div class="old-eom-feedback-value">${window.narrativeHtmlV52518(x[1])}</div></div>`).join('')}
+        ${feedback.map(x=>`<div class="old-eom-feedback"><div class="old-eom-feedback-title">${esc(x[0])}</div><div class="old-eom-feedback-value">${esc(x[1])}</div></div>`).join('')}
         <div class="old-eom-statement"><strong>Statement of Understanding:</strong> <u>I understand this is not corrective action</u>; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities using the outlined action plan.</div>
         <table class="old-eom-signatures"><tr><th>Agent Signature</th><td>${signature('employee-signature')}</td><th>Date</th><td>&nbsp;</td></tr><tr><th>Manager Signature</th><td>${signature('manager-signature')}</td><th>Date</th><td>&nbsp;</td></tr><tr><th>Witness Signature</th><td>&nbsp;</td><th>Date</th><td>&nbsp;</td></tr></table>
         ${confNum ? `<div style="padding:.4rem;text-align:right;font-size:.75rem;">Confirmation: ${esc(confNum)}</div>` : ''}
@@ -3167,13 +2972,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     function toggleColumnPicker(type) { const menu=document.getElementById(`column-picker-${type}`); if(menu) menu.hidden=!menu.hidden; }
     window.searchReportTable=searchReportTable; window.buildColumnPicker=buildColumnPicker; window.toggleColumnPicker=toggleColumnPicker;
 
-    function optionalReportIncluded(type) {
-      const id=type==='login'?'include-login-report':'include-avaya-report';
-      const checkbox=document.getElementById(id);
-      return checkbox ? checkbox.checked === true : true;
-    }
     function printableReportPage(type, title) {
-      if(!optionalReportIncluded(type)) return '';
       const data=type==='login'?window.pbiCache.loginData:window.pbiCache.avayaData;
       if(!Array.isArray(data)||!data.length) return '';
       const table=generateFormattedHTMLTable([...data],false,type);
@@ -3463,11 +3262,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
         window.lastSubmittedReview = {
           id: createdReviewId,
           entitySet: 'cr714_employeeperformancereviews',
-          submittedAt: new Date().toISOString(),
-          empName: val('employee-name'),
-          employeeId: val('employee-id'),
-          reviewPeriod: val('review-period'),
-          reviewType: currentReviewType || val('review-type')
+          submittedAt: new Date().toISOString()
         };
         if (createdReviewId) {
           try {
@@ -3545,26 +3340,9 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   }
 
   function startOver() {
-    // Reset any prior archive request before clearing the completed review.
-    try { window.__historyRequestController?.abort?.(); } catch (_) {}
-    window.__historyRequestController = null;
-    window.__historyRequestSequence = (Number(window.__historyRequestSequence) || 0) + 1;
-    window.setPanel1ArchiveLock?.(false);
-    document.body.classList.remove('archive-loader-active');
-    window.resetArchiveForNewReviewV52452?.();
     if(typeof window.resetCompleteKpiEditLog==='function')window.resetCompleteKpiEditLog();
     if(typeof window.clearHistoricalReviewSelection==='function') window.clearHistoricalReviewSelection('start-over');
     document.querySelectorAll('input:not([type="checkbox"]):not([readonly]), select, textarea').forEach(el => el.value = '');
-    // v524.96: a second consecutive review must not inherit the finished review's KPI edit
-    // guard/maps or its render signature, or the fresh KPI values stay blank until Restore rows.
-    window.__sideBySideRatingEdits?.clear?.();
-    window.__sideBySideValueEdits?.clear?.();
-    window.__sideBySidePreviousValueEdits?.clear?.();
-    window.__sideBySideLabelEdits?.clear?.();
-    window.__removedSideBySideKeys?.clear?.();
-    window.__clearManualKpiRowsV52499?.();
-    window.__resetKpiRenderGuardsV52496?.();
-    window.clearManualKpiRatingsV139?.();
     if(currentUserRepName) fillReviewerName(currentUserRepName);
     document.getElementById('review-date').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
     document.getElementById('ack-checkbox').checked = false;
@@ -3577,6 +3355,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
 
     document.querySelectorAll('#m-lunch-adherence-arrow, #m-break-adherence-arrow, #m-reporting-accuracy-arrow').forEach(el => { el.value = ''; el.style.color = 'inherit'; });
     
+    null.value = '';
     document.getElementById('emp-shift').value = '';
     document.getElementById('emp-break').value = '';
     document.getElementById('special-instructions').value = '';
@@ -3626,9 +3405,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     setStep(1);
     uiScrollTop();
     
-    // Reuse the same authoritative startup path used after Microsoft sign-in.
-    // This restores fresh-load defaults without synthetic change/context events.
-    if (typeof window.initializeApp === 'function') window.initializeApp();
+    fetchAllPbiDataInBackground(false);
   
       scheduleAssistantGuide(120);
   }
@@ -3905,18 +3682,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
  }
  window.renderCompletePriorReviewDocx=async function(blobOrBuffer,container,fileName){
   container=freshDocxContainer(container);
-  let arrayBuffer=blobOrBuffer instanceof ArrayBuffer?blobOrBuffer.slice(0):await blobOrBuffer.arrayBuffer();
-  // Sanitize the DOCX to fix KPI header labels (unified pipeline)
-  let sanitizedBuffer=arrayBuffer;
-  if(typeof window.sanitize=== 'function'){
-   try{
-    const v449Snapshot=typeof window.__kpiSnapshotV524100==='function'?window.__kpiSnapshotV524100():undefined;
-    const reportSelection={login:true,avaya:true};
-    sanitizedBuffer=await window.sanitize(new Blob([arrayBuffer]),v449Snapshot,reportSelection).then(r=>r.arrayBuffer());
-   }
-   catch(e){ sanitizedBuffer=arrayBuffer; }
-  }
-  arrayBuffer=sanitizedBuffer;
+  const arrayBuffer=blobOrBuffer instanceof ArrayBuffer?blobOrBuffer.slice(0):await blobOrBuffer.arrayBuffer();
   try{
    await window.ensureDocumentLibraries('docx');
    if(!window.docx||typeof window.docx.renderAsync!=='function')throw new Error('docx-preview did not load.');
@@ -4133,13 +3899,13 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const login=window.pbiCache?.loginData;
     const avaya=window.pbiCache?.avayaData;
     let html=`<section class="submitted-print-page submitted-review-page">${reviewHtml}</section>`;
-    if((document.getElementById('include-login-report')?.checked ?? true)&&Array.isArray(login)&&login.length){
+    if(Array.isArray(login)&&login.length){
       const table=typeof window.generateLoginLogoutTable==='function'
         ? window.generateLoginLogoutTable([...login])
         : generateFormattedHTMLTable([...login],false,'login');
       html+=`<section class="submitted-print-page submitted-login-page">${table}</section>`;
     }
-    if((document.getElementById('include-avaya-report')?.checked ?? true)&&Array.isArray(avaya)&&avaya.length){
+    if(Array.isArray(avaya)&&avaya.length){
       const table=generateFormattedHTMLTable([...avaya],false,'avaya').replace('class="report-table"','class="report-table submitted-avaya-table"');
       html+=`<section class="submitted-print-page submitted-avaya-page"><div class="readable-report-scroll">${table}</div></section>`;
     }
@@ -4193,11 +3959,11 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   return list.slice(0,10);
  }
  function kpiBlock(periodLabel,vals,isCurrent){return `<div class="eom-kpi-block" style="display:block;width:100%;clear:both;"><div class="eom-period" style="display:block;width:100%;clear:both;box-sizing:border-box;">${esc(periodLabel)}</div><div class="eom-kpi-gap eom-kpi-gap-before" style="display:block;width:100%;height:5pt;line-height:5pt;font-size:5pt;clear:both;">&nbsp;</div><table class="eom-kpi-table" style="width:100%;clear:both;margin:0;"><thead><tr>${vals.map(x=>`<th>${esc(x.label)}</th>`).join('')}</tr></thead><tbody><tr>${vals.map(x=>{const raw=isCurrent?x.current:x.prior;return`<td class="${statusClass(raw,isCurrent?x.id:'')}">${raw||'—'}</td>`}).join('')}</tr></tbody></table><div class="eom-kpi-gap eom-kpi-gap-after" style="display:block;width:100%;height:5pt;line-height:5pt;font-size:5pt;clear:both;">&nbsp;</div></div>`;}
- function buildTemplate(conf){const vals=metrics(),period=selected('review-period')||val('review-period'),snap=window.previousReviewSnapshot||{},feedback=[['Opportunities Last Month',window.getOpportunitiesLastMonthV52518()],['Opportunities This Month',val('eom-opportunities-month')],['Opportunities for This Year',val('eom-opportunities-year')],['Best Practices and Tips',val('eom-best-practices')],['Action Plan',val('eom-smart-plan')],["Agent’s Voice / Buy In",val('eom-employee-voice')]];return `<section class="template-print-page template-eom-page"><div class="eom-doc-header"><span>Page 1 of 1</span><span>WB Mason | Daytona One on One / End of Month Document</span></div><div class="eom-template-form"><div class="eom-template-title">Inside Sales Rep End of Month &amp; Performance Action Plan</div><table class="eom-template-table eom-template-meta"><tr><th>Date</th><td>${esc(val('review-date'))}</td><th>Review Period</th><td>${esc(period)}</td></tr><tr><th>Agent Name</th><td>${esc(selected('employee-name'))}</td><th>Manager</th><td>${esc(val('manager-name'))}</td></tr><tr><th>Supervisor</th><td>${esc(val('supervisor-name'))}</td><th>Senior Manager</th><td>${esc(val('sr-manager-name'))}</td></tr></table><div class="eom-band">Subject / Driving Factor: Productivity and Quality Performance Overview</div><div class="eom-summary"><strong>Summary of Expectations:</strong> This one on one reviews Performance MoM for ${esc(period)}. Shift availability and department expectations define the key performance indicators essential to success in the role.</div>${kpiBlock(`Last month${snap.fileName?' - '+snap.fileName:''}`,vals,false)}${kpiBlock(`This month - ${period}`,vals,true)}<div class="eom-sales"><div><strong>Last Month Daily Sales Average</strong><br>${esc(priorValue('Daily Sales Average'))}</div><div><strong>This Month Daily Sales Average</strong><br>${esc(val('m-daily-sales-average'))}</div></div>${feedback.map(x=>`<div class="eom-feedback-row"><div class="eom-feedback-title">${esc(x[0])}</div><div class="eom-feedback-value">${window.narrativeHtmlV52518(x[1])}</div></div>`).join('')}<div class="eom-statement"><strong>Statement of Understanding:</strong> I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities, using the outlined action plan in this document.</div><table class="eom-signatures"><tr><th>Agent Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr><tr><th>Manager Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr><tr><th>Witness Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr></table>${conf?`<div style="padding:.025in;text-align:right;font-size:5.5pt">Confirmation: ${esc(conf)}</div>`:''}</div></section>`;}
+ function buildTemplate(conf){const vals=metrics(),period=selected('review-period')||val('review-period'),snap=window.previousReviewSnapshot||{},feedback=[['Opportunities Last Month',snap.opportunities||''],['Opportunities This Month',val('eom-opportunities-month')],['Opportunities for This Year',val('eom-opportunities-year')],['Best Practices and Tips',val('eom-best-practices')],['Action Plan',val('eom-smart-plan')],["Agent’s Voice / Buy In",val('eom-employee-voice')]];return `<section class="template-print-page template-eom-page"><div class="eom-doc-header"><span>Page 1 of 1</span><span>WB Mason | Daytona One on One / End of Month Document</span></div><div class="eom-template-form"><div class="eom-template-title">Inside Sales Rep End of Month &amp; Performance Action Plan</div><table class="eom-template-table eom-template-meta"><tr><th>Date</th><td>${esc(val('review-date'))}</td><th>Review Period</th><td>${esc(period)}</td></tr><tr><th>Agent Name</th><td>${esc(selected('employee-name'))}</td><th>Manager</th><td>${esc(val('manager-name'))}</td></tr><tr><th>Supervisor</th><td>${esc(val('supervisor-name'))}</td><th>Senior Manager</th><td>${esc(val('sr-manager-name'))}</td></tr></table><div class="eom-band">Subject / Driving Factor: Productivity and Quality Performance Overview</div><div class="eom-summary"><strong>Summary of Expectations:</strong> This one on one reviews Performance MoM for ${esc(period)}. Shift availability and department expectations define the key performance indicators essential to success in the role.</div>${kpiBlock(`Last month${snap.fileName?' - '+snap.fileName:''}`,vals,false)}${kpiBlock(`This month - ${period}`,vals,true)}<div class="eom-sales"><div><strong>Last Month Daily Sales Average</strong><br>${esc(priorValue('Daily Sales Average'))}</div><div><strong>This Month Daily Sales Average</strong><br>${esc(val('m-daily-sales-average'))}</div></div>${feedback.map(x=>`<div class="eom-feedback-row"><div class="eom-feedback-title">${esc(x[0])}</div><div class="eom-feedback-value">${esc(x[1])}</div></div>`).join('')}<div class="eom-statement"><strong>Statement of Understanding:</strong> I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities, using the outlined action plan in this document.</div><table class="eom-signatures"><tr><th>Agent Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr><tr><th>Manager Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr><tr><th>Witness Signature</th><td class="sigline"></td><th>Date</th><td class="date"></td></tr></table>${conf?`<div style="padding:.025in;text-align:right;font-size:5.5pt">Confirmation: ${esc(conf)}</div>`:''}</div></section>`;}
  function rowSeverity(row){let bad=0,watch=0;Object.keys(row||{}).forEach(k=>{const h=String(k).toLowerCase(),v=unwrapOutputValue(row[k]);if(v==null||v==='')return;if(h.includes('short shift')){const t=String(v).toLowerCase();if(v===true||v===1||t==='true'||t==='yes'||t.includes('short'))bad++;}if(h.includes('worked')||h.includes('hours')){let n=numericFromOutput(v,'number');if(n!=null&&n>100)n/=3600;if(n!=null&&n>0&&n<7)bad++;else if(n!=null&&n>=7&&n<7.5)watch++;}const threshold=getThresholdForColumn(h);if(threshold){const sec=secondsFromDuration(v);if(sec!=null&&sec>threshold.seconds*1.1)bad++;else if(sec!=null&&sec>threshold.seconds)watch++;}if(h.includes('adherence')||h.includes('accuracy')){const p=numericFromOutput(v,'percent');if(p!=null&&p<90)bad++;else if(p!=null&&p<95)watch++;}});return bad?'row-bad':watch?'row-watch':'row-good';}
  function colorRows(tableHtml,data){const box=document.createElement('div');box.innerHTML=tableHtml;const rows=box.querySelectorAll('tbody tr');rows.forEach((tr,i)=>tr.classList.add(rowSeverity(data[i]||{})));return box.innerHTML;}
  function reportPage(type,title,pageClass){const data=type==='login'?window.pbiCache?.loginData:window.pbiCache?.avayaData;if(!Array.isArray(data)||!data.length)return'';let table=type==='login'&&typeof window.generateLoginLogoutTable==='function'?window.generateLoginLogoutTable([...data]):generateFormattedHTMLTable([...data],false,type);table=colorRows(table,data);return `<section class="template-print-page ${pageClass}">${table}</section>`;}
- function buildRoot(conf='DRAFT'){const root=document.getElementById('eom-template-print-root');if(!root)return null;const includeLogin=document.getElementById('include-login-report')?.checked??true,includeAvaya=document.getElementById('include-avaya-report')?.checked??true;root.innerHTML=buildTemplate(conf)+(includeLogin?reportPage('login','Login / Logout Report','template-login-page'):'')+(includeAvaya?reportPage('avaya','Lunch / Break and Avaya Activity Report','template-avaya-page'):'');root.setAttribute('aria-hidden','false');return root;}
+ function buildRoot(conf='DRAFT'){const root=document.getElementById('eom-template-print-root');if(!root)return null;root.innerHTML=buildTemplate(conf)+reportPage('login','Login / Logout Report','template-login-page')+reportPage('avaya','Lunch / Break and Avaya Activity Report','template-avaya-page');root.setAttribute('aria-hidden','false');return root;}
  window.prepareEomTemplatePrint=async function(conf){const active=document.activeElement;const button=active instanceof HTMLElement&&active.matches('button')?active:null,old=button?.innerHTML;if(button){button.disabled=true;button.innerHTML='<div class="spinner"></div> Preparing template...';}try{const emp=val('employee-name'),period=val('review-period'),mismatch=window.pbiCache?.empName!==emp||window.pbiCache?.period!==period;if(emp&&period&&(mismatch||!Array.isArray(window.pbiCache?.loginData)||!Array.isArray(window.pbiCache?.avayaData)))await fetchAllPbiDataInBackground(true,true);const confirmation=conf&&conf!=='AUTO'?conf:(document.getElementById('conf-number')?.textContent||'DRAFT').trim();buildRoot(confirmation);window.synchronizePrintRootKpisV72?.();document.body.classList.add('template-print-active');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));window.print();}catch(err){console.error(err);showError('Unable to prepare the EOM template: '+(err.message||err));document.body.classList.remove('template-print-active');}finally{if(button){button.disabled=false;button.innerHTML=old;}}};
  window.addEventListener('afterprint',()=>{document.body.classList.remove('template-print-active');document.getElementById('eom-template-print-root')?.setAttribute('aria-hidden','true');});
  document.addEventListener('DOMContentLoaded',()=>{const draft=document.getElementById('legacy-print-preview-removed');if(draft)draft.setAttribute('onclick',"prepareEomTemplatePrint('DRAFT')");const final=document.querySelector('#success-screen .btn-print');if(final){final.setAttribute('onclick',"prepareEomTemplatePrint('AUTO')");final.innerHTML='<i class="fas fa-file-pdf"></i> Print Filled EOM Template';}});
@@ -4429,10 +4195,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       'reporting accuracy': ['reporting accuracy'],
       'working days present': ['working days present', 'days present'],
       'overall performance rating': ['overall performance rating', 'overall rating'],
-      'attendance rating': ['attendance rating'],
-      'call notes': ['call notes','percent call notes','call notes percent','call notes accuracy','call notes compliance','call notes rate'],
-      'call linking': ['call linking','percent call linking','call linking percent','call linkage','call linkage rate'],
-      'acw': ['acw','after call work','average acw'],'log emails assigned':['log emails assigned','log/email assigned'],'log entries completed':['log entries completed','logs completed'],'issues addressed':['issues addressed','number of issues addressed'],'oldest log email date':['oldest log email date','oldest log or email date']
+      'attendance rating': ['attendance rating']
     };
     let candidates = [wanted];
     Object.keys(aliases).forEach(key => {
@@ -4583,33 +4346,6 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     }
     return raw;
   }
-  function canonicalParsedKpiLabel(label){
-    const raw=clean(label),key=norm(raw).replace(/\bpercent\b/g,'').trim();
-    const rules=[
-      [/^(?:%\s*)?call\s*notes?(?:\s*(?:%|percent|accuracy|compliance|rate))?$/i,'% Call Notes'],
-      [/^(?:%\s*)?call\s*link(?:ing|age)?(?:\s*(?:%|percent|rate))?$/i,'% Call Linking'],
-      [/^(?:inbound|inbound calls?)(?:\s*\d+\+)?$/i,'Inbound'],
-      [/^(?:outbound|outbound calls?)(?:\s*\d+\+)?$/i,'Outbound'],
-      [/^(?:acw|after call work|average acw)(?:\s*(?:time|minutes?))?$/i,'ACW'],
-      [/^aux\s*(?:accuracy|compliance)(?:\s*(?:average|%|percent))?$/i,'AUX Accuracy'],
-      [/^(?:average|avg\.?)[\s-]*break(?:\s*-?\s*\d+\s*minutes?)?$/i,'Average Break'],
-      [/^(?:average|avg\.?)[\s-]*lunch(?:\s*-?\s*\d+\s*minutes?)?$/i,'Average Lunch'],
-      [/^(?:average|avg\.?)[\s-]*personal(?:\s*(?:time)?)?(?:\s*[≤<]?\s*\d+\s*minutes?)?$/i,'Average Personal'],
-      [/^(?:avg\.?|average)\s+talk\s+time$/i,'Average Talk Time'],[/^(?:invoices?|invoice count|call notes invoices?)$/i,'Invoices'],[/^(?:availability per shift|total working days\s*\/\s*days worked\s*\/\s*average hours|working days present)$/i,'Availability Per Shift'],[/^(?:na|n\/a)$/i,'__IGNORE__']
-    ];
-    for(const [pattern,canonical] of rules)if(pattern.test(raw)||pattern.test(key))return canonical;
-    return raw;
-  }
-  function recoverKnownKpiPairs(block,result){
-    const labels=block.map((line,index)=>({index,line:clean(line),canonical:canonicalParsedKpiLabel(line)})).filter(item=>item.canonical!=='__IGNORE__')
-      .filter(item=>item.canonical!==item.line||/(?:call notes|call linking|inbound|outbound|\bACW\b|AUX accuracy|average (?:break|lunch|personal)|availability per shift)/i.test(item.line));
-    if(!labels.length)return result;
-    const firstValue=block.findIndex((line,index)=>index>labels[labels.length-1].index&&looksLikeMetricValue(line));
-    if(firstValue<0)return result;
-    const values=block.slice(firstValue).filter(looksLikeMetricValue);
-    labels.forEach((item,index)=>{if(index>=values.length)return;const value=normalizeParsedKpiValue(item.canonical,values[index]);if(value&&!Object.keys(result).some(key=>norm(key)===norm(item.canonical)))result[item.canonical]=value});
-    return result;
-  }
   function parseMetricBlock(lines,start,end){
     const block=lines.slice(start+1,end).map(clean).filter(Boolean);
     if(block.length<2)return {};
@@ -4629,23 +4365,20 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     }
     if(!best)return {};
     const result={};
-    best.labels.map(label=>({label,key:canonicalParsedKpiLabel(label)})).filter(item=>item.key!=='__IGNORE__').slice(0,best.values.length).forEach((item,i)=>{
-      const label=item.label,key=item.key,value=normalizeParsedKpiValue(key,best.values[i]);
+    best.labels.slice(0,best.values.length).forEach((label,i)=>{
+      const key=clean(label),value=normalizeParsedKpiValue(key,best.values[i]);
       if(key&&value&&!Object.keys(result).some(existing=>norm(existing)===norm(key)))result[key]=value;
     });
-    return recoverKnownKpiPairs(block,result);
+    return result;
   }
   function addLegacyAliases(metrics){
     const aliases={
       'Outbound Calls':['outbound calls'], 'Inbound Calls':['inbound calls'],
-      'Avg. Talk Time':['avg talk time','average talk time'],'Invoices':['invoices','invoice count','call notes invoices'], 'AUX Accuracy':['aux accuracy'],
+      'Avg. Talk Time':['avg talk time','average talk time'], 'AUX Accuracy':['aux accuracy'],
       'Handle Time':['handle time'], 'QA Score':['qa score','quality score'],
       'Avg. Lunch':['average lunch','avg lunch'], 'Avg. Break':['average break','avg break'],
       'Avg. Personal Time':['average personal','avg personal'], 'Reporting Accuracy':['reporting accuracy'],
-      'Working Days Present':['availability per shift','working days','days worked'],
-      '% Call Notes':['call notes','percent call notes','call notes percent','call notes accuracy','call notes compliance'],
-      '% Call Linking':['call linking','percent call linking','call linking percent','call linkage'],
-      'ACW':['acw','after call work','average acw'],'Log/Emails Assigned':['log emails assigned','log/email assigned','logs and emails assigned'],'Log Entries Completed':['log entries completed','logs completed'],'# of Issues Addressed':['issues addressed','number of issues addressed'],'Oldest Log/Email Date':['oldest log email date','oldest log or email date']
+      'Working Days Present':['availability per shift','working days','days worked']
     };
     Object.entries(aliases).forEach(([canonical,needles])=>{
       if(metrics[canonical]) return;
@@ -4661,26 +4394,11 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     return text.replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^\s+|\s+$/g,'');
   }
   window.normalizeParsedOpportunityText=normalizeParsedOpportunityText;
-  // v524.108: section matching tolerates the PDF's bullets, numbering and inline values. The old
-  // startsWith() check missed a label prefixed by a bullet, and any text that followed the label on
-  // its own line was dropped, so Opportunities Last Month parsed as empty.
-  function sectionPattern(value){
-    return String(value||'').trim().split(/\s+/).filter(Boolean)
-      .map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+');
-  }
   function sectionText(lines,label,nextLabels){
-    const words=sectionPattern(norm(label));
-    if(!words)return'';
-    const head=new RegExp('(?:^|[^a-z0-9])'+words,'i');
-    const start=lines.findIndex(x=>head.test(norm(x))); if(start<0)return'';
-    const tails=new RegExp(words+'\\s*[:\\-–—|]*\\s*','i');
-    const ownLine=String(lines[start]||'');
-    const ownMatch=ownLine.match(tails);
-    const inline=ownMatch?clean(ownLine.slice(ownMatch.index+ownMatch[0].length)):'';
-    const stopPatterns=nextLabels.map(n=>sectionPattern(norm(n))).filter(Boolean).map(p=>new RegExp('(?:^|[^a-z0-9])'+p,'i'));
+    const start=lines.findIndex(x=>norm(x).startsWith(norm(label))); if(start<0)return'';
     let end=lines.length;
-    for(let i=start+1;i<lines.length;i++) if(stopPatterns.some(rx=>rx.test(norm(lines[i])))){end=i;break;}
-    const extracted=[inline,...lines.slice(start+1,end)].filter(Boolean).join('\n').replace(/^[-•\s]+/,'').trim();
+    for(let i=start+1;i<lines.length;i++) if(nextLabels.some(n=>norm(lines[i]).startsWith(norm(n)))){end=i;break;}
+    const extracted=lines.slice(start+1,end).join('\n').replace(/^[-•\s]+/,'').trim();
     return /opportunities\s+last\s+month/i.test(label) ? normalizeParsedOpportunityText(extracted) : extracted;
   }
 
@@ -4707,10 +4425,9 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const snapshot={
       fileName:fileName||'', rawText:String(rawText), previousPeriod, periodKind, metrics,
       opportunities:sectionText(lines,opportunityStart,opportunityStops),
-      parserAudit:{version:'v52441-cell-alignment-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
+      parserAudit:{version:'v358-direct-kpi-parser',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false}
     };
     window.previousReviewSnapshot=snapshot;
-    try{window.__priorReviewFileCacheV524104?.writeSnapshot?.(snapshot);}catch(_){ }
     try{window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:snapshot}));}catch(_){ }
     return snapshot;
   };
@@ -5030,9 +4747,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
      if(!opportunitiesLastMonth){
        const texts=lines.map(lineText),start=texts.findIndex(t=>/Opportunities\s+Last\s+Month\s*:?/i.test(t));
        if(start>=0){
-         // The PDF sometimes prints the section body on the same line as its label; keep it.
-         const sameLine=clean(clean(texts[start]).replace(/^[\s\-–—:•●*]+/,'').replace(/^Opportunities\s+Last\s+Month\s*:?/i,'').replace(/^[\s\-–—:]+/,''));
-         const parts=sameLine?[sameLine]:[];
+         const parts=[];
          for(let oi=start+1;oi<texts.length;oi++){
            const ot=clean(texts[oi]);
            if(/^(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i.test(ot))break;
@@ -5533,7 +5248,7 @@ restoreAll();render();
  function lastReviewCandidate(){const snap=window.previousReviewSnapshot||{};const values=[snap.reviewDate,snap.date,snap.completedDate,snap.reviewCompletedDate,snap.fileDate,snap.modified,snap.lastModified];for(const x of values){const d=parsedDate(x);if(d)return d}const fn=String(snap.fileName||'');const m=fn.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[ _-]*(20\d{2})\b/i);if(m){const d=new Date(`${m[1]} 1, ${m[2]}`);if(!isNaN(d))return d}return null}
  function verifyLastReviewCompleted(){const el=document.getElementById('last-review-date');if(!el)return;const current=parsedDate(val('review-date'));let chosen=lastReviewCandidate()||parsedDate(el.value);if(chosen&&current&&chosen>=current)chosen=null;if(chosen){el.value=chosen.toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric'})+' (Latest completed archived review)';el.dataset.verified='true';el.title='Verified against the selected archived review.'}else{el.value='';el.dataset.verified='false';el.title='No completed archived review date could be verified.'}}
  function priorSummaryHtml(){const rows=[];document.querySelectorAll('#month-kpi-workspace .exact-kpi-row:not(.v59-duplicate-row)').forEach(row=>{const cards=[...row.querySelectorAll('.exact-kpi-card')],card=cards.find(c=>c.dataset.currentMonth!=='true')||cards[0];if(!card)return;const label=clean(card.querySelector('.exact-kpi-name,.exact-kpi-name-editor')?.value||card.querySelector('.exact-kpi-name,.exact-kpi-name-editor')?.textContent||'KPI');const value=clean(card.querySelector('.exact-kpi-value')?.value||'');if(label&&value)rows.push(`<div class="final-prior-month-item"><strong>${esc(label)}</strong><span>${esc(value)}</span></div>`)});if(!rows.length)return '<div class="final-prior-month-card"><div class="final-prior-month-title"><i class="fas fa-clock-rotate-left"></i>Last Month Data</div><div class="ux-inline-hint">No parsed previous-month KPI values are available.</div></div>';return `<div class="final-prior-month-card"><div class="final-prior-month-title"><i class="fas fa-clock-rotate-left"></i>Last Month Data</div><div class="final-prior-month-grid">${rows.join('')}</div></div>`}
- function injectFinalPriorMonth(){document.querySelectorAll('.final-prior-month-card').forEach(card=>card.remove())}
+ function injectFinalPriorMonth(){const host=document.getElementById('summary-preview');if(!host)return;host.querySelector('.final-prior-month-card')?.remove();host.insertAdjacentHTML('beforeend',priorSummaryHtml())}
  function possibleEmail(v){v=String(v||'').trim();return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)?v:''}
  function recipientData(){const empSel=document.getElementById('employee-name');const opt=empSel?.selectedOptions?.[0];const data=opt?.dataset||{};const managerName=val('manager-name')||'Manager';const seniorName=val('sr-manager-name')||'Senior Manager';const derive=window.managerNameToWBMasonEmail||function(){return''};const managerEmail=possibleEmail(data.managerEmail||data.manageremail||window.selectedEmployee?.managerEmail||window.selectedEmployee?.ManagerEmail||derive(managerName));const seniorEmail=possibleEmail(data.srManagerEmail||data.seniorManagerEmail||data.srmanageremail||window.selectedEmployee?.srManagerEmail||window.selectedEmployee?.SeniorManagerEmail||derive(seniorName));return{managerName,seniorName,managerEmail,seniorEmail}}
  function ensureRoutingCard(){const panel=document.getElementById('panel-3');const buttons=panel?.querySelector('.btn-row');if(!panel||!buttons)return;let card=document.getElementById('manager-notification-routing');if(!card){card=document.createElement('div');card.id='manager-notification-routing';buttons.parentElement.insertBefore(card,buttons)}const r=recipientData();card.innerHTML=`<div><div class="routing-title"><i class="fas fa-paper-plane"></i> Print Preview Notification Routing</div><div class="routing-list">Manager: ${esc(r.managerName)}${r.managerEmail?' · '+esc(r.managerEmail):''}<br>Senior Manager: ${esc(r.seniorName)}${r.seniorEmail?' · '+esc(r.seniorEmail):''}</div></div><button type="button" class="btn btn-secondary" onclick="window.notifyReviewManagers()"><i class="fas fa-envelope"></i> Notify Manager &amp; Senior Manager</button>`}
@@ -5730,20 +5445,16 @@ function schedule(){if(queued)return;queued=true;queueMicrotask(()=>{queued=fals
  if(window.__sideBySideFreezeRepairV126)return;window.__sideBySideFreezeRepairV126=true;
  let flight=null;
  const originalRun=window.runPendingComparisonPreview;
- const viewerHasContent=()=>typeof window.__comparisonViewerHasContentV524104==='function'?window.__comparisonViewerHasContentV524104():false;
  window.runPendingComparisonPreview=function(){
-  // v524.104: the rendered flag only counts while the viewer really shows a document.
-  // Reopening the side-by-side on page 3 after the viewer was emptied now re-renders,
-  // and falls back to the cached prior-review file when the Flow response is gone.
-  if(window.__comparisonPreviewRendered&&viewerHasContent())return Promise.resolve(true);
+  if(window.__comparisonPreviewRendered)return Promise.resolve(true);
   if(flight)return flight;
+  if(typeof window.__pendingComparisonRender!=='function')return Promise.resolve(false);
   const loader=document.getElementById('iframe-loader');
   if(loader)loader.style.display='flex';
   document.body.classList.add('comparison-rendering');
   flight=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
-   .then(()=>typeof window.__pendingComparisonRender==='function'?window.__pendingComparisonRender():false)
-   .then(result=>viewerHasContent()?result:Promise.resolve(window.__renderCachedPriorReviewV524104?.()).then(()=>result))
-   .then(result=>{const shown=viewerHasContent();if(shown)window.__comparisonPreviewRendered=true;return shown||result})
+   .then(()=>window.__pendingComparisonRender())
+   .then(result=>{window.__comparisonPreviewRendered=true;return result})
    .catch(err=>{console.error('On-demand comparison render failed:',err);throw err})
    .finally(()=>{flight=null;document.body.classList.remove('comparison-rendering');if(loader)loader.style.display='none'});
   return flight;
@@ -5784,18 +5495,9 @@ function schedule(){if(queued)return;queued=true;queueMicrotask(()=>{queued=fals
  const DB=['PerformanceReviewPortalWorkspace','PerformanceReviewPortalManualReports','PerformanceReviewPortalCache','PerformanceReviewPortalMonthlyDataV222'];
  const keep=new Set(['theme','visualMode']);
  function clearStorage(){try{Object.keys(sessionStorage).forEach(k=>sessionStorage.removeItem(k));}catch(_){}try{Object.keys(localStorage).forEach(k=>{if(!keep.has(k)&&/^performanceReview/i.test(k))localStorage.removeItem(k);});}catch(_){}DB.forEach(n=>{try{indexedDB.deleteDatabase(n);}catch(_){}});}
- function clearRuntime(){['__latestDataverseDailyData','__latestPbiMetrics','__lastMonthlyDataLoad','__dataverseDailyPromise','previousReviewSnapshot','lastParsedPreviousReview','previousReviewData','parsedPreviousReview','__reviewDocxBlob','__reviewDocxAttachment','__reviewDocxFileName'].forEach(k=>{try{delete window[k]}catch(_){window[k]=null}});window.currentMonthMetrics={};window.pbiCache={};window.__parsedKpiRows=[];window.__parsedKpiLabels=[];
-  // Fresh reviews must never inherit saved rating/value edits from the submitted review.
-  ['__sideBySideRatingEdits','__sideBySideValueEdits','__sideBySideLabelEdits','__sideBySidePreviousValueEdits'].forEach(k=>{const value=window[k];if(value&&typeof value.clear==='function')value.clear();else try{delete window[k]}catch(_){window[k]=null}});
-  window.__removedSideBySideKeys?.clear?.();window.__clearManualKpiRowsV52499?.();window.__sbsUserEditingV99=false;window.__comparisonPreviewRendered=false;
-  document.querySelectorAll('#page2-sbs-grid select[data-rating-key]').forEach(select=>{select.value='';select.removeAttribute('data-rating');select.style.removeProperty('color');select.style.removeProperty('background-color');});
- }
+ function clearRuntime(){['__latestDataverseDailyData','__latestPbiMetrics','__lastMonthlyDataLoad','__dataverseDailyPromise','previousReviewSnapshot','lastParsedPreviousReview','previousReviewData','parsedPreviousReview','__reviewDocxBlob','__reviewDocxAttachment','__reviewDocxFileName'].forEach(k=>{try{delete window[k]}catch(_){window[k]=null}});window.currentMonthMetrics={};window.pbiCache={};window.__parsedKpiRows=[];window.__parsedKpiLabels=[];}
  function clearFields(){document.querySelectorAll('#panel-2 input,#panel-2 select,#panel-2 textarea,#panel-2 [contenteditable=true],#panel-3 input,#panel-3 select,#panel-3 textarea,#panel-3 [contenteditable=true]').forEach(el=>{if(['button','submit','hidden','file'].includes(el.type))return;if(el.type==='checkbox'||el.type==='radio')el.checked=false;else if(el.isContentEditable)el.textContent='';else el.value='';el.removeAttribute('data-user-edited');el.removeAttribute('data-kpi-changed');});document.querySelectorAll('[data-report-table] tbody').forEach(x=>x.replaceChildren());}
- function reset(reason,fields=true){clearStorage();clearRuntime();if(fields)clearFields();
-  // v524.97: v139 keeps its own in-memory rating copy and re-applies it on KPI table mutations,
-  // so a second review showed the first review's ratings with an empty edit map.
-  window.clearManualKpiRatingsV139?.();
-  window.dispatchEvent(new CustomEvent('review-state-reset',{detail:{reason,at:new Date().toISOString()}}));return true;}
+ function reset(reason,fields=true){clearStorage();clearRuntime();if(fields)clearFields();window.dispatchEvent(new CustomEvent('review-state-reset',{detail:{reason,at:new Date().toISOString()}}));return true;}
  window.ReviewLifecycleController=Object.freeze({reset});window.clearAllReviewStateV300=reset;
  let identity='';function id(){return ['employee-name','review-period','review-type'].map(x=>String(document.getElementById(x)?.value||'').trim().toLowerCase()).join('|');}
  document.addEventListener('change',e=>{if(!e.target.matches?.('#employee-name,#review-period,#review-type'))return;const n=id();if(identity&&n!==identity)reset('review-selection-changed');identity=n;},true);
@@ -6034,12 +5736,9 @@ const essentials={
 const state={avaya:{rows:[],filter:'',sort:0,dir:1,visible:new Set(essentials.avaya)},login:{rows:[],filter:'',sort:0,dir:1,visible:new Set(essentials.login)}};
 function date(v){const x=new Date(clean(v).slice(0,10)+'T00:00:00');return Number.isNaN(+x)?clean(v):x.toLocaleDateString('en-US',{month:'2-digit',day:'2-digit',year:'numeric'});}function val(r,d){const v=r?.[d[0]];return d[2]==='date'?date(v):(clean(v)||'—');}
 function rowKey(r,type){return clean(r.cr714_recordkey)||defs[type].map(d=>clean(r[d[0]])).join('|');}
-function shiftTypeHtml(value){const raw=clean(value);if(!raw||raw==='—')return esc(raw||'—');let symbol='',cls='';if(/^(extended|over|above|long)$/i.test(raw)){symbol='▲';cls='shift-type-extended'}else if(/^(under|short|shortened|below)$/i.test(raw)){symbol='▼';cls='shift-type-under'}else if(/^(even|normal|on time|standard)$/i.test(raw)){symbol='◆';cls='shift-type-even'}else return esc(raw);return '<span class="shift-type-status '+cls+'"><span class="shift-type-symbol" aria-hidden="true">'+symbol+'</span><span>'+esc(raw)+'</span></span>';}
-function reportCellHtml(type,d,r){const value=val(r,d);return type==='login'&&d[0]==='cr714_shortextshift'?shiftTypeHtml(value):esc(value);}
-
 function normalize(rows,type){const seen=new Set();return (Array.isArray(rows)?rows:[]).filter(r=>{const k=rowKey(r,type);if(!k||seen.has(k))return false;seen.add(k);return true;});}
-function menu(type){const box=document.querySelector('[data-column-menu="'+type+'"]');if(!box)return;box.innerHTML='<div class="column-actions-v225"><button type="button" data-column-action="essentials">Essentials</button><button type="button" data-column-action="all">All fields</button></div>'+defs[type].map(d=>'<label><span>'+esc(d[1])+'</span><input type="checkbox" value="'+d[0]+'" '+(state[type].visible.has(d[0])?'checked':'')+' aria-label="Show '+esc(d[1])+' column"></label>').join('');}
-function render(type){const table=document.querySelector('[data-report-table="'+type+'"]');if(!table)return;const st=state[type],all=defs[type],cols=all.filter(d=>st.visible.has(d[0]));let rows=st.rows.slice();const q=st.filter.toLowerCase();if(q)rows=rows.filter(r=>all.some(d=>val(r,d).toLowerCase().includes(q)));const sd=all[st.sort]||all[0];rows.sort((a,b)=>{let x=val(a,sd),y=val(b,sd);if(sd[2]==='date'){x=new Date(clean(a[sd[0]]));y=new Date(clean(b[sd[0]]));}else if(sd[2]==='number'){x=Number(a[sd[0]])||0;y=Number(b[sd[0]])||0;}return(x<y?-1:x>y?1:0)*st.dir;});table.tHead.innerHTML='<tr>'+cols.map(d=>'<th data-sort-field="'+d[0]+'">'+esc(d[1])+'</th>').join('')+'</tr>';table.tBodies[0].innerHTML=rows.length?rows.map(r=>'<tr>'+cols.map(d=>'<td>'+reportCellHtml(type,d,r)+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+Math.max(1,cols.length)+'">No matching rows found for the selected employee and full month.</td></tr>';const count=document.getElementById('p3-'+type+'-count'),status=document.getElementById('p3-'+type+'-status');if(count)count.textContent=rows.length+' row'+(rows.length===1?'':'s');if(status)status.textContent=rows.length+' displayed of '+st.rows.length+' Dataverse row'+(st.rows.length===1?'':'s')+'.';menu(type);}
+function menu(type){const box=document.querySelector('[data-column-menu="'+type+'"]');if(!box)return;box.innerHTML='<div class="column-actions-v225"><button type="button" data-column-action="essentials">Essentials</button><button type="button" data-column-action="all">All fields</button></div>'+defs[type].map(d=>'<label><input type="checkbox" value="'+d[0]+'" '+(state[type].visible.has(d[0])?'checked':'')+'> <span>'+esc(d[1])+'</span></label>').join('');}
+function render(type){const table=document.querySelector('[data-report-table="'+type+'"]');if(!table)return;const st=state[type],all=defs[type],cols=all.filter(d=>st.visible.has(d[0]));let rows=st.rows.slice();const q=st.filter.toLowerCase();if(q)rows=rows.filter(r=>all.some(d=>val(r,d).toLowerCase().includes(q)));const sd=all[st.sort]||all[0];rows.sort((a,b)=>{let x=val(a,sd),y=val(b,sd);if(sd[2]==='date'){x=new Date(clean(a[sd[0]]));y=new Date(clean(b[sd[0]]));}else if(sd[2]==='number'){x=Number(a[sd[0]])||0;y=Number(b[sd[0]])||0;}return(x<y?-1:x>y?1:0)*st.dir;});table.tHead.innerHTML='<tr>'+cols.map(d=>'<th data-sort-field="'+d[0]+'">'+esc(d[1])+'</th>').join('')+'</tr>';table.tBodies[0].innerHTML=rows.length?rows.map(r=>'<tr>'+cols.map(d=>'<td>'+esc(val(r,d))+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+Math.max(1,cols.length)+'">No matching rows found for the selected employee and full month.</td></tr>';const count=document.getElementById('p3-'+type+'-count'),status=document.getElementById('p3-'+type+'-status');if(count)count.textContent=rows.length+' row'+(rows.length===1?'':'s');if(status)status.textContent=rows.length+' displayed of '+st.rows.length+' Dataverse row'+(st.rows.length===1?'':'s')+'.';menu(type);}
 function apply(detail){const login=detail?.rawLoginRows||detail?.loginRows||[],avaya=detail?.rawAvayaRows||detail?.avayaRows||[];state.login.rows=normalize(login,'login');state.avaya.rows=normalize(avaya,'avaya');render('login');render('avaya');}
 document.addEventListener('input',e=>{const type=e.target?.dataset?.reportFilter;if(!type)return;state[type].filter=e.target.value;render(type);},true);document.addEventListener('change',e=>{const box=e.target?.closest?.('[data-column-menu]');if(!box)return;const type=box.dataset.columnMenu,checks=[...box.querySelectorAll('input:checked')];if(!checks.length){e.target.checked=true;return;}state[type].visible=new Set(checks.map(x=>x.value));render(type);window.dispatchEvent(new CustomEvent('page3-report-columns-changed',{detail:{type,columns:[...state[type].visible]}}));},true);document.addEventListener('click',e=>{const action=e.target?.closest?.('[data-column-action]');if(action){const box=action.closest('[data-column-menu]'),type=box?.dataset.columnMenu;if(type){state[type].visible=action.dataset.columnAction==='all'?new Set(defs[type].map(d=>d[0])):new Set(essentials[type]);render(type);}return;}const clear=e.target?.closest?.('[data-clear-report]');if(clear){const type=clear.dataset.clearReport;state[type].filter='';const i=document.querySelector('[data-report-filter="'+type+'"]');if(i)i.value='';render(type);return;}const th=e.target?.closest?.('[data-report-table] th[data-sort-field]');if(th){const table=th.closest('[data-report-table]'),type=table.dataset.reportTable,index=defs[type].findIndex(d=>d[0]===th.dataset.sortField);state[type].dir=state[type].sort===index?state[type].dir*-1:1;state[type].sort=index;render(type);}},true);
 window.addEventListener('dataverse-daily-data-loaded',e=>apply(e.detail||{}),true);['page3-opened','page3-rendered'].forEach(n=>window.addEventListener(n,()=>{if(window.__latestDataverseDailyData)apply(window.__latestDataverseDailyData);prepareKpis();},true));
@@ -6131,7 +5830,6 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  var ids={
   'btn-export-review-docx':1,
   'btn-export-review-docx-top':1,
-  'btn-export-true-docx':1,
   'btn-save-completed-review-v18':1
  };
  document.addEventListener('click',function(event){
@@ -6520,44 +6218,12 @@ function selectedRows(){
  return {selected,rows:rows.filter(r=>!removed.has(canonical(r.label)))};
 }
 let lastRenderedSignature='';
-// v524.100: write freshly rendered values onto a row node that is already on screen, so the same
-// KPI keeps its listeners, rating paint and any in-flight edit across a re-render.
-function copyKpiRowStateV524100(source,target){
- const from=[...source.querySelectorAll('input,select,textarea')],to=[...target.querySelectorAll('input,select,textarea')];
- from.forEach((el,index)=>{const into=to[index];if(!into)return;if('value' in into)into.value=el.value;for(const name of Object.keys(el.dataset))if(into.dataset[name]!==el.dataset[name])into.dataset[name]=el.dataset[name]});
-}
-// v524.101: the rebuild reuses the row nodes, but replaceChildren detaches them first, so the browser
-// blurs the focused cell and the caret is lost. Remember which field was being edited and where its
-// caret sat, then put both back on the cell that now represents the same KPI.
-const KPI_FOCUS_KEYS_V524101=['data-value-key','data-label-key','data-previous-key','data-rating-key'];
-function captureKpiFocusV524101(body){
- const el=document.activeElement;
- if(!el||!body.contains(el))return null;
- const attr=KPI_FOCUS_KEYS_V524101.find(name=>el.hasAttribute?.(name));
- if(!attr)return null;
- const snapshot={attr,value:el.getAttribute(attr),className:el.className};
- if(typeof el.selectionStart==='number'){snapshot.start=el.selectionStart;snapshot.end=el.selectionEnd}
- return snapshot;
-}
-function restoreKpiFocusV524101(body,snapshot){
- if(!snapshot)return;
- const match=[...body.querySelectorAll('input,select,textarea')].find(el=>el.getAttribute(snapshot.attr)===snapshot.value&&el.className===snapshot.className);
- if(!match)return;
- if(document.activeElement!==match)match.focus({preventScroll:true});
- if(typeof snapshot.start==='number'&&typeof match.setSelectionRange==='function'){
-  try{match.setSelectionRange(snapshot.start,snapshot.end)}catch(_){/* not a text field */}
- }
-}
 function render(force=false,reason='auto'){
  const tableBody=document.querySelector('#page2-sbs-grid tbody');
- // v524.96: a blank table is always allowed to render. Second consecutive reviews blank the
- // fields (reset / Start Over) while the edit guard and the previous review's signature are
- // still set, so skipping here left empty KPI values until the user pressed Restore rows.
- const hasVisibleValues=!!tableBody&&[...tableBody.querySelectorAll('.sbs-parsed-value-input,.sbs-current-value')].some(el=>{const v=clean(el.value);return v&&v!=='—'});
- if(window.__sbsUserEditingV99===true && reason!=='refresh' && reason!=='restore' && hasVisibleValues)return;
+ if(window.__sbsUserEditingV99===true && reason!=='refresh' && reason!=='restore')return;
  const preview=selectedRows();
  const signature=JSON.stringify(preview.rows.map(r=>[canonical(r.label),clean(r.prior)]));
- if(!force&&signature===lastRenderedSignature&&tableBody?.querySelector('tr[data-column-key]')&&hasVisibleValues)return;
+ if(!force&&signature===lastRenderedSignature&&tableBody?.querySelector('tr[data-column-key]'))return;
  lastRenderedSignature=signature;
  const valueEdits=window.__sideBySideValueEdits||(window.__sideBySideValueEdits=new Map());
  const previousValueEdits=window.__sideBySidePreviousValueEdits||(window.__sideBySidePreviousValueEdits=new Map());
@@ -6573,128 +6239,44 @@ function render(force=false,reason='auto'){
   if(source)source.textContent='No KPI table was parsed. Standard Power BI KPIs and three optional removable rows were added automatically.';
  }
  const options=value=>'<option value="">—</option>'+['EE','ME','BE'].map(v=>'<option value="'+v+'"'+(clean(value).toUpperCase()===v?' selected':'')+'>'+({EE:'EE',ME:'ME',BE:'BE'}[v])+'</option>').join('');
- // v524.100: keep the row nodes already on screen for the same KPI instead of replacing the whole
- // body, so listeners, rating paint and in-progress edits survive a re-render.
- snapshotManualKpiRowsV52499(body);
- let optionalIndex=0;
- const pieces=rows.map(r=>{
-  const originalLabel=normalizeKpiLabel(r.label),key=r.extra?('optional-kpi-'+(++optionalIndex)):canonical(originalLabel),label=labelEdits.has(key)?labelEdits.get(key):originalLabel,parsed=normalizeParsedValue(label,r.prior),currentRaw=normalizeParsedValue(label,currentValueForPage2(label));
+ body.innerHTML=rows.map(r=>{
+  const originalLabel=normalizeKpiLabel(r.label),key=r.extra?('optional-kpi-'+Math.random().toString(36).slice(2,9)):canonical(originalLabel),label=labelEdits.has(key)?labelEdits.get(key):originalLabel,parsed=normalizeParsedValue(label,r.prior),currentRaw=normalizeParsedValue(label,currentValueForPage2(label));
   // v61: Parsed is previous-review history only. This Month is sourced from Power BI-backed live fields or a deliberate user edit.
   let currentValue=valueEdits.has(key)?valueEdits.get(key):currentRaw.value;
   if(key==='availability-per-shift'&&currentValue&&!/(?:^|\/)\s*[—-]\s*(?:\/|$)/.test(currentValue))valueEdits.set(key,currentValue);
   let previousValue=previousValueEdits.has(key)?previousValueEdits.get(key):parsed.value;if(/^availability per shift/i.test(label)){const raw=clean(previousValue);let m=raw.match(/^(\d{2})(\d{2})(\d{1,2}):(\d{2})(?::\d{2})?/);if(!m)m=raw.match(/^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{1,2}):(\d{2})(?::\d{2})?/);if(m){previousValue=`${m[1].padStart(2,'0')} / ${m[2].padStart(2,'0')} / ${m[3].padStart(2,'0')}:${m[4]}`;previousValueEdits.set(key,previousValue)}}
   const parsedRating=ratingEdits.has('parsed:'+key)?ratingEdits.get('parsed:'+key):parsed.rating;
   const currentRating=ratingEdits.has('current:'+key)?ratingEdits.get('current:'+key):(comparisonRating(label,parsed.value,currentValue)||currentRatingFor(label)||currentRaw.rating);
-  return {key,html:'<tr data-column-key="'+esc(key)+'">'+
+  return '<tr data-column-key="'+esc(key)+'">'+
    '<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(label)+'" placeholder="'+esc(r.placeholder||'KPI / Measure')+'" aria-label="Editable KPI or measure" data-label-key="'+esc(key)+'"></td>'+
    '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Previous value" aria-label="Editable last month value" data-previous-key="'+esc(key)+'"></td>'+
    '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'">'+options(parsedRating)+'</select></td>'+
    '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="enter value..." data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
    '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'">'+options(currentRating)+'</select></td>'+
-   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>'};
- });
- const existing=new Map([...body.children].map(row=>[row.dataset.columnKey,row]).filter(item=>item[0]));
- const holder=document.createElement('tbody');
- holder.innerHTML=pieces.map(piece=>piece.html).join('');
- const rendered=[...holder.children];
- const focusSnapshot=captureKpiFocusV524101(body);
- body.replaceChildren(...pieces.map((piece,index)=>{
-  const kept=existing.get(piece.key);
-  if(!kept)return rendered[index];
-  copyKpiRowStateV524100(rendered[index],kept);
-  return kept;
- }));
+   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>';
+ }).join('');
  function syncPage3Row(row,field,value){
   const id=row?.dataset?.columnKey;if(!id)return;
   if(window.KPIState?.update)window.KPIState.update(id,{[field]:value});
   window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;
   window.dispatchEvent(new CustomEvent('review-file-composition-changed',{detail:{source:'all-kpi-column-edit',id,field}}));
  }
- body.querySelectorAll(':scope > tr:not([data-kpi-wired])').forEach(row=>{
-  row.dataset.kpiWired='true';
-  const label=row.querySelector('[data-label-key]');if(label)label.addEventListener('input',()=>{labelEdits.set(label.dataset.labelKey,label.value);syncPage3Row(row,'label',label.value)},{passive:true});
-  const previous=row.querySelector('[data-previous-key]');if(previous)previous.addEventListener('input',()=>{previousValueEdits.set(previous.dataset.previousKey,previous.value);syncPage3Row(row,'previous',previous.value)},{passive:true});
-  const value=row.querySelector('[data-value-key]');if(value)value.addEventListener('input',()=>{
-   valueEdits.set(value.dataset.valueKey,value.value);
-   const parsedValue=clean(row.querySelector('.sbs-parsed-value-input')?.value),rating=row.querySelector('.sbs-current-rating');
-   syncPage3Row(row,'current',value.value);
-   if(rating&&!ratingEdits.has('current:'+value.dataset.valueKey)){
-    const auto=comparisonRating(row.querySelector('.sbs-kpi-label-input')?.value,parsedValue,value.value);
-    if(auto){rating.value=auto;syncSideBySideRatingStyle(rating);ratingEdits.set('current:'+value.dataset.valueKey,auto);syncPage3Row(row,'currentRating',auto)}
-   }
-  },{passive:true});
-  row.querySelectorAll('.sbs-kpi-label-input,.sbs-parsed-value-input,.sbs-parsed-rating,.sbs-current-value,.sbs-current-rating').forEach(function(control){control.disabled=false;control.readOnly=false;control.removeAttribute('disabled');control.removeAttribute('readonly');control.tabIndex=0;control.style.pointerEvents='auto';});
- });
+ body.querySelectorAll('[data-label-key]').forEach(el=>el.addEventListener('input',()=>{labelEdits.set(el.dataset.labelKey,el.value);syncPage3Row(el.closest('tr'),'label',el.value);},{passive:true}));
+ body.querySelectorAll('[data-previous-key]').forEach(el=>el.addEventListener('input',()=>{previousValueEdits.set(el.dataset.previousKey,el.value);syncPage3Row(el.closest('tr'),'previous',el.value);},{passive:true}));
+ body.querySelectorAll('[data-value-key]').forEach(el=>el.addEventListener('input',()=>{
+  valueEdits.set(el.dataset.valueKey,el.value);
+  const row=el.closest('tr'),parsedValue=clean(row?.querySelector('.sbs-parsed-value-input')?.value),rating=row?.querySelector('.sbs-current-rating');
+  syncPage3Row(row,'current',el.value);
+  if(rating&&!ratingEdits.has('current:'+el.dataset.valueKey)){
+   const auto=comparisonRating(row?.querySelector('.sbs-kpi-label-input')?.value,parsedValue,el.value);
+   if(auto){rating.value=auto;syncSideBySideRatingStyle(rating);ratingEdits.set('current:'+el.dataset.valueKey,auto);syncPage3Row(row,'currentRating',auto)}
+  }
+ },{passive:true}));
+ body.querySelectorAll('.sbs-kpi-label-input,.sbs-parsed-value-input,.sbs-parsed-rating,.sbs-current-value,.sbs-current-rating').forEach(function(control){control.disabled=false;control.readOnly=false;control.removeAttribute('disabled');control.removeAttribute('readonly');control.tabIndex=0;control.style.pointerEvents='auto';});
  syncAllSideBySideRatings(body);
- body.querySelectorAll('[data-remove-key]:not([data-remove-wired])').forEach(btn=>{btn.dataset.removeWired='true';btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();validate()})});
- appendManualKpiRowsV52499(body);
- restoreKpiFocusV524101(body,focusSnapshot);
+ body.querySelectorAll('[data-remove-key]').forEach(btn=>btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();validate()}));
  if(source)source.textContent=selected?'Loaded automatically from "'+clean(selected.heading||'This month')+'" on PDF page '+(selected.page||'—')+'. '+rows.length+' KPI rows.':'Showing '+rows.length+' KPI rows from parsed Flow data. The PDF viewer is optional.';
 }
-// v524.91: complete two-page rating controller. Replaces all prior rating change/paint logic.
-const SBSRatingController=(()=>{
- const valid=new Set(['EE','ME','BE']);
- const palettes={EE:['#166534','#ffffff','#22c55e'],ME:['#854d0e','#ffffff','#eab308'],BE:['#991b1b','#ffffff','#ef4444']};
- const selector='#panel-2 select[data-rating-key],#panel-3 select[data-rating-key],#page2-sbs-grid select[data-rating-key],#page3-connected-kpi-host select[data-rating-key]';
- function codeOf(select){const value=String(select?.value||'').trim().toUpperCase();return valid.has(value)?value:''}
- function setNativeSelection(select,code){
-  if(!select)return;
-  const normalized=valid.has(code)?code:'';
-  let matched=false;
-  // v524.94: never hide or disable the blank option. It is how a user clears a
-  // rating; hiding it left the control stuck on its first choice (and painted a
-  // blank value onto an invisible option). Painting only moves the selection.
-  [...select.options].forEach(option=>{const optionCode=String(option.value||'').trim().toUpperCase();const selected=optionCode===normalized;option.selected=selected;option.defaultSelected=selected;if(selected)matched=true});
-  if(!matched&&normalized){
-   const option=new Option(normalized,normalized,true,true);select.add(option);matched=true;
-  }
-  select.value=normalized;
-  select.selectedIndex=[...select.options].findIndex(option=>option.selected);
-  select.setAttribute('value',normalized);
- }
- function paint(select,code=codeOf(select)){
-  if(!select)return;
-  setNativeSelection(select,code);
-  select.dataset.rating=code;select.dataset.statusCode=code;
-  select.classList.remove('rating-ee','rating-me','rating-be');
-  ['background-color','color','border-color','font-weight','opacity','-webkit-text-fill-color'].forEach(name=>select.style.removeProperty(name));
-  if(code){
-   const palette=palettes[code];select.classList.add('rating-'+code.toLowerCase());
-   select.style.setProperty('background-color',palette[0],'important');
-   select.style.setProperty('color',palette[1],'important');
-   select.style.setProperty('-webkit-text-fill-color',palette[1],'important');
-   select.style.setProperty('border-color',palette[2],'important');
-   select.style.setProperty('font-weight','800','important');
-   select.style.setProperty('opacity','1','important');
-  }
-  const cell=select.closest('td'),row=select.closest('tr');if(cell)cell.dataset.rating=code;
-  if(row)row.dataset[select.matches('.sbs-current-rating')?'currentRating':'previousRating']=code;
- }
- function matching(key){return [...document.querySelectorAll(selector)].filter(select=>select.dataset.ratingKey===key)}
- function commit(source){
-  const key=String(source.dataset.ratingKey||''),code=codeOf(source),row=source.closest('tr[data-column-key]');if(!key||!row)return;
-  window.__sbsUserEditingV99=true;
-  const edits=window.__sideBySideRatingEdits||(window.__sideBySideRatingEdits=new Map());edits.set(key,code);
-  // Page 2 and Page 3 are both first-class views. Update every rendered control for this KPI.
-  const controls=matching(key);if(!controls.includes(source))controls.push(source);controls.forEach(select=>paint(select,code));
-  const field=key.startsWith('parsed:')?'previousRating':'currentRating',id=row.dataset.columnKey;
-  // Update KPIState without allowing the legacy cross-page echo to write a blank value back.
-  window.__sbsRatingCommitInProgress=true;
-  try{window.KPIState?.update?.(id,{[field]:code})}finally{queueMicrotask(()=>{window.__sbsRatingCommitInProgress=false})}
-  window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;window.__reviewDocxFileName='';
-  window.dispatchEvent(new CustomEvent('review-file-composition-changed',{detail:{source:'two-page-kpi-rating-change',id,field,value:code}}));
- }
- function restore(root=document){
-  root.querySelectorAll?.(selector).forEach(select=>{
-   const saved=window.__sideBySideRatingEdits?.get?.(select.dataset.ratingKey);
-   paint(select,valid.has(String(saved||'').toUpperCase())?String(saved).toUpperCase():codeOf(select));
-  });
- }
- document.addEventListener('change',event=>{const select=event.target.closest?.(selector);if(select)commit(select)},true);
- ['workflow-panel-changed','kpi-table-ready','review-data-loaded'].forEach(name=>window.addEventListener(name,()=>requestAnimationFrame(()=>restore(document))));
- return Object.freeze({paint,commit,restore});
-})();
-window.SBSRatingController=SBSRatingController;
 function install(){const original=window.extractPdfTableCells;if(typeof original!=='function'||original.__thisMonthWrapped)return;async function wrapped(pdf){const result=await original(pdf),selected=chooseThisMonthTable(result?.periods);if(selected){result.selectedThisMonthTable=selected;result.selectedBottomTable=selected;result.selectedPage=selected.page;result.cells=selected.pairs;}window.__lastCellParseResult=result;queueMicrotask(()=>{render();window.dispatchEvent(new CustomEvent('previous-review-pdf-this-month',{detail:result}))});return result}wrapped.__thisMonthWrapped=true;window.extractPdfTableCells=wrapped}
 function validate(){const rows=[...document.querySelectorAll('#page2-sbs-grid tbody tr')],keys=rows.map(x=>x.dataset.columnKey).filter(Boolean);return window.__sideBySideValidation={checkedAt:new Date().toISOString(),sectionPresent:!!$('page2-side-by-side-table'),tablePresent:!!$('page2-sbs-grid'),renderedRows:rows.length,duplicateColumnKeys:[...new Set(keys.filter((x,i)=>keys.indexOf(x)!==i))],selectedHeading:window.__lastCellParseResult?.selectedThisMonthTable?.heading||'',selectedPage:window.__lastCellParseResult?.selectedThisMonthTable?.page||null,sourceRule:'Use This month table from prior PDF as previous-month data'}}
 function init(){install();/* v55: do not rebuild the KPI table for ordinary clicks, typing, or dropdown changes.
@@ -6710,62 +6292,25 @@ document.addEventListener('input',event=>{
  const el=event.target;if(!el?.matches?.('#page2-sbs-grid .sbs-current-value'))return;
  const value=clean(el.value);if(value&&value!=='—')window.__sideBySideValueEdits?.set(el.dataset.valueKey,value);
 },true);
-function syncSideBySideRatingStyle(select){window.SBSRatingController?.paint(select)}
+function syncSideBySideRatingStyle(select){
+ if(window.PerformanceReviewController?.paintRating){window.PerformanceReviewController.paintRating(select);return}
+ if(!select)return;const code=String(select.value||'').trim().toUpperCase();select.dataset.rating=code;select.dataset.statusCode=code;
+}
 function syncAllSideBySideRatings(root){(root||document).querySelectorAll('#page2-sbs-grid .sbs-parsed-rating,#page2-sbs-grid .sbs-current-rating').forEach(syncSideBySideRatingStyle);}
-// v524.99: a manual KPI row is the reviewer's own row, not parsed review data, so a table rebuild
-// used to drop it for good. Remember each manual row and re-create it after the rebuild; Restore
-// Rows clears the removed-row keys first, so a removed manual row returns with its values.
-const manualKpiRowsV52499=new Map();
-// v524.100: manual rows survive a reload (Start Over / Reset local data reload the page). The
-// registry is session-scoped, so a new browser session still starts with none.
-const MANUAL_KPI_STORE='performanceReview.manualKpiRows.v524100';
-// Employee identity only: the review-type/period fields are blanked by some re-render paths, and a
-// momentarily empty field must never look like a different review.
-function reviewKeyV524100(){const value=id=>String(document.getElementById(id)?.value||'').trim();const key=value('employee-id')+'|'+value('employee-name');return key==='|'?'':key}
-function saveManualKpiRowsV524100(){try{sessionStorage.setItem(MANUAL_KPI_STORE,JSON.stringify({review:reviewKeyV524100(),rows:[...manualKpiRowsV52499.values()]}))}catch(_){}}
-// v524.100: the row elements are the source of truth while the row is on screen. Capture from the
-// elements the listener already holds: querying the table is unreliable because the table is moved
-// between panels (and re-rendered) while the user types.
-function syncManualKpiStateV524100(key,label,previous,current,ratings){
- const state=manualKpiRowsV52499.get(key)||{key};
- state.key=key;state.label=label?.value||'';state.previous=previous?.value||'';state.current=current?.value||'';
- state.previousRating=ratings?.[0]?.value||'';state.currentRating=ratings?.[1]?.value||'';
- manualKpiRowsV52499.set(key,state);saveManualKpiRowsV524100();
-}
-// Rows are only restored for the review they were typed into: switching employee starts clean, so a
-// stale row can never leak into somebody else's review.
-let pendingManualRowsV524100=null;
-function loadManualKpiRowsV524100(){try{const saved=JSON.parse(sessionStorage.getItem(MANUAL_KPI_STORE)||'null');if(saved&&Array.isArray(saved.rows))pendingManualRowsV524100=saved}catch(_){pendingManualRowsV524100=null}}
-function applyPendingManualKpiRowsV524100(){
- const saved=pendingManualRowsV524100;if(!saved)return;
- pendingManualRowsV524100=null;
- if(saved.review!==reviewKeyV524100()||manualKpiRowsV52499.size)return;
- saved.rows.forEach(state=>{if(state&&state.key)manualKpiRowsV52499.set(state.key,state)});
-}
-loadManualKpiRowsV524100();
-function snapshotManualKpiRowsV52499(body){
- body.querySelectorAll('tr[data-manual-kpi="true"]').forEach(row=>{
-  const key=row.dataset.columnKey;if(!key)return;
-  manualKpiRowsV52499.set(key,{key,
-   label:row.querySelector('.sbs-kpi-label-input')?.value||'',
-   previous:row.querySelector('.sbs-parsed-value-input')?.value||'',
-   current:row.querySelector('.sbs-current-value')?.value||'',
-   previousRating:row.querySelector('.sbs-parsed-rating')?.value||'',
-   currentRating:row.querySelector('.sbs-current-rating')?.value||''});
- });
- saveManualKpiRowsV524100();
-}
-function createManualKpiRowV52499(state){
- const key=state.key,row=document.createElement('tr');
- const rating=value=>['EE','ME','BE'].map(code=>'<option value="'+code+'"'+(clean(value).toUpperCase()===code?' selected':'')+'>'+code+'</option>').join('');
+function addManualSideBySideRow(){
+ const body=document.querySelector('#page2-sbs-grid tbody');
+ if(!body)return false;
+ const key='manual-kpi-'+Date.now()+'-'+Math.random().toString(36).slice(2,7);
+ const row=document.createElement('tr');
  row.dataset.columnKey=key;
  row.dataset.manualKpi='true';
- row.innerHTML='<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(state.label)+'" placeholder="KPI / Measure" aria-label="KPI or measure"></td>'+
-  '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(state.previous)+'" placeholder="Previous value" aria-label="Previous value"></td>'+
-  '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'"><option value="">-</option>'+rating(state.previousRating)+'</select></td>'+
-  '<td><input class="sbs-current-value" type="text" value="'+esc(state.current)+'" placeholder="enter value..." data-value-key="'+key+'" autocomplete="off"></td>'+
-  '<td><select class="sbs-current-rating" data-rating-key="current:'+key+'"><option value="">-</option>'+rating(state.currentRating)+'</select></td>'+
+ row.innerHTML='<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" placeholder="KPI / Measure" aria-label="KPI or measure"></td>'+
+  '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" placeholder="Previous value" aria-label="Previous value"></td>'+
+  '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'">'+'<option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option>'+'</select></td>'+
+  '<td><input class="sbs-current-value" type="text" value="" placeholder="enter value..." data-value-key="'+key+'" autocomplete="off"></td>'+
+  '<td><select class="sbs-current-rating" data-rating-key="current:'+key+'">'+'<option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option>'+'</select></td>'+
   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+key+'" aria-label="Remove manual KPI row" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">Remove</span></button></td>';
+ body.appendChild(row);
  const label=row.querySelector('.sbs-kpi-label-input');
  const previous=row.querySelector('.sbs-parsed-value-input');
  const current=row.querySelector('.sbs-current-value');
@@ -6777,55 +6322,15 @@ function createManualKpiRowV52499(state){
   const valueEdits=window.__sideBySideValueEdits||(window.__sideBySideValueEdits=new Map());
   if(auto&&!ratingEdits.has('current:'+key)){ratings[1].value=auto;syncSideBySideRatingStyle(ratings[1]);}
   valueEdits.set(key,current.value);
- },{passive:true}));
- ratings.forEach(syncSideBySideRatingStyle);
- row.querySelector('.sbs-remove-row')?.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys?.add?.(key);row.remove();validate()});
- return row;
-}
-let manualRowsOwnerV524100='';
-function appendManualKpiRowsV52499(body){
- // Switching employee / review type starts a different review: drop the previous reviewer's rows.
- const owner=reviewKeyV524100();
- if(owner&&manualRowsOwnerV524100&&owner!==manualRowsOwnerV524100){
-  manualKpiRowsV52499.clear();pendingManualRowsV524100=null;
-  try{sessionStorage.removeItem(MANUAL_KPI_STORE)}catch(_){}
- }
- if(owner)manualRowsOwnerV524100=owner;
- applyPendingManualKpiRowsV524100();
- manualKpiRowsV52499.forEach((state,key)=>{if(!window.__removedSideBySideKeys?.has?.(key))body.appendChild(createManualKpiRowV52499(state))});
-}
-// v524.99: Start Over / a new review clears this registry, so the next review starts with no manual rows.
-// v524.100: capture manual-row edits through one delegated listener. The table (and its rows) is
-// moved and cloned between panels, so per-row listeners miss edits made to the copy on screen.
-['input','change'].forEach(type=>document.addEventListener(type,event=>{
- // composedPath(): the table can live inside a shadow root, where document-level events are
- // retargeted to the host and a plain closest() lookup would not find the row.
- const path=typeof event.composedPath==='function'?event.composedPath():[];
- const row=path.find(node=>node?.matches?.('tr[data-manual-kpi="true"]'))||event.target?.closest?.('tr[data-manual-kpi="true"]');
- if(!row||row.isConnected===false)return;
- // A stale copy of the table can still emit change events after its review was cleared; only sync
- // keys the current review knows about.
- const key=row.dataset.columnKey;if(!key||!manualKpiRowsV52499.has(key))return;
- syncManualKpiStateV524100(key,row.querySelector('.sbs-kpi-label-input'),row.querySelector('.sbs-parsed-value-input'),row.querySelector('.sbs-current-value'),[row.querySelector('.sbs-parsed-rating'),row.querySelector('.sbs-current-rating')]);
-},{passive:true,capture:true}));
-window.__clearManualKpiRowsV52499=()=>{manualKpiRowsV52499.clear();try{sessionStorage.removeItem(MANUAL_KPI_STORE)}catch(_){}document.querySelectorAll('tr[data-manual-kpi="true"]').forEach(row=>row.remove())};
-function addManualSideBySideRow(){
- const body=document.querySelector('#page2-sbs-grid tbody');
- if(!body)return false;
- const state={key:'manual-kpi-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),label:'',previous:'',current:'',previousRating:'',currentRating:''};
- manualKpiRowsV52499.set(state.key,state);
- saveManualKpiRowsV524100();
- const row=createManualKpiRowV52499(state);
- body.appendChild(row);
- row.querySelector('.sbs-kpi-label-input')?.focus();
+ }));
+ ratings.forEach(el=>{syncSideBySideRatingStyle(el);el.addEventListener('change',()=>{const ratingEdits=window.__sideBySideRatingEdits||(window.__sideBySideRatingEdits=new Map());ratingEdits.set(el.dataset.ratingKey,el.value);syncSideBySideRatingStyle(el);});});
+ row.querySelector('.sbs-remove-row').addEventListener('click',()=>{window.__sbsUserEditingV99=true;row.remove();validate();});
+ label.focus();
  validate();
  return true;
 }
 
 window.addManualSideBySideRow=addManualSideBySideRow;
-// v524.96: standalone guard reset (the v461 components module rebuilds __v415KpiRenderer, so a
-// guard helper attached to that object would be dropped).
-window.__resetKpiRenderGuardsV52496=()=>{window.__sbsUserEditingV99=false;lastRenderedSignature='';};
 window.__v415KpiRenderer={refresh:()=>{window.__sbsUserEditingV99=false;lastRenderedSignature='';render(true,'refresh');validate();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v415-refresh'}}));},restoreRows:()=>{window.__sbsUserEditingV99=false;window.__removedSideBySideKeys?.clear();lastRenderedSignature='';render(true,'restore');validate();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v415-restore'}}));},addManual:()=>{window.__sbsUserEditingV99=true;const result=addManualSideBySideRow();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v415-add-manual'}}));return result;}};
 window.validateSideBySideSection=validate;
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
@@ -6889,7 +6394,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
   return rows.slice(0,12);
  }
  function feedback(){return [
-  ['Opportunities Last Month',window.getOpportunitiesLastMonthV52518()],
+  ['Opportunities Last Month',first('eom-opportunities-last-month','opportunities-last-month')],
   ['Opportunities This Month',first('eom-opportunities-month','eom-opportunities-this-month')],
   ['Opportunities for This Year',first('eom-opportunities-year')],
   ['Best Practices and Tips',first('eom-best-practices','ext-best-practices')],
@@ -6906,7 +6411,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
   window.currentStandalonePrintKpiSnapshotV73={labels:pairs.map(x=>x.name),previous:pairs.map(x=>x.previous),current:pairs.map(x=>x.current),previousMonth,currentMonth:currentMonthLabel};
   root.innerHTML=`<section class="v27-eom-page"><div class="v27-doc-header"><span>Page 1 of 1</span><span>WB Mason | Daytona One on One / End of Month Document</span></div><div class="v27-form">
    <div class="v27-title">Inside Sales Rep End of Month &amp; Performance Action Plan</div>
-   <table class="v27-meta"><tr><th>Date</th><td>${esc(((raw)=>{const value=String(raw||'').trim(),m=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);return m?new Date(Number(m[1]),Number(m[2])-1,Number(m[3])).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}):value})(first('review-date')))}</td><th>Review Period</th><td>${esc(month)}</td></tr><tr><th>Agent Name</th><td>${esc(first('employee-name'))}</td><th>Manager</th><td>${esc(first('manager-name'))}</td></tr><tr><th>Employee ID</th><td>${esc(first('employee-id'))}</td><th>Reviewer</th><td>${esc(first('reviewer-name'))}</td></tr><tr><th>Job Title</th><td>${esc(first('job-title'))}</td><th>Department</th><td>${esc(first('department'))}</td></tr></table>
+   <table class="v27-meta"><tr><th>Date</th><td>${esc(first('review-date'))}</td><th>Review Period</th><td>${esc(month)}</td></tr><tr><th>Agent Name</th><td>${esc(first('employee-name'))}</td><th>Manager</th><td>${esc(first('manager-name'))}</td></tr><tr><th>Employee ID</th><td>${esc(first('employee-id'))}</td><th>Reviewer</th><td>${esc(first('reviewer-name'))}</td></tr><tr><th>Job Title</th><td>${esc(first('job-title'))}</td><th>Department</th><td>${esc(first('department'))}</td></tr></table>
    <div class="v27-band">${esc(reviewType)} Performance Review</div><div class="v27-summary">This document records the current review’s performance results, coaching discussion, expectations, and action plan.</div><div class="v73-kpi-comparison" data-kpi-comparison="true"><div class="v27-period">${esc(previousMonth)}</div>
    <table class="v27-kpi-table"><thead><tr>${kpiHead}</tr></thead><tbody><tr>${previousVals}</tr></tbody></table><div class="v27-period">${esc(currentMonthLabel)}</div>
    <table class="v27-kpi-table"><thead><tr>${kpiHead}</tr></thead><tbody><tr>${currentVals}</tr></tbody></table></div>
@@ -7356,10 +6861,9 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
       const suffix = [monthLabel(period), f.reviewType || '', status].filter(Boolean).join(' | ');
       return `<option value="${id.replace(/"/g,'&quot;')}" ${id===state.selectedFileId?'selected':''}>${fileName(f).replace(/</g,'&lt;')} (${suffix || 'Period not identified'})</option>`;
     }).join('');
-    const summary = box.querySelector('[data-canonical-field="historical-period-summary"], #historical-period-summary');
-    const note = box.querySelector('[data-canonical-field="historical-picker-note"], #historical-picker-note');
-    if (summary) summary.textContent = state.selectedFile ? `${monthLabel(state.parsedPeriod)} parsed review  →  ${monthLabel(state.reportingPeriod)} reporting data` : `Default target: ${monthLabel(target)}`;
-    if (note) note.textContent = state.selectedFile && state.parsedPeriod !== target
+    const summary = box.querySelector('#historical-period-summary');
+    summary.textContent = state.selectedFile ? `${monthLabel(state.parsedPeriod)} parsed review  →  ${monthLabel(state.reportingPeriod)} reporting data` : `Default target: ${monthLabel(target)}`;
+    box.querySelector('#historical-picker-note').textContent = state.selectedFile && state.parsedPeriod !== target
       ? `Manual override selected. Reporting context is now ${monthLabel(state.reportingPeriod)}, the month immediately after the selected review.`
       : `Automatically matched the review immediately before ${monthLabel(normalizeMonthKey(value('review-period') || value('review-date')))}.`;
   }
@@ -7441,7 +6945,7 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
       const employee=value('employee-name'); if(employee) originalHistoryLoader?.(employee);
     };
     document.getElementById('review-period')?.addEventListener('change', restartHistory);
-    // Employee changes are owned by autoFillEmployee so history, metrics, and loader settle together.
+    document.getElementById('employee-name')?.addEventListener('change', restartHistory);
   });
 })();
 
@@ -9117,7 +8621,6 @@ function clean(v){return String(v==null?'':v).replace(/\s+/g,' ').trim();}
 function rowOnPage2(id){return Array.from(document.querySelectorAll('#page2-sbs-grid tbody tr[data-column-key]')).find(r=>clean(r.dataset.columnKey)===clean(id));}
 function updateMap(name,key,value){const map=window[name]||(window[name]=new Map());map.set(key,value);}
 function applyPage3Edit(detail){
- if(window.__sbsRatingCommitInProgress)return true;
  const id=clean(detail?.id),field=clean(detail?.field);if(!id||!field)return false;
  const state=window.KPIState?.get?.().find(x=>clean(x.id||x.key)===id);if(!state)return false;
  const value=clean(state[field]);
@@ -9653,7 +9156,29 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 (()=>{'use strict';if(window.__v452LiveKpiAudit)return;window.__v452LiveKpiAudit=true;window.snapshotLiveKpisV449=window.snapshotLiveKpisV449||(()=>[]);window.auditLiveKpiValuesV452=()=>({lastSnapshot:window.__v449LastSnapshot||null,currentRows:[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row=>({label:(row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.textContent||row.cells?.[0]?.textContent||'').trim(),current:(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent||'').trim(),rating:row.querySelector('.sbs-current-rating')?.value||''})).filter(item=>item.label)});})();
 
 
-/* consolidated: obsolete controller removed */
+/* ===== source-script: v454-archive-request-authority ===== */
+(()=>{'use strict';if(window.__v454ArchiveRequestAuthority)return;window.__v454ArchiveRequestAuthority=true;
+const original=window.fetchSharePointHistory;
+if(typeof original!=='function')return;
+let active=null,lastCompletedKey='',lastCompletedAt=0,started=0,completed=0,suppressed=0,timeouts=0;
+const keyFor=name=>`${String(name||'').trim().toLowerCase()}|${String(document.getElementById('review-period')?.value||'').trim()}`;
+window.fetchSharePointHistory=function(employeeName){
+ const key=keyFor(employeeName);
+ if(!key.split('|')[0]){window.setPanel1ArchiveLock?.(false);return Promise.resolve(null)}
+ if(active?.key===key){suppressed++;return active.promise}
+ if(key===lastCompletedKey&&Date.now()-lastCompletedAt<2500){suppressed++;return Promise.resolve(active?.result||null)}
+ if(active){try{window.__historyRequestController?.abort()}catch(_){} active=null}
+ started++;
+ let timer=0,record={key,promise:null,result:null};
+ const request=Promise.resolve().then(()=>original.call(window,employeeName));
+ const deadline=new Promise(resolve=>{timer=setTimeout(()=>{timeouts++;try{window.__historyRequestController?.abort()}catch(_){}window.setPanel1ArchiveLock?.(false);window.setConnectionStatus?.('archive','warning','Archive: Timed Out','Archive lookup exceeded 30 seconds. Continue the review or retry the archive search.');resolve(null)},30000)});
+ record.promise=Promise.race([request,deadline]).then(result=>{record.result=result;return result}).finally(()=>{clearTimeout(timer);window.setPanel1ArchiveLock?.(false);lastCompletedKey=key;lastCompletedAt=Date.now();completed++;if(active===record)active=null});
+ active=record;return record.promise;
+};
+window.fetchSharePointHistory.__v454Wrapped=true;
+window.auditArchiveRequestV454=()=>({activeKey:active?.key||'',started,completed,suppressed,timeouts,lastCompletedKey,lastCompletedAt,locked:document.body.classList.contains('archive-loader-active'),overlayDisplay:getComputedStyle(document.getElementById('panel1-lock-overlay')).display});
+})();
+
 
 /* ===== source-script: v454-toast-cleanup ===== */
 (()=>{'use strict';const clean=()=>{const host=document.getElementById('toast-container');if(!host)return 0;const seen=new Set();let removed=0;[...host.querySelectorAll('.toast')].forEach(node=>{const key=(node.dataset.toastKey||node.textContent||'').replace(/\s+/g,' ').trim().toLowerCase();if(seen.has(key)){node.remove();removed++}else seen.add(key)});return removed};window.cleanupDuplicateToastsV454=clean;window.auditToastsV454=()=>({count:document.querySelectorAll('#toast-container .toast').length,messages:[...document.querySelectorAll('#toast-container .toast')].map(node=>node.textContent.replace(/\s+/g,' ').trim())});document.addEventListener('DOMContentLoaded',clean,{once:true});})();
@@ -9710,682 +9235,4 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 window.KPIObserverHub?.subscribe('blank-kpi-note',schedule,records=>records.some(record=>record.type==='event'||[...record.addedNodes].some(node=>node.nodeType===1&&(node.matches?.('table,tbody,tr,.blank-kpi-note')||node.querySelector?.('table,tbody,tr,.blank-kpi-note')))));
 for(const eventName of ['workflow-panel-changed','kpi-table-ready','page2-opened'])window.addEventListener(eventName,()=>schedule(),true);
 window.__v504BlankKpiNote={text:noteText,refresh:addNotes,rebind:()=>window.KPIObserverHub?.bind?.(),getState:()=>window.KPIObserverHub?.getState?.()||{}};
-})();
-
-
-/* ===== source-script: v52424-shift-type-status-formatting ===== */
-(()=>{'use strict';
-if(window.__v52424ShiftTypeStatusFormatting)return;window.__v52424ShiftTypeStatusFormatting=true;
-const rules=[
- {test:/^(extended|over|above|long)$/i,symbol:'▲',cls:'shift-type-extended',label:'Extended'},
- {test:/^(under|short|shortened|below)$/i,symbol:'▼',cls:'shift-type-under',label:'Under'},
- {test:/^(even|normal|on time|standard)$/i,symbol:'◆',cls:'shift-type-even',label:'Even'}
-];
-function style(){if(document.getElementById('v52424-shift-type-style'))return;const el=document.createElement('style');el.id='v52424-shift-type-style';el.textContent=`
-.shift-type-status{display:inline-flex;align-items:center;gap:.32em;font-weight:800;white-space:nowrap}
-.shift-type-status .shift-type-symbol{font-weight:900;font-size:1.02em;line-height:1}
-.shift-type-extended{color:#1b5e20}.shift-type-under{color:#9c1c1c}.shift-type-even{color:#333}
-@media print{.shift-type-status{color:#000!important;text-shadow:none!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
-`;document.head.appendChild(el)}
-function formatTable(table){
- const header=[...table.querySelectorAll('thead th')];
- const index=header.findIndex(th=>/shift\s*type/i.test(th.textContent||''));if(index<0)return;
- table.querySelectorAll('tbody tr').forEach(row=>{
-  const cell=row.children[index];if(!cell||cell.querySelector('.shift-type-status'))return;
-  const raw=(cell.textContent||'').replace(/[▲▼◆]/g,'').trim();const rule=rules.find(item=>item.test.test(raw));if(!rule)return;
-  cell.textContent='';const span=document.createElement('span');span.className=`shift-type-status ${rule.cls}`;span.dataset.shiftType=raw.toLowerCase();span.setAttribute('aria-label',rule.label);
-  const symbol=document.createElement('span');symbol.className='shift-type-symbol';symbol.setAttribute('aria-hidden','true');symbol.textContent=rule.symbol;
-  const text=document.createElement('span');text.className='shift-type-label';text.textContent=raw;span.append(symbol,text);cell.appendChild(span);
- });
-}
-function format(root=document){style();root.querySelectorAll('table').forEach(formatTable)}
-function wrapGenerator(){const original=window.generateLoginLogoutTable;if(typeof original!=='function'||original.__v52424Wrapped)return false;const wrapped=function(){const box=document.createElement('div');box.innerHTML=original.apply(this,arguments);format(box);return box.innerHTML};wrapped.__v52424Wrapped=true;wrapped.__original=original;window.generateLoginLogoutTable=wrapped;return true}
-function boot(){style();wrapGenerator();format();let scheduled=false;new MutationObserver(()=>{if(scheduled)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;wrapGenerator();format()})}).observe(document.body,{childList:true,subtree:true});}
-window.formatShiftTypeStatusesV52424=format;
-window.addEventListener('beforeprint',()=>format(),true);
-document.readyState==='loading'?document.addEventListener('DOMContentLoaded',boot,{once:true}):boot();
-document.documentElement.dataset.shiftTypeStatusFormatting='v524.24';
-})();
-
-
-/* ===== source-script: v52430-optional-docx-report-authority ===== */
-(()=>{'use strict';
-if(window.__v52430OptionalDocxReportAuthority)return;window.__v52430OptionalDocxReportAuthority=true;
-const selectors={login:['.template-login-page','.submitted-login-page','.login-print-page','.print-report-attachment.login-report'],avaya:['.template-avaya-page','.submitted-avaya-page','.avaya-print-page','.print-report-attachment.avaya-report']};
-function included(type){const box=document.getElementById(type==='login'?'include-login-report':'include-avaya-report');return box?box.checked===true:true}
-function prune(root=document){Object.keys(selectors).forEach(type=>{if(included(type))return;root.querySelectorAll(selectors[type].join(',')).forEach(node=>node.remove())});return{login:included('login'),avaya:included('avaya')}}
-function syncChoice(input){const label=input.closest('.optional-report-choice');if(label){label.classList.toggle('is-included',input.checked);label.dataset.included=String(input.checked)}prune()}
-document.addEventListener('change',event=>{const input=event.target;if(input?.matches?.('#include-login-report,#include-avaya-report'))syncChoice(input)},true);
-document.addEventListener('click',event=>{if(event.target?.closest?.('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final'))prune()},true);
-window.addEventListener('beforeprint',()=>prune(),true);
-window.pruneUncheckedDocxReportsV52430=prune;
-})();
-
-
-/* ===== source-script: v52439-page2-comparison-preview-resume ===== */
-(()=>{'use strict';
-if(window.__v52439ComparisonPreviewResume)return;window.__v52439ComparisonPreviewResume=true;
-let resumePromise=null,lastGoodSrc='';
-function iframe(){return document.getElementById('comparison-iframe')}
-function remember(){const frame=iframe(),src=frame?.getAttribute('src')||'';if(src&&src!=='about:blank')lastGoodSrc=src}
-function page2Active(){const panel=document.getElementById('panel-2');return !!panel&&!panel.hidden&&!panel.hasAttribute('inert')&&getComputedStyle(panel).display!=='none'}
-function blank(frame){const src=(frame?.getAttribute('src')||'').trim();return !src||src==='about:blank'}
-async function restore(){
- if(!page2Active())return false;
- const frame=iframe();if(!frame)return false;
- remember();
- if(!blank(frame)){frame.style.display='block';return true}
- if(resumePromise)return resumePromise;
- resumePromise=(async()=>{
-  const loader=document.getElementById('iframe-loader');if(loader)loader.style.display='flex';
-  try{
-   if(typeof window.__safeBinaryComparisonRenderV509==='function'&&typeof window.__binaryComparisonRender==='function'){await window.__safeBinaryComparisonRenderV509();}
-   else if(typeof window.openActualSharePointReview==='function'&&window.__currentComparisonFile){await window.openActualSharePointReview(window.__currentComparisonFile,window.__currentComparisonFileName,frame,loader);}
-   else if(typeof window.__pendingComparisonRender==='function'){
-    window.__comparisonPreviewRendered=false;await window.__pendingComparisonRender();window.__comparisonPreviewRendered=true;
-   }else if(lastGoodSrc){frame.src=lastGoodSrc;frame.style.display='block';}
-   remember();
-   if(blank(frame)&&lastGoodSrc){frame.src=lastGoodSrc;frame.style.display='block';}
-   return !blank(frame)||!!document.getElementById('comparison-docx');
-  }catch(error){console.error('Page 2 comparison preview resume failed',error);return false}
-  finally{resumePromise=null;if(loader&&!blank(frame))loader.style.display='none'}
- })();
- return resumePromise;
-}
-function schedule(){setTimeout(()=>restore(),0);setTimeout(()=>restore(),120)}
-document.addEventListener('click',event=>{if(event.target.closest?.('#btn-next-panel2,[data-ux-stage="3"]'))remember();if(event.target.closest?.('#btn-back-to-panel2,#btn-back-to-panel2-top,[data-ux-stage="2"]'))schedule()},true);
-window.addEventListener('workflow-panel-changed',event=>{const page=Number(event?.detail?.panel||event?.detail?.page||0);if(page===2)schedule();else if(page===3)remember()},true);
-window.addEventListener('comparison-modal-opened',schedule,true);
-window.addEventListener('pageshow',schedule,true);
-window.resumePage2ComparisonPreviewV52439=restore;
-})();
-
-/* ===== source-script: v52447-cycle-safe-side-by-side-authority ===== */
-(()=>{'use strict';
-if(window.__v52447CycleSafeSideBySide)return;window.__v52447CycleSafeSideBySide=true;
-const state={activePage:0,open:{2:false,3:false},transition:Promise.resolve()};
-const byId=id=>document.getElementById(id),viewer=()=>byId('comparison-modal'),panel=page=>byId('panel-'+page);
-function visiblePage(){for(const page of [3,2]){const node=panel(page);if(node&&!node.hidden&&!node.hasAttribute('inert')&&getComputedStyle(node).display!=='none')return page}return state.activePage||2}
-function isBlank(){const frame=byId('comparison-iframe'),src=(frame?.getAttribute('src')||'').trim();return !frame||!src||src==='about:blank'}
-function bindLaunch(button,page){if(button.dataset.v52447Bound==='1')return;button.dataset.v52447Bound='1';button.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();open(page,true)},false)}
-function ensureButton(page,left){const id='btn-view-document-side-by-side-page'+page;let button=byId(id);if(!button){const row=document.createElement('div');row.className='side-by-side-launch-row-v52446';row.dataset.page=String(page);row.innerHTML='<button class="btn btn-secondary" id="'+id+'" type="button"><i class="fas fa-columns" aria-hidden="true"></i> View Document Side-by-Side</button>';left.insertBefore(row,left.firstChild);button=byId(id)}bindLaunch(button,page);return button}
-function ensureWorkspace(page){const p=panel(page),v=viewer();if(!p||!v)return null;let shell=byId('page'+page+'-workspace-shell-v52446'),left=byId('page'+page+'-existing-content-v52446');if(!shell){shell=document.createElement('div');shell.id='page'+page+'-workspace-shell-v52446';shell.className='review-workspace-shell-v52446';shell.dataset.workspacePage=String(page);left=document.createElement('div');left.id='page'+page+'-existing-content-v52446';left.className='review-existing-content-v52446';const children=[...p.children].filter(node=>node!==v);p.insertBefore(shell,children[0]||null);shell.appendChild(left);children.forEach(node=>left.appendChild(node))}ensureButton(page,left);return{shell,left}}
-function moveViewer(page){const ws=ensureWorkspace(page),v=viewer();if(!ws||!v)return null;if(v.parentNode!==ws.shell)ws.shell.appendChild(v);v.classList.add('comparison-side-pane-v52446');v.removeAttribute('aria-modal');return ws}
-function applyClosed(page){byId('page'+page+'-workspace-shell-v52446')?.classList.remove('is-viewer-open')}
-function applyOpen(page){for(const other of [2,3])byId('page'+other+'-workspace-shell-v52446')?.classList.toggle('is-viewer-open',other===page)}
-async function open(page,explicit=false){
- page=Number(page)||visiblePage();state.activePage=page;state.open[page]=true;
- state.transition=state.transition.catch(()=>{}).then(async()=>{const ws=moveViewer(page),v=viewer();if(!ws||!v)return false;applyOpen(page);v.dataset.open='true';v.setAttribute('aria-hidden','false');v.style.removeProperty('visibility');v.style.display='flex';const frame=byId('comparison-iframe');if(frame){frame.style.display='block';frame.loading='eager'}if(isBlank()&&typeof window.resumePage2ComparisonPreviewV52439==='function')await window.resumePage2ComparisonPreviewV52439();return true});
- return state.transition;
-}
-function close(page=state.activePage||visiblePage()){page=Number(page)||2;state.open[page]=false;applyClosed(page);const v=viewer();if(v){v.dataset.open='false';v.setAttribute('aria-hidden','true');v.style.display='none';v.style.removeProperty('visibility')}}
-function leave(page){page=Number(page)||state.activePage;const shell=byId('page'+page+'-workspace-shell-v52446');state.open[page]=!!shell?.classList.contains('is-viewer-open');const v=viewer();if(v)v.style.visibility='hidden'}
-function enter(page){page=Number(page)||visiblePage();state.activePage=page;ensureWorkspace(page);if(state.open[page]){setTimeout(()=>open(page),0);setTimeout(()=>open(page),120)}else{applyClosed(page);const v=viewer();if(v){v.dataset.open='false';v.setAttribute('aria-hidden','true');v.style.display='none';v.style.removeProperty('visibility')}}}
-function navigationTarget(event){const detail=event?.detail||{};const n=Number(detail.panel||detail.page||detail.stage||0);return n===2||n===3?n:visiblePage()}
-document.addEventListener('click',event=>{const closeButton=event.target.closest?.('#comparison-modal-close-v419,[data-comparison-close],#comparison-close');if(closeButton){event.preventDefault();event.stopPropagation();close();return}const stage=event.target.closest?.('[data-ux-stage],#btn-back-to-panel2,#btn-back-to-panel2-top,#btn-next-panel2');if(stage){const next=stage.matches('#btn-back-to-panel2,#btn-back-to-panel2-top')?2:stage.matches('#btn-next-panel2')?3:Number(stage.dataset.uxStage||0);if(next===2||next===3){const prior=state.activePage||visiblePage();if(prior!==next)leave(prior);setTimeout(()=>enter(next),0)}}},true);
-window.addEventListener('workflow-panel-changed',event=>{const next=navigationTarget(event),prior=state.activePage;if(prior&&prior!==next)leave(prior);enter(next)},true);
-window.addEventListener('comparison-modal-opened',()=>open(visiblePage(),true),true);
-window.addEventListener('comparison-modal-closed',()=>close(),true);
-document.addEventListener('DOMContentLoaded',()=>{ensureWorkspace(2);ensureWorkspace(3);state.activePage=visiblePage();close(2);close(3);enter(state.activePage)},{once:true});
-window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;window.getReviewSideBySideStateV52447=()=>JSON.parse(JSON.stringify(state.open));
-})();
-
-
-
-/* consolidated: obsolete controller removed */
-
-/* consolidated: obsolete controller removed */
-
-/* ===== v52462 authoritative comparison close + confirmation reveal ===== */
-(() => {
-  'use strict';
-  if (window.__v52462CloseAndConfirmation) return;
-  window.__v52462CloseAndConfirmation = true;
-
-  function closeComparisonV52462() {
-    const viewer = document.getElementById('comparison-modal');
-    const shells = document.querySelectorAll('.review-workspace-shell-v52446');
-    shells.forEach(shell => shell.classList.remove('is-viewer-open'));
-    document.querySelectorAll('.comparison-side-pane-v52446').forEach(pane => pane.classList.remove('comparison-side-pane-v52446'));
-    if (viewer) {
-      viewer.dataset.open = 'false';
-      viewer.setAttribute('aria-hidden', 'true');
-      viewer.style.setProperty('display', 'none', 'important');
-      viewer.style.removeProperty('visibility');
-      document.body.appendChild(viewer);
-    }
-    try { window.__legacyV439ToggleComparisonModal?.(false); } catch (_) {}
-    window.dispatchEvent(new CustomEvent('comparison-modal-closed', { detail: { source: 'v52462-authoritative-close' } }));
-  }
-
-  document.addEventListener('click', event => {
-    const closeButton = event.target.closest?.('#comparison-modal-close-v419,[data-comparison-close],#comparison-close');
-    if (!closeButton) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.stopImmediatePropagation();
-    closeComparisonV52462();
-  }, true);
-
-  const success = document.getElementById('success-screen');
-  if (success && 'MutationObserver' in window) {
-    new MutationObserver(() => {
-      if (success.style.display !== 'none' && !success.hidden) {
-        closeComparisonV52462();
-        requestAnimationFrame(() => window.scrollTo({ top: 0, left: 0, behavior: 'auto' }));
-      }
-    }).observe(success, { attributes: true, attributeFilter: ['style', 'hidden', 'aria-hidden'] });
-  }
-})();
-
-
-/* ===== v52463 viewer move runtime logging ===== */
-(() => {
-  'use strict';
-  if (window.__v52463ViewerMoveLogging) return;
-  window.__v52463ViewerMoveLogging = true;
-
-  const MAX_ENTRIES = 250;
-  const logs = window.__viewerMoveLogV52463 = window.__viewerMoveLogV52463 || [];
-  let sequence = logs.length;
-  let lastParent = null;
-  let observer = null;
-
-  function visiblePage() {
-    if (document.getElementById('panel-3')?.classList.contains('active')) return 3;
-    if (document.getElementById('panel-2')?.classList.contains('active')) return 2;
-    return 0;
-  }
-
-  function snapshot(event, detail = {}) {
-    const viewer = document.getElementById('comparison-modal');
-    const parent = viewer?.parentElement || null;
-    const shell = viewer?.closest('.review-workspace-shell-v52446') || null;
-    const entry = {
-      sequence: ++sequence,
-      timestamp: new Date().toISOString(),
-      event,
-      visiblePage: visiblePage(),
-      activePage: window.getReviewSideBySideStateV52447 ? undefined : null,
-      viewerPresent: !!viewer,
-      viewerParentId: parent?.id || '',
-      viewerParentClass: parent?.className || '',
-      workspaceId: shell?.id || '',
-      workspacePage: shell?.dataset?.workspacePage || '',
-      viewerOpen: viewer?.dataset?.open || '',
-      ariaHidden: viewer?.getAttribute('aria-hidden') || '',
-      display: viewer?.style?.display || getComputedStyle(viewer || document.body).display,
-      page2Open: !!document.getElementById('page2-workspace-shell-v52446')?.classList.contains('is-viewer-open'),
-      page3Open: !!document.getElementById('page3-workspace-shell-v52446')?.classList.contains('is-viewer-open'),
-      ...detail
-    };
-    logs.push(entry);
-    if (logs.length > MAX_ENTRIES) logs.splice(0, logs.length - MAX_ENTRIES);
-    console.info('[ViewerMove v524.63]', entry);
-    window.dispatchEvent(new CustomEvent('viewer-move-log-v52463', { detail: entry }));
-    return entry;
-  }
-
-  function inspectParent(reason) {
-    const viewer = document.getElementById('comparison-modal');
-    const parent = viewer?.parentElement || null;
-    if (parent !== lastParent) {
-      const previousParent = lastParent;
-      lastParent = parent;
-      snapshot('viewer-parent-changed', {
-        reason,
-        fromParentId: previousParent?.id || '',
-        fromParentClass: previousParent?.className || '',
-        toParentId: parent?.id || '',
-        toParentClass: parent?.className || ''
-      });
-    }
-  }
-
-  function startObserver() {
-    if (observer) return;
-    lastParent = document.getElementById('comparison-modal')?.parentElement || null;
-    observer = new MutationObserver(records => {
-      if (records.some(record => record.type === 'childList')) inspectParent('dom-mutation');
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    snapshot('logging-started');
-  }
-
-  document.addEventListener('click', event => {
-    const target = event.target.closest?.('#comparison-side-toggle-v52446,#comparison-modal-close-v419,[data-comparison-close],#comparison-close,[data-ux-stage],#btn-back-to-panel2,#btn-back-to-panel2-top,#btn-next-panel2');
-    if (!target) return;
-    snapshot('viewer-control-click', {
-      targetId: target.id || '',
-      targetTag: target.tagName || '',
-      targetStage: target.dataset?.uxStage || '',
-      targetText: String(target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 120)
-    });
-    queueMicrotask(() => inspectParent('after-control-click'));
-  }, true);
-
-  for (const eventName of ['workflow-panel-changed', 'comparison-modal-opened', 'comparison-modal-closed']) {
-    window.addEventListener(eventName, event => {
-      snapshot(eventName, { eventDetail: event.detail || null });
-      queueMicrotask(() => inspectParent(eventName));
-      setTimeout(() => inspectParent(eventName + '-settled'), 150);
-    }, true);
-  }
-
-  window.getViewerMoveLogV52463 = () => logs.map(entry => ({ ...entry }));
-  window.clearViewerMoveLogV52463 = () => { logs.length = 0; sequence = 0; snapshot('log-cleared'); };
-  window.exportViewerMoveLogV52463 = () => {
-    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `viewer-move-log-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    snapshot('log-exported', { exportedEntries: logs.length });
-  };
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObserver, { once: true });
-  else startObserver();
-})();
-
-
-/* consolidated: obsolete controller removed */
-
-/* ===== v52467 durable comparison close authority ===== */
-(() => {
-  'use strict';
-  if (window.__v52467DurableComparisonClose) return;
-  window.__v52467DurableComparisonClose = true;
-
-  function hardClose(reason = 'unknown') {
-    const viewer = document.getElementById('comparison-modal');
-    const page = document.getElementById('panel-3')?.classList.contains('active') ? 3 : 2;
-
-    // First update the v52447 controller's private open state through its public API.
-    try { window.closeReviewSideBySideV52447?.(page); } catch (error) {
-      console.warn('[ComparisonClose v524.67] Controller close failed; applying DOM fallback.', error);
-    }
-
-    // Then enforce the resulting DOM state so no later legacy controller can leave the pane visible.
-    document.querySelectorAll('.review-workspace-shell-v52446').forEach(shell => shell.classList.remove('is-viewer-open'));
-    if (viewer) {
-      viewer.dataset.open = 'false';
-      viewer.setAttribute('aria-hidden', 'true');
-      viewer.classList.remove('comparison-side-pane-v52446');
-      viewer.style.setProperty('display', 'none', 'important');
-      viewer.style.setProperty('visibility', 'hidden', 'important');
-      viewer.style.removeProperty('width');
-      viewer.style.removeProperty('height');
-      if (viewer.parentElement !== document.body) document.body.appendChild(viewer);
-    }
-
-    window.dispatchEvent(new CustomEvent('comparison-modal-closed-v52467', { detail: { page, reason } }));
-    console.info('[ComparisonClose v524.67]', {
-      page,
-      reason,
-      viewerHidden: !viewer || getComputedStyle(viewer).display === 'none',
-      page2Open: !!document.getElementById('page2-workspace-shell-v52446')?.classList.contains('is-viewer-open'),
-      page3Open: !!document.getElementById('page3-workspace-shell-v52446')?.classList.contains('is-viewer-open')
-    });
-    return false;
-  }
-
-  function bindCloseButton() {
-    const button = document.getElementById('comparison-modal-close-v419');
-    if (!button || button.dataset.v52467Bound === 'true') return;
-    button.dataset.v52467Bound = 'true';
-    button.type = 'button';
-    button.setAttribute('aria-label', 'Close side-by-side review');
-    button.onclick = event => {
-      event?.preventDefault?.();
-      event?.stopPropagation?.();
-      return hardClose('direct-button-handler');
-    };
-    button.addEventListener('pointerup', event => {
-      if (event.pointerType === 'touch') {
-        event.preventDefault();
-        hardClose('touch-pointer-handler');
-      }
-    });
-  }
-
-  // Rebind after the shared viewer moves between Page 2 and Page 3.
-  const observer = new MutationObserver(bindCloseButton);
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      bindCloseButton();
-      observer.observe(document.body, { childList: true, subtree: true });
-    }, { once: true });
-  } else {
-    bindCloseButton();
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  // Keyboard fallback keeps Escape functional regardless of the active page.
-  document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    const viewer = document.getElementById('comparison-modal');
-    if (viewer?.dataset.open === 'true' || viewer?.getAttribute('aria-hidden') === 'false') hardClose('escape-key');
-  }, true);
-
-  window.closeComparisonV52467 = hardClose;
-})();
-
-
-/* ===== v52468 external viewer close + matched form height ===== */
-(() => {
-  'use strict';
-  if (window.__v52468ExternalCloseMatchedHeight) return;
-  window.__v52468ExternalCloseMatchedHeight = true;
-
-  const closeViewer = reason => {
-    if (typeof window.closeComparisonV52467 === 'function') return window.closeComparisonV52467(reason);
-    const page = document.getElementById('panel-3')?.classList.contains('active') ? 3 : 2;
-    window.closeReviewSideBySideV52447?.(page);
-    return false;
-  };
-
-  function ensureExternalClose(shell) {
-    if (!shell) return null;
-    let button = shell.querySelector(':scope > .workspace-viewer-close-v52468');
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'workspace-viewer-close-v52468';
-      button.setAttribute('aria-label', 'Close side-by-side review');
-      button.setAttribute('title', 'Close side-by-side review');
-      button.innerHTML = '<i class="fas fa-times" aria-hidden="true"></i>';
-      button.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeViewer('external-workspace-close');
-      });
-      shell.appendChild(button);
-    }
-    return button;
-  }
-
-  function matchHeight(shell) {
-    if (!shell?.classList.contains('is-viewer-open')) return;
-    const content = shell.querySelector(':scope > .review-existing-content-v52446');
-    const viewer = shell.querySelector(':scope > .comparison-side-pane-v52446');
-    if (!content || !viewer) return;
-    // Height authority moved to v524.72. Preserve only the external close control.
-    ensureExternalClose(shell);
-  }
-
-  function sync() {
-    document.querySelectorAll('.review-workspace-shell-v52446').forEach(shell => {
-      ensureExternalClose(shell);
-      matchHeight(shell);
-    });
-  }
-
-  const mutationObserver = new MutationObserver(sync);
-  const resizeObserver = new ResizeObserver(entries => {
-    entries.forEach(entry => matchHeight(entry.target.closest('.review-workspace-shell-v52446') || entry.target));
-  });
-
-  function start() {
-    sync();
-    mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-    document.querySelectorAll('.review-workspace-shell-v52446, .review-existing-content-v52446').forEach(el => resizeObserver.observe(el));
-  }
-
-  window.addEventListener('workflow-panel-changed', () => requestAnimationFrame(sync));
-  window.addEventListener('comparison-modal-opened', () => requestAnimationFrame(sync));
-  window.addEventListener('resize', () => requestAnimationFrame(sync), { passive: true });
-  window.closeSideBySideV52468 = () => closeViewer('public-close-api');
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-  else start();
-})();
-
-
-/* ===== v52471 half-height sizing superseded by v52479 ===== */
-/* ===== v52472 sizing superseded; existing confirmation behavior retained by CSS authorities ===== */
-/* consolidated: obsolete controller removed */
-
-/* ===== v52488 canonical fresh review + cross-page SBS sizing ===== */
-(() => {
-  'use strict';
-  if (window.__v52488FreshStart) return;
-  window.__v52488FreshStart = true;
-  const FRESH_KEY = 'performanceReview.forceFreshStart.v52488';
-
-  function finishFreshReview() {
-    let requested = false;
-    try {
-      requested = sessionStorage.getItem(FRESH_KEY) === '1';
-      if (requested) sessionStorage.removeItem(FRESH_KEY);
-    } catch (_) {}
-    if (!requested) return;
-    window.ReviewLifecycleController?.reset?.('start-new-review-reload', true);
-    window.selectedEmployeeRecord = null;
-    window.__comparisonPreviewRendered = false;
-    window.__currentComparisonFile = null;
-    window.__currentComparisonFileName = '';
-    document.querySelectorAll('.review-workspace-shell-v52446').forEach(shell => shell.classList.remove('is-viewer-open'));
-    const viewer = document.getElementById('comparison-modal');
-    if (viewer) {
-      viewer.dataset.open = 'false';
-      viewer.setAttribute('aria-hidden', 'true');
-      viewer.style.removeProperty('height');
-      viewer.style.removeProperty('min-height');
-      viewer.style.removeProperty('max-height');
-      viewer.style.removeProperty('--comparison-half-height');
-    }
-    window.goToPanel1?.();
-    document.documentElement.dataset.activeWorkflowPage = '1';
-    window.dispatchEvent(new CustomEvent('fresh-review-ready', { detail: { source: 'v52488' } }));
-    console.info('[FreshStart v524.88] Canonical reset completed on Page 1.');
-  }
-
-  window.startFreshReviewV52479 = function() {
-    try { sessionStorage.setItem(FRESH_KEY, '1'); } catch (_) {}
-    window.location.reload();
-  };
-  window.startFreshReviewV52488 = window.startFreshReviewV52479;
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', finishFreshReview, { once: true });
-  else queueMicrotask(finishFreshReview);
-
-  let canonicalPage2ViewerHeight = 0;
-
-  const MIN_VIEWER_HEIGHT = 320;
-
-  function applyViewerHeight(viewer, height) {
-    if (!viewer || !Number.isFinite(height) || height < MIN_VIEWER_HEIGHT) return false;
-    const pixels = `${Math.round(height)}px`;
-    viewer.style.removeProperty('--comparison-matched-height');
-    viewer.style.setProperty('--comparison-half-height', pixels);
-    viewer.style.setProperty('height', pixels, 'important');
-    viewer.style.setProperty('min-height', pixels, 'important');
-    viewer.style.setProperty('max-height', pixels, 'important');
-    return true;
-  }
-
-  function sizeVisibleViewer(shell) {
-    if (!shell?.classList.contains('is-viewer-open')) return;
-    const content = shell.querySelector(':scope > .review-existing-content-v52446');
-    const viewer = shell.querySelector(':scope > .comparison-side-pane-v52446');
-    if (!content || !viewer) return;
-    const page = shell.closest('#panel-2') ? 2 : shell.closest('#panel-3') ? 3 : 0;
-    const measured = Math.max(content.getBoundingClientRect().height, content.scrollHeight || 0);
-
-    // Page 2 is the sizing authority. Its exact applied height survives the move to Page 3.
-    // v524.108: the old 640px gate left Page 3 sizing itself from its own (taller) content whenever
-    // Page 2's form measured shorter, so the two pages opened at different heights.
-    if (page === 2 && measured > 0) {
-      canonicalPage2ViewerHeight = Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
-      viewer.dataset.page2ViewerHeight = String(canonicalPage2ViewerHeight);
-    }
-    if (!canonicalPage2ViewerHeight) canonicalPage2ViewerHeight = Number(viewer.dataset.page2ViewerHeight || 0);
-    const height = page === 3 && canonicalPage2ViewerHeight
-      ? canonicalPage2ViewerHeight
-      : Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
-    if (!applyViewerHeight(viewer, height)) return;
-    console.info('[ViewerSize v524.88]', { page, formHeight: measured, viewerHeight: height, authority: page === 3 ? 'page-2' : 'measured-page-2' });
-  }
-
-  function syncViewers() {
-    const page2 = document.querySelector('#panel-2 .review-workspace-shell-v52446.is-viewer-open');
-    const page3 = document.querySelector('#panel-3 .review-workspace-shell-v52446.is-viewer-open');
-    if (page2) sizeVisibleViewer(page2);
-    if (page3) sizeVisibleViewer(page3);
-  }
-  function scheduleSync() {
-    requestAnimationFrame(() => {
-      syncViewers();
-      setTimeout(syncViewers, 120);
-      setTimeout(syncViewers, 500);
-    });
-  }
-
-  window.addEventListener('workflow-panel-changed', scheduleSync);
-  window.addEventListener('comparison-modal-opened', scheduleSync);
-  window.addEventListener('resize', scheduleSync, { passive: true });
-  if ('ResizeObserver' in window) {
-    const observer = new ResizeObserver(scheduleSync);
-    document.querySelectorAll('.review-existing-content-v52446').forEach(element => observer.observe(element));
-  }
-})();
-
-/* ===== source-script: v524.104-prior-review-file-cache ===== */
-(()=>{'use strict';
-if(window.__priorReviewFileCacheV524104)return;
-const DB='PerformanceReviewPortalPriorFileV524104',STORE='priorFiles';
-const clean=value=>String(value??'').trim();
-function key(){
- const employee=clean(document.getElementById('employee-name')?.value||'').toLowerCase().replace(/\s+/g,' ');
- const type=clean(document.getElementById('review-type')?.value||'').toLowerCase();
- return employee?`${employee}|${type}`:'';
-}
-function open(){
- return new Promise((resolve,reject)=>{
-  if(!('indexedDB' in window)){reject(new Error('IndexedDB unavailable'));return;}
-  const request=indexedDB.open(DB,1);
-  request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains(STORE))db.createObjectStore(STORE,{keyPath:'key'});};
-  request.onsuccess=()=>resolve(request.result);
-  request.onerror=()=>reject(request.error);
- });
-}
-async function write(entry){
- try{
-  const target=clean(entry?.key||'')||key();
-  if(!target||!entry?.base64)return false;
-  const db=await open();
-  await new Promise((resolve,reject)=>{
-   const tx=db.transaction(STORE,'readwrite');
-   tx.objectStore(STORE).put({key:target,fileName:clean(entry.fileName)||'Previous Review',contentType:clean(entry.contentType),extension:clean(entry.extension),base64:String(entry.base64),snapshot:entry.snapshot||null,cachedAt:Date.now()});
-   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('write aborted'));
-  });
-  db.close();return true;
- }catch(error){console.warn('[prior review cache write]',error);return false;}
-}
-async function read(target){
- try{
-  const wanted=clean(target||'')||key();
-  if(!wanted)return null;
-  const db=await open();
-  const value=await new Promise((resolve,reject)=>{
-   const tx=db.transaction(STORE,'readonly'),request=tx.objectStore(STORE).get(wanted);
-   request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);
-  });
-  db.close();return value;
- }catch(error){console.warn('[prior review cache read]',error);return null;}
-}
-async function clear(){
- try{const db=await open();await new Promise((resolve,reject)=>{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();return true;}catch(_){return false;}
-}
-// v524.106: the parsed prior-review KPI values are as important as the file itself.
-// Store them beside the cached document and replay them when the page reloads.
-async function writeSnapshot(snapshot){
- try{
-  const target=key();
-  if(!target||!snapshot)return false;
-  const db=await open();
-  const existing=await new Promise((resolve,reject)=>{
-   const tx=db.transaction(STORE,'readonly'),request=tx.objectStore(STORE).get(target);
-   request.onsuccess=()=>resolve(request.result||null);request.onerror=()=>reject(request.error);
-  });
-  await new Promise((resolve,reject)=>{
-   const tx=db.transaction(STORE,'readwrite');
-   tx.objectStore(STORE).put({...(existing||{}),key:target,fileName:clean(snapshot.fileName)||clean(existing?.fileName)||'Previous Review',snapshot,cachedAt:Date.now()});
-   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('snapshot write aborted'));
-  });
-  db.close();return true;
- }catch(error){console.warn('[prior review cache snapshot write]',error);return false;}
-}
-async function restoreSnapshot(){
- try{
-  const current=window.previousReviewSnapshot;
-  if(current&&Object.keys(current.metrics||{}).length)return false;
-  const entry=await read();
-  if(!entry?.snapshot)return false;
-  window.previousReviewSnapshot=entry.snapshot;
-  window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:entry.snapshot}));
-  window.dispatchEvent(new CustomEvent('prior-review-snapshot-restored',{detail:{fileName:entry.snapshot.fileName||'',cachedAt:entry.cachedAt||0}}));
-  return true;
- }catch(error){console.warn('[prior review cache snapshot restore]',error);return false;}
-}
-function decode(base64){
- let b64=String(base64||'').trim();const comma=b64.indexOf(',');
- if(/^data:/i.test(b64)&&comma>=0)b64=b64.slice(comma+1);
- b64=b64.replace(/-/g,'+').replace(/_/g,'/').replace(/\s/g,'');
- while(b64.length%4)b64+='=';
- try{const binary=atob(b64),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes;}catch(_){return null;}
-}
-function viewer(){
- let box=document.getElementById('comparison-docx');
- if(!box){
-  box=document.createElement('div');box.id='comparison-docx';
-  box.style.cssText='display:block;flex:0 0 auto;padding:0;overflow-y:visible;background:transparent;position:relative;z-index:2;line-height:1.6;font-size:.95rem';
-  (document.getElementById('comparison-zoom-stage')||document.getElementById('comparison-modal-body'))?.appendChild(box);
- }
- return box;
-}
-async function renderCached(){
- const entry=await read();
- if(!entry?.base64)return false;
- const bytes=decode(entry.base64);
- if(!bytes)return false;
- const fileName=entry.fileName||'Previous Review';
- const lower=fileName.toLowerCase();
- const extension=clean(entry.extension).toLowerCase()||(lower.endsWith('.pdf')?'pdf':'docx');
- const isPdf=extension==='pdf'||String(entry.contentType||'').toLowerCase().includes('pdf');
- const iframe=document.getElementById('comparison-iframe');
- const box=viewer();
- if(isPdf){
-  box.style.display='none';box.replaceChildren();
-  if(window.__historyObjectUrl){try{URL.revokeObjectURL(window.__historyObjectUrl);}catch(_){}}
-  const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
-  window.__historyObjectUrl=url;
-  if(iframe){iframe.src=url;iframe.style.display='block';}
- }else{
-  if(iframe){iframe.removeAttribute('src');iframe.style.display='none';}
-  await window.ensureDocumentLibraries?.('docx');
-  box.style.display='block';box.replaceChildren();
-  if(typeof window.renderCompletePriorReviewDocx==='function'){
-   await window.renderCompletePriorReviewDocx(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),box,fileName);
-  }else{
-   box.textContent=`Cached prior review: ${fileName}`;
-  }
- }
- const loader=document.getElementById('iframe-loader');if(loader)loader.style.display='none';
- window.__comparisonPreviewRendered=true;
- window.dispatchEvent(new CustomEvent('prior-review-cache-rendered',{detail:{fileName,cachedAt:entry.cachedAt}}));
- return true;
-}
-window.__priorReviewFileCacheV524104=Object.freeze({version:'v524.106',key,write,read,clear,writeSnapshot,restoreSnapshot});
-window.__renderCachedPriorReviewV524104=renderCached;
-window.__restorePriorReviewSnapshotV524106=restoreSnapshot;
-window.addEventListener('review-selection-changed',()=>{window.__comparisonPreviewRendered=false;},{passive:true});
-const restoreCachedSnapshot=()=>{restoreSnapshot();};
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restoreCachedSnapshot,{once:true});
-else setTimeout(restoreCachedSnapshot,0);
-document.addEventListener('change',event=>{if(event.target?.matches?.('#employee-name,#review-type'))setTimeout(restoreCachedSnapshot,0);},true);
 })();
