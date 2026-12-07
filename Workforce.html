@@ -1321,6 +1321,47 @@ function normalizeMatchId(value) {
   const v = String(value ?? "").trim().toUpperCase();
   return v || null;
 }
+function normalizeDvId(value) {
+  return String(value || "").replace(/[{}]/g, "").trim().toLowerCase();
+}
+const WORKFORCE_PENDING_CACHE = "wf.pending.calendar.updates.v1";
+function readPendingCalendarUpdates(){
+  try { return JSON.parse(localStorage.getItem(WORKFORCE_PENDING_CACHE) || "{}"); }
+  catch (error) { console.warn("Pending calendar cache could not be read", error); return {}; }
+}
+function cachePendingCalendarUpdate(dvId, payload){
+  const id = normalizeDvId(dvId);
+  if(!id) return;
+  const pending = readPendingCalendarUpdates();
+  pending[id] = { dvId:id, payload, savedAt:new Date().toISOString(), attempts:Number(pending[id]?.attempts||0) };
+  localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+}
+function clearPendingCalendarUpdate(dvId){
+  const id = normalizeDvId(dvId), pending = readPendingCalendarUpdates();
+  if(!id || !pending[id]) return;
+  delete pending[id];
+  if(Object.keys(pending).length) localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+  else localStorage.removeItem(WORKFORCE_PENDING_CACHE);
+}
+function markPendingCalendarAttempt(dvId, error){
+  const id = normalizeDvId(dvId), pending = readPendingCalendarUpdates();
+  if(!id || !pending[id]) return;
+  pending[id].attempts = Number(pending[id].attempts||0) + 1;
+  pending[id].lastAttemptAt = new Date().toISOString();
+  pending[id].lastError = String(error?.message || error || "Unknown error");
+  localStorage.setItem(WORKFORCE_PENDING_CACHE, JSON.stringify(pending));
+}
+async function replayPendingCalendarUpdates(){
+  const pending = readPendingCalendarUpdates();
+  const entries = Object.values(pending);
+  if(!entries.length) return { attempted:0, recovered:0, failed:0 };
+  let recovered=0, failed=0;
+  for(const entry of entries){
+    try { await patchAndVerifyMovedRequest(entry.dvId, entry.payload, { skipCacheWrite:true }); recovered++; }
+    catch(error){ markPendingCalendarAttempt(entry.dvId, error); failed++; console.error("Pending calendar update retry failed", entry.dvId, error); }
+  }
+  return { attempted:entries.length, recovered, failed };
+}
 function occurrenceNumber(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -1614,7 +1655,11 @@ function csrRowsFromTimeOffSnapshots(timeRows){
 }
 function mergeNightShiftScheduleRows(rows){
   const norm=value=>String(value||"").trim().toLowerCase().replace(/\s+/g," ");
-  const sourceRows=(rows||[]).filter(row=>appDateOnly(row?.cr714_date)&&String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim());
+  const sourceRows=(rows||[]).filter(row=>{
+    const active = row?.cr714_active;
+    const isActive = active === undefined || active === null || active === true || active === 1 || String(active).toLowerCase() === "true" || String(active) === "1";
+    return isActive && appDateOnly(row?.cr714_date) && String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim();
+  });
   const sourceKeys=new Set();
   sourceRows.forEach(row=>{
     const date=appDateOnly(row.cr714_date),email=String(row.cr714_manageremail||"").trim().toLowerCase(),suppliedName=String(row.cr714_manageronduty||"").trim();
@@ -1624,7 +1669,7 @@ function mergeNightShiftScheduleRows(rows){
     const duplicate=(S.records||[]).some(record=>{if(record.date!==date||record.cancelled||scheduleEmailBucket(record)!=="Night Manager")return false;const e=emp(record.empId)||{};return (email&&norm(e.email||record.managerEmail)===email)||norm(e.name||record.managerName||record.empId)===norm(name);});
     if(duplicate)return;
     if(!employee&&!(S.employees||[]).some(e=>e.id===empId))S.employees.push({id:empId,name,email,dept:"Management",title:"Night Shift Manager",status:"Active",shift:"Night"});
-    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,source:"night-shift-schedule",cancelled:false});
+    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),timeOffLogId:String(row.cr714_timeofflogid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,source:"night-shift-schedule",cancelled:false});
   });
 }
 async function pullFromDataverse(silent = false, options = {}) {
@@ -1646,6 +1691,9 @@ async function pullFromDataverse(silent = false, options = {}) {
   try {
     const token = await getDataverseToken();
     if (!token) throw new Error("Authentication missing");
+    const recovery = await replayPendingCalendarUpdates();
+    if(recovery.recovered) setSync(`Recovered ${recovery.recovered} pending calendar update${recovery.recovered===1?"":"s"}; continuing sync...`);
+    if(recovery.failed) console.warn(`${recovery.failed} pending calendar update${recovery.failed===1?"":"s"} remain cached for retry.`);
     const headers = {
       "Authorization": `Bearer ${token}`,
       "Accept": "application/json",
@@ -1662,7 +1710,7 @@ async function pullFromDataverse(silent = false, options = {}) {
     const timeFilter = incremental ? `${operationalIdFilter} and (${todayModifiedFilter})` : operationalIdFilter;
     const timeUrl = `${api}/${TABLE_TIMEOFF}?$select=${timeSelect}&$filter=${encodeURIComponent(timeFilter)}&$orderby=modifiedon desc`;
     updateSyncCover(incremental ? "Pulling today's Time Off changes..." : "Pulling Time Off history...");
-    const nightShiftUrl=`${api}/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=cr714_night_shift_scheduleid,cr714_date,cr714_manageremail,cr714_manageronduty&$orderby=cr714_date asc`;
+    const nightShiftUrl=`${api}/${TABLE_NIGHT_SHIFT_SCHEDULE}?$select=cr714_night_shift_scheduleid,cr714_date,cr714_manageremail,cr714_manageronduty,cr714_timeofflogid,cr714_active,statecode,statuscode&$orderby=cr714_date asc`;
     const [allEmps,initialTimeRows,nightShiftScheduleRows]=await Promise.all([
       fetchAllOData(empUrl,headers),
       fetchAllOData(timeUrl,headers),
@@ -2183,10 +2231,23 @@ const cancelledDvIds = new Set(
   const newState=!target.cancelled;
   try{
     if (isNightShift) {
-      if (!target.dvId) throw new Error("Night Shift Schedule ID is missing.");
-      await dataverseDelete(TABLE_NIGHT_SHIFT_SCHEDULE, target.dvId, "Night Shift Schedule");
-      S.records = S.records.filter(r => r.dvId !== target.dvId);
-      save();backModal();render();toast("Night Shift Manager entry deleted from Dataverse");
+      if (target.cancelled) throw new Error("Night Shift Manager assignments are restored by creating or reactivating the assignment, not from Cancellations.");
+      if (!target.dvId) throw new Error("Night Shift Schedule ID is missing. Run Sync before retrying.");
+      if (!target.timeOffLogId) throw new Error("Linked Time Off 2 ID is missing. Run Sync before retrying; no records were changed.");
+      const managerLabel = target.managerName || emp(target.empId)?.name || "this manager";
+      const dateLabel = validCalendarIso(target.date) ? fmt(target.date) : (target.date || "the selected date");
+      const confirmed = confirm(`Cancel the Night Shift Manager assignment for ${managerLabel} on ${dateLabel}?\n\nThis will cancel the linked Time Off record and deactivate the Night Shift Schedule assignment. This action will not delete either Dataverse record.`);
+      if (!confirmed) { toast("Night Shift cancellation was not submitted"); return; }
+      await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:true});
+      try {
+        await dataversePatch(TABLE_NIGHT_SHIFT_SCHEDULE,target.dvId,{cr714_active:false},"Night Shift Schedule");
+      } catch (scheduleError) {
+        try { await patchDataverseRecord(target.timeOffLogId,{cr714_cancelledrequest:false}); }
+        catch (rollbackError) { throw new Error(`Night Shift cancellation failed and the Time Off rollback also failed. Run Sync before retrying. Schedule error: ${scheduleError.message}. Rollback error: ${rollbackError.message}`); }
+        throw new Error(`Night Shift cancellation failed. The linked Time Off row was restored successfully. ${scheduleError.message}`);
+      }
+      S.records = S.records.filter(r => normalizeDvId(r.dvId) !== normalizeDvId(target.dvId));
+      save();backModal();render();toast("Night Shift Manager assignment cancelled in both Dataverse tables");
       return;
     }
     const familyIds=[...new Set((target.familyDvIds?.length?target.familyDvIds:[target.dvId]).filter(Boolean))];
@@ -2839,7 +2900,8 @@ async function readTimeOffRequestBodies(dvId){
   return res.json();
 }
 function sameStoredBody(actual,expected){return String(actual??"")===String(expected??"");}
-async function patchAndVerifyMovedRequest(dvId,payload){
+async function patchAndVerifyMovedRequest(dvId,payload,options={}){
+  if(!options.skipCacheWrite) cachePendingCalendarUpdate(dvId,payload);
   await patchDataverseRecord(dvId,payload);
   let stored=await readTimeOffRequestBodies(dvId);
   const bodyMatches=sameStoredBody(stored.cr714_requestnotes,payload.cr714_requestnotes)&&sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes);
@@ -2853,6 +2915,7 @@ async function patchAndVerifyMovedRequest(dvId,payload){
   if(!sameStoredBody(stored.cr714_wfnotes,payload.cr714_wfnotes))throw new Error(`Dataverse did not retain the Workforce Notes body for ${dvId}.`);
   if(payload.cr714_requestdates!==undefined&&!sameStoredBody(stored.cr714_requestdates,payload.cr714_requestdates))throw new Error(`Dataverse did not retain the Request Dates range for ${dvId}.`);
   if(appDateOnly(stored.cr714_startdate)!==appDateOnly(payload.cr714_startdate)||appDateOnly(stored.cr714_enddate)!==appDateOnly(payload.cr714_enddate))throw new Error(`Dataverse did not retain the requested calendar date range for ${dvId}.`);
+  clearPendingCalendarUpdate(dvId);
   return stored;
 }
 async function moveCalendarRecord(rid,targetDate){
@@ -4253,7 +4316,7 @@ function replaceCalendarRequestFamily(target,changes){
     completed:changes.completed!==undefined?!!changes.completed:!!source.completed,
     occurrence:idx===0?(Number(changes.occurrence)||0):0,
     sourceStartDate:changes.startDate,sourceEndDate:changes.endDate,requestStartDate:changes.startDate,requestEndDate:changes.endDate,
-    parsedDisplayRange:[...workDates],dateSource:"manual edit: synchronized request range",dateConfidence:"high",
+    parsedDisplayRange:[...workDates],cancelledDates:extractCancelledDatesTag(changes.rawWorkforceBody??changes.wfNotes??""),dateSource:"manual edit: synchronized request range",dateConfidence:"high",
     rawLeaveType:changes.type,calendarTypeSource:"cr714_leavetype",managerApproval:changes.managerApproval!==undefined?changes.managerApproval:(target.managerApproval||source.managerApproval||"")
       }));
   S.records.push(...replacements);
@@ -4829,7 +4892,8 @@ function recordModal(rid,presetDate){
     const cleanWfNotes = stripGroupWithTag($("#mWfNotes").value.trim());
     const groupWithDate = $("#mGroupOcc") ? $("#mGroupOcc").value : "";
     const existingCancelledDates = rid ? extractCancelledDatesTag(r.rawWorkforceBody || r.wfNotes || "") : [];
-    const wfNotesForDv = injectCancelledDatesTag(injectGroupWithTag(cleanWfNotes, groupWithDate), existingCancelledDates);
+    const retainedCancelledDates = existingCancelledDates.filter(date => date !== r.date);
+    const wfNotesForDv = injectCancelledDatesTag(injectGroupWithTag(cleanWfNotes, groupWithDate), retainedCancelledDates);
     const partialShift = $("#mPartial").value.trim();
     const shiftTrade = type === "Shift Trade" ? ($("#mShiftTrade")?.value || "").trim() : "";
     const fmla = $("#mFmla").checked;
@@ -4921,7 +4985,7 @@ function recordModal(rid,presetDate){
             const usTo = toUSDate(dTo);
             const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
             const requestDates=dFrom===dTo?usFrom:`${usFrom} - ${usTo}`;
-            const updatePayload={cr714_startdate:usFrom,cr714_enddate:usTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
+            const updatePayload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
             await patchAndVerifyMovedRequest(targetRec.dvId,updatePayload);
             if(targetRec.attendanceId&&!String(targetRec.attendanceId).startsWith("snapshot-")&&normalizeDvId(targetRec.attendanceId)!==normalizeDvId(targetRec.dvId)){
               await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId||"",employeeName:emp(empId)?.name||""});
