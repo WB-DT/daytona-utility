@@ -2153,6 +2153,40 @@ async function stateDbGet(){const db=await openStateDb();return new Promise((res
 async function stateDbPut(value){const db=await openStateDb();return new Promise((resolve,reject)=>{const tx=db.transaction(STATE_STORE,"readwrite");tx.objectStore(STATE_STORE).put(value,STATE_KEY);tx.oncomplete=()=>{db.close();resolve(true);};tx.onerror=()=>{db.close();reject(tx.error);};});}
 async function clearStateCache(reason="manual sync"){try{const db=await openStateDb();await new Promise((resolve,reject)=>{const tx=db.transaction(STATE_STORE,"readwrite");tx.objectStore(STATE_STORE).delete(STATE_KEY);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();}catch(e){console.warn("IndexedDB cache clear failed",e);}try{localStorage.removeItem(LEGACY_STATE_KEY);}catch(e){}if(reason)console.info(`Workforce cache cleared: ${reason}`);}
 function legacyState(){try{const raw=localStorage.getItem(LEGACY_STATE_KEY);return raw?JSON.parse(raw):null;}catch(e){return null;}}
+function recalculateAfterDedupe(){
+  const mergeRichest=(current,next)=>{
+    const score=row=>Object.values(row||{}).reduce((n,v)=>n+(v!==null&&v!==undefined&&v!==""?1:0),0);
+    const preferred=score(next)>score(current)?next:current,other=preferred===next?current:next;
+    return {...other,...preferred,
+      familyDvIds:[...new Set([...(other.familyDvIds||[]),...(preferred.familyDvIds||[]),other.dvId,preferred.dvId].filter(Boolean))],
+      familyRequestIds:[...new Set([...(other.familyRequestIds||[]),...(preferred.familyRequestIds||[]),other.requestId,preferred.requestId].filter(Boolean))],
+      familySourceRows:[...(other.familySourceRows||[]),...(preferred.familySourceRows||[])]
+    };
+  };
+  const dedupe=(rows,keyFor)=>{
+    const map=new Map();let removed=0;
+    for(const row of Array.isArray(rows)?rows:[]){
+      if(!row)continue;
+      const key=keyFor(row);
+      if(!key){map.set(`unkeyed:${map.size}`,row);continue;}
+      if(map.has(key)){map.set(key,mergeRichest(map.get(key),row));removed++;}
+      else map.set(key,row);
+    }
+    return {rows:[...map.values()],removed};
+  };
+  const recordResult=dedupe(S.records,row=>{
+    const source=normalizeDvId(row.dvId)||normalizeMatchId(row.requestId)||String(row.rid||"").trim();
+    if(!source)return "";
+    return [source,row.empId||"",row.date||"",canonicalRecordType(row),row.cancelled?"1":"0"].join("|");
+  });
+  const makeupResult=dedupe(S.makeups,row=>{
+    const source=normalizeDvId(row.dvId)||String(row.mid||row.rid||"").trim();
+    if(!source)return "";
+    return [source,row.empId||"",row.date||row.dateMissed||"",row.startTime||"",row.endTime||""].join("|");
+  });
+  S.records=recordResult.rows;S.makeups=makeupResult.rows;
+  return {removedRecords:recordResult.removed,removedMakeups:makeupResult.removed};
+}
 async function hydrateStateCache({deferRender=false}={}){let cached=null;try{cached=await stateDbGet();}catch(e){console.warn("IndexedDB cache read failed",e);}const todayKey=today();if(cached?.cacheDate===todayKey&&cached?.data?.employees){S=cached.data;}else{if(cached)await clearStateCache("daily expiration");const legacy=legacyState();if(legacy?.employees?.length){S=legacy;await stateDbPut({cacheDate:todayKey,savedAt:new Date().toISOString(),data:S});try{localStorage.removeItem(LEGACY_STATE_KEY);}catch(e){}}}stateCacheReady=true;const result=recalculateAfterDedupe();if(result.removedRecords||result.removedMakeups)save();if(!deferRender)render();}
 function save(){const snapshot={cacheDate:today(),savedAt:new Date().toISOString(),data:S};stateDbPut(snapshot).then(()=>{try{localStorage.removeItem(LEGACY_STATE_KEY);}catch(e){}}).catch(e=>{console.error("IndexedDB state save failed",e);toast("Local cache save failed. Dataverse data is still available after sync.");});}
 // Read the URL so we can support deep links (e.g., ?tab=pending)
@@ -2917,6 +2951,16 @@ function filteredRecords(from,to){
 function emp(id){ return S.employees?.find(e=>e.id===id); }
 function isOcc(r){ return !r.cancelled && !r.waived && occurrenceNumber(r.occurrence) > 0; }
 
+function uniqueRecords(records){return consolidatedDisplayRecords(records);}
+function uniqueMakeups(makeups){
+  const map=new Map();
+  for(const row of (makeups||[]).filter(Boolean)){
+    const source=normalizeDvId(row.dvId)||String(row.mid||row.rid||"").trim()||`local:${row.empId||""}:${row.date||row.dateMissed||""}:${row.startTime||""}:${row.endTime||""}`;
+    const key=[source,row.empId||"",row.date||row.dateMissed||"",row.startTime||"",row.endTime||"",row.status||""].join("|");
+    const prior=map.get(key);map.set(key,prior?{...prior,...row}:row);
+  }
+  return [...map.values()];
+}
 function consolidatedDisplayRecords(records){
   const rows=(records||[]).filter(Boolean),byKey=new Map();
   const richness=row=>[row.dvId,row.requestId,row.rawRequestBody,row.rawWorkforceBody,row.notes,row.wfNotes,row.managerApproval,row.familyDvIds?.length,row.familySourceRows?.length].reduce((n,v)=>n+(v?1:0),0);
