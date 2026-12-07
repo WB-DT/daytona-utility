@@ -4926,6 +4926,7 @@ function recordModal(rid,presetDate){
       const targetRec = S.records.find(x => x.rid === rid);
       if (targetRec) {
         showSyncCover("Updating record in Dataverse...");
+        let pendingFamilyWrites=[];
         try {
           const toUSDate = (iso) => {
             const [y, m, d] = iso.split("-");
@@ -4945,10 +4946,19 @@ function recordModal(rid,presetDate){
           if(targetRec.dvId){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
-            const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
             const requestDates=dFrom===dTo?usFrom:`${usFrom} - ${usTo}`;
-            const updatePayload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
-            await patchAndVerifyMovedRequest(targetRec.dvId,updatePayload,{metadata:{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""}});
+            const familyIds=[...new Set([targetRec.dvId,...(targetRec.familyDvIds||[])].map(normalizeDvId).filter(Boolean))];
+            const sourceRows=targetRec.familySourceRows||[];
+            pendingFamilyWrites=familyIds.map(dvId=>{
+              const source=sourceRows.find(row=>normalizeDvId(row.dvId)===dvId)||{};
+              const requestId=source.requestId||targetRec.requestId||"";
+              const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||dvId,cr714_id:requestId,createdon:source.createdon||targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
+              const payload={cr714_startdate:dFrom,cr714_enddate:dTo,cr714_requestdates:requestDates,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)};
+              return {dvId,requestId,payload};
+            });
+            const settled=await Promise.allSettled(pendingFamilyWrites.map(write=>patchAndVerifyMovedRequest(write.dvId,write.payload,{metadata:{candidateDvIds:familyIds.filter(id=>id!==write.dvId),requestId:write.requestId}})));
+            const failures=settled.map((result,index)=>({result,write:pendingFamilyWrites[index]})).filter(item=>item.result.status==="rejected");
+            if(failures.length)throw new Error(`Calendar family update was only partially confirmed (${pendingFamilyWrites.length-failures.length}/${pendingFamilyWrites.length}). ${failures.map(item=>`${item.write.dvId}: ${item.result.reason?.message||item.result.reason}`).join(" | ")}`);
             if(targetRec.attendanceId&&!String(targetRec.attendanceId).startsWith("snapshot-")&&normalizeDvId(targetRec.attendanceId)!==normalizeDvId(targetRec.dvId)){
               await patchCsrAttendanceRecord(targetRec.attendanceId,{startDate:dFrom,endDate:dTo,type,notes:notes||cleanWfNotes,occurrence,requestId:targetRec.requestId||"",employeeName:emp(empId)?.name||""});
             }
@@ -4964,15 +4974,12 @@ function recordModal(rid,presetDate){
           toast(groupWithDate ? `Grouped with ${fmt(groupWithDate)}` : `Request updated across ${familyUpdate.updatedDays} calendar day${familyUpdate.updatedDays===1?"":"s"}`);
         } catch (err) {
           console.error("Update failed:", err);
-          if (err.message.includes("404")) {
-            cachePendingCalendarUpdate(targetRec.dvId,updatePayload,{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""});
-            markPendingCalendarAttempt(targetRec.dvId,err);
-            toast("Dataverse did not accept the LOA update. The original calendar family was retained and the update was queued for redelivery on Sync.");
-          } else {
-            cachePendingCalendarUpdate(targetRec.dvId,updatePayload,{candidateDvIds:targetRec.familyDvIds||[],requestId:targetRec.requestId||""});
-            markPendingCalendarAttempt(targetRec.dvId,err);
-            toast("LOA update was not confirmed. The original calendar family was retained and the update was queued for redelivery on Sync.");
-          }
+          const writes=pendingFamilyWrites.length?pendingFamilyWrites:[];
+          writes.forEach(write=>{
+            cachePendingCalendarUpdate(write.dvId,write.payload,{candidateDvIds:[],requestId:write.requestId});
+            markPendingCalendarAttempt(write.dvId,err);
+          });
+          toast(writes.length?`Calendar family update was not fully confirmed. ${writes.length} dataset row${writes.length===1?"":"s"} are queued for redelivery on Sync.`:"Calendar update failed before a safe dataset payload could be created. No local calendar records were removed.");
         } finally {
           hideSyncCover();
         }
