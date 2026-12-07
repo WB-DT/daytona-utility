@@ -5793,16 +5793,23 @@ function schedule(){if(queued)return;queued=true;queueMicrotask(()=>{queued=fals
   document.querySelectorAll('#page2-sbs-grid select[data-rating-key]').forEach(select=>{select.value='';select.removeAttribute('data-rating');select.style.removeProperty('color');select.style.removeProperty('background-color');});
  }
  function clearFields(){document.querySelectorAll('#panel-2 input,#panel-2 select,#panel-2 textarea,#panel-2 [contenteditable=true],#panel-3 input,#panel-3 select,#panel-3 textarea,#panel-3 [contenteditable=true]').forEach(el=>{if(['button','submit','hidden','file'].includes(el.type))return;if(el.type==='checkbox'||el.type==='radio')el.checked=false;else if(el.isContentEditable)el.textContent='';else el.value='';el.removeAttribute('data-user-edited');el.removeAttribute('data-kpi-changed');});document.querySelectorAll('[data-report-table] tbody').forEach(x=>x.replaceChildren());}
- function reset(reason,fields=true){clearStorage();clearRuntime();if(fields)clearFields();
+ function reset(reason,fields=true,clearPersistent=false){
+  // Normal startup, refresh, review switching, and Start New Review must never delete Saved Reviews.
+  // Persistent browser storage is removed only by an explicit cache-clear action.
+  if(clearPersistent)clearStorage();
+  clearRuntime();if(fields)clearFields();
   // v524.97: v139 keeps its own in-memory rating copy and re-applies it on KPI table mutations,
   // so a second review showed the first review's ratings with an empty edit map.
   window.clearManualKpiRatingsV139?.();
-  window.dispatchEvent(new CustomEvent('review-state-reset',{detail:{reason,at:new Date().toISOString()}}));return true;}
+  window.dispatchEvent(new CustomEvent('review-state-reset',{detail:{reason,clearPersistent,at:new Date().toISOString()}}));return true;}
  window.ReviewLifecycleController=Object.freeze({reset});window.clearAllReviewStateV300=reset;
  let identity='';function id(){return ['employee-name','review-period','review-type'].map(x=>String(document.getElementById(x)?.value||'').trim().toLowerCase()).join('|');}
  document.addEventListener('change',e=>{if(!e.target.matches?.('#employee-name,#review-period,#review-type'))return;const n=id();if(identity&&n!==identity)reset('review-selection-changed');identity=n;},true);
- document.addEventListener('click',e=>{if(e.target.closest?.('.reset-cache-btn,#btn-start-new-review,[data-action=start-new-review]'))reset('explicit-reset');},true);
- reset('startup',true);if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{identity=id();},{once:true});else identity=id();
+ document.addEventListener('click',e=>{
+  if(e.target.closest?.('.reset-cache-btn'))reset('explicit-cache-reset',true,true);
+  else if(e.target.closest?.('#btn-start-new-review,[data-action=start-new-review]'))reset('start-new-review',true,false);
+ },true);
+ reset('startup',true,false);if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{identity=id();},{once:true});else identity=id();
 })();
 
 
