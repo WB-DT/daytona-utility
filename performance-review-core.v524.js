@@ -9,16 +9,54 @@ window.getOpportunitiesLastMonthV52518 = window.getOpportunitiesLastMonthV52518 
   const value = box ? box.value : (window.previousReviewSnapshot?.opportunities || window.previousReviewOpportunitiesLastMonth || '');
   return String(value ?? '').replace(/\r\n?/g, '\n').trim();
 };
-/* v525.19: preserve Page 2 paragraphs in every HTML-to-DOCX route.
-   contenteditable emits one newline for Enter-created blocks, so every run of
-   newlines is a paragraph boundary. Do not wait for a blank line. */
+/* v525.22: one paragraph authority for every narrative route.
+   Page 2 is a textarea: one Enter is a line break inside a paragraph and a blank
+   line starts a new paragraph. The page 3 preview, the print root, the
+   Opportunities Last Month cell and the v87 print paragraph pass each re-split the
+   same text with their own rules, so the paragraph shape drifted between them. They
+   now ask this module for paragraphs, lines and markup instead. Splitting on single
+   newlines loses the shape; split on blank lines only and keep single newlines as
+   <br>. */
+window.reviewParagraphsV52522 = window.reviewParagraphsV52522 || (function(){
+  function normalize(value){
+    return String(value ?? '').replace(/\r\n?/g, '\n').trim();
+  }
+  function escapeHtml(text){
+    return String(text ?? '').replace(/[&<>"']/g, function(ch){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];
+    });
+  }
+  /* clean() is the caller's own value normaliser (e.g. the Opportunities bullet
+     pass); without one the helper only unifies line endings and trims. */
+  function paragraphs(value, clean){
+    const text = typeof clean === 'function' ? clean(value) : normalize(value);
+    return String(text ?? '').split(/\n{2,}/).map(function(paragraph){
+      return paragraph.split('\n').map(function(line){return line.trim();}).filter(Boolean);
+    }).filter(function(lines){return lines.length;});
+  }
+  function lines(value, clean){
+    return paragraphs(value, clean).reduce(function(all, paragraph){return all.concat(paragraph);}, []);
+  }
+  function html(value, options){
+    const conf = options || {};
+    const tag = conf.tag || 'p';
+    const className = conf.className ? ' class="' + conf.className + '"' : '';
+    const style = conf.style ? ' style="' + conf.style + '"' : '';
+    const body = paragraphs(value, conf.normalize).map(function(paragraphLines){
+      return '<' + tag + className + style + '>' + paragraphLines.map(escapeHtml).join('<br>') + '</' + tag + '>';
+    }).join('');
+    return body || (conf.empty || '');
+  }
+  return {normalize: normalize, paragraphs: paragraphs, lines: lines, html: html, escapeHtml: escapeHtml};
+})();
+
 window.narrativeHtmlV52518 = function(value){
-  const clean = String(value ?? '').replace(/\r\n?/g, '\n').trim();
-  if(!clean) return '&nbsp;';
-  const escape = function(text){return String(text ?? '').replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];});};
-  return clean.split(/\n+/).map(function(paragraph){
-    return '<p class="review-narrative-paragraph" style="margin:0 0 8pt;line-height:1.25;white-space:normal;">' + escape(paragraph.trim()) + '</p>';
-  }).filter(function(html){return !/>\s*<\/p>$/.test(html);}).join('');
+  return window.reviewParagraphsV52522.html(value, {
+    tag: 'p',
+    className: 'review-narrative-paragraph',
+    style: 'margin:0 0 8pt;line-height:1.25;white-space:normal;',
+    empty: '&nbsp;'
+  });
 };
 
 /* v524.2: one observer authority for all KPI DOM changes. */
@@ -4554,13 +4592,24 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   }
 
   function linesFromFlowText(rawText){
-    return String(rawText||'')
+    /* Keep paragraph breaks: Word extraction emits one \n\n between paragraphs and one \n for a
+       line break inside a paragraph, which is the same shape Page 2 shows. Splitting on /\n+/ threw
+       the blank line away, so every section reached the narrative builders as one flat block. */
+    const mapped=String(rawText||'')
       .replace(/\r/g,'\n')
       .replace(/<br\s*\/?\s*>/gi,'\n')
+      .replace(/<\/(?:p|div|tr|th|td|table|li|h\d)[^>]*>/gi,'\n\n')
       .replace(/<\/?(?:p|div|tr|th|td|table|li|h\d)[^>]*>/gi,'\n')
       .replace(/\*+/g,'')
-      .split(/\n+/).map(clean).filter(Boolean)
-      .filter(x=>!/^page\s+\d+\s+of\s+\d+/i.test(x)&&!/^wb\s*mason\s*\|/i.test(x));
+      .split('\n').map(clean);
+    const lines=[];
+    mapped.forEach(line=>{
+      if(line===''){ if(lines.length&&lines[lines.length-1]!=='') lines.push(''); return; }
+      lines.push(line);
+    });
+    while(lines.length&&lines[0]==='')lines.shift();
+    while(lines.length&&lines[lines.length-1]==='')lines.pop();
+    return lines.filter(x=>!/^page\s+\d+\s+of\s+\d+/i.test(x)&&!/^wb\s*mason\s*\|/i.test(x));
   }
   function looksLikeMetricLabel(line){
     const t=clean(line);
@@ -4680,7 +4729,11 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const stopPatterns=nextLabels.map(n=>sectionPattern(norm(n))).filter(Boolean).map(p=>new RegExp('(?:^|[^a-z0-9])'+p,'i'));
     let end=lines.length;
     for(let i=start+1;i<lines.length;i++) if(stopPatterns.some(rx=>rx.test(norm(lines[i])))){end=i;break;}
-    const extracted=[inline,...lines.slice(start+1,end)].filter(Boolean).join('\n').replace(/^[-•\s]+/,'').trim();
+    /* Blank entries are paragraph breaks carried over from the source document; keep them so the
+       narrative keeps its paragraphs instead of collapsing to one run-on block. */
+    const parts=[inline,...lines.slice(start+1,end)];
+    while(parts.length&&!parts[parts.length-1])parts.pop();
+    const extracted=parts.join('\n').replace(/^[-•\s]+/,'').trim();
     return /opportunities\s+last\s+month/i.test(label) ? normalizeParsedOpportunityText(extracted) : extracted;
   }
 
@@ -7530,7 +7583,9 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 if(window.__functionalityPassV12)return;window.__functionalityPassV12=true;
 const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>Array.from(r.querySelectorAll(s));
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const normalizeMultiline=value=>String(value??'').replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[ \t]*([*•●▪◦‣⁃※])[ \t]*/g,'\n$1 ').replace(/\n[ \t]+/g,'\n').replace(/\n{2,}/g,'\n').trim();
+/* v525.20: keep one blank line per paragraph break (page 2 shape) instead of collapsing every run
+   of newlines, which turned the Opportunities narrative into one paragraph. */
+const normalizeMultiline=value=>String(value??'').replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[ \t]*([*•●▪◦‣⁃※])[ \t]*/g,'\n$1 ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
 function emit(el,type='change'){el?.dispatchEvent(new Event(type,{bubbles:true}));}
 function lastFullMonth(date=new Date()){
  const d=new Date(date.getFullYear(),date.getMonth()-1,1);
@@ -7570,7 +7625,11 @@ function addFullKpiRow(){
 }
 function handleAddKpi(e){const btn=e.target.closest('.month-kpi-add,#month-kpi-add,[data-action="add-kpi"]');if(!btn)return;e.preventDefault();e.stopImmediatePropagation();if(!addFullKpiRow()&&typeof window.addCustomKpi==='function')window.addCustomKpi();}
 function opportunitiesValue(){const box=q('#eom-opportunities-last-month');return box?normalizeMultiline(box.value):normalizeMultiline(window.previousReviewSnapshot?.opportunities||window.previousReviewOpportunitiesLastMonth||'')}
-function opportunitiesHtml(value){return normalizeMultiline(value).split('\n').filter(Boolean).map(line=>`<span class="parsed-opportunity-line">${esc(line)}</span>`).join('')}
+/* One block per paragraph with <br> between the wrapped lines, so the print cell keeps the page 2
+   paragraphs. The previous one-span-per-line markup lost the paragraph groups, and the print
+   paragraph pass then merged the line spans into a single run-on paragraph. The paragraph shape
+   itself comes from the shared v525.22 module; only the bullet normaliser is local. */
+function opportunitiesHtml(value){return window.reviewParagraphsV52522.html(value,{tag:'span',className:'parsed-opportunity-line',normalize:normalizeMultiline})}
 function patchOpportunities(root,value){if(!root||!value)return;qa('.eom-feedback-title,.old-eom-feedback-title,.summary-row .key',root).forEach(title=>{if(!/opportunities\s+last\s+month/i.test(title.textContent||''))return;const target=title.classList.contains('key')?q('.val',title.closest('.summary-row')):title.nextElementSibling;if(target){target.innerHTML=opportunitiesHtml(value);target.style.whiteSpace='pre-wrap';target.dataset.printField='opportunities-last-month'}})}
 function syncOpportunitiesToPrint(){const value=opportunitiesValue();if(!value)return'';if(window.previousReviewSnapshot&&typeof window.previousReviewSnapshot==='object')window.previousReviewSnapshot.opportunities=value;['summary-preview','print-summary','standalone-eom-print-root','eom-template-print-root','submitted-print-root'].forEach(id=>patchOpportunities(q(`#${id}`),value));return value}
 function wrapPrintBuilders(){['buildEomTemplatePrintRoot','buildStandaloneEomPrint','buildSubmittedPrintRoot','prepareTemplatePrint'].forEach(name=>{const fn=window[name];if(typeof fn!=='function'||fn.__v12)return;const wrapped=function(){const result=fn.apply(this,arguments);const finish=v=>{syncOpportunitiesToPrint();return v};if(result&&typeof result.then==='function')return result.then(finish);return finish(result)};wrapped.__v12=true;wrapped.__original=fn;window[name]=wrapped})}
@@ -7723,9 +7782,14 @@ window.saveCompletedReview=saveCompletedReview;function bootFinalScreen(){if(doc
     if(!root)return;
     root.querySelectorAll('.template-eom-page .eom-feedback-value, .template-eom-page .eom-summary, .template-eom-page .eom-statement').forEach(function(el){
       if(el.dataset.v87Paragraphs==='1')return;
-      var raw=(el.innerText||el.textContent||'').replace(/\r\n?/g,'\n').trim();
+      /* narrativeHtmlV52518 already emits one <p> per Page 2 paragraph with <br> line
+         breaks. innerText/textContent flattens those blocks, so re-splitting here
+         merged and re-punctuated the paragraphs. Leave structured markup intact. */
+      if(el.querySelector('p,br,div,.parsed-opportunity-line')){el.dataset.v87Paragraphs='1';return;}
+      var raw=(el.innerText||el.textContent||'').trim();
       if(!raw)return;
-      var lines=raw.split(/\n+/).map(function(line){return line.trim();}).filter(Boolean);
+      /* Same paragraph rules as every other narrative route (v525.22). */
+      var lines=window.reviewParagraphsV52522.lines(raw);
       if(lines.length<2){
         lines=raw.split(/(?<=[.!?])\s+(?=[A-Z0-9])/).map(function(line){return line.trim();}).filter(Boolean);
       }
