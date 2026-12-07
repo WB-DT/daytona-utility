@@ -3,23 +3,6 @@
 'use strict';
 if (!window) { throw new Error('Browser runtime required.'); }
 
-/* v524.100: the single KPI label reader, shared by the DOCX snapshot, the aggregation maths and the
-   label repair paths. The label cell itself carries class .sbs-kpi-label and comes before its input,
-   so a plain `.sbs-kpi-label-input,.sbs-kpi-label` lookup resolved to the <td> and read an empty
-   label, which silently dropped every row from the DOCX payload. Read the input first (live value,
-   then the rendered attribute), then the cell text. */
-function kpiLabelV524100(row){
- if(!row)return '';
- const input=row.querySelector?.('.sbs-kpi-label-input');
- const norm=value=>String(value??'').replace(/\s+/g,' ').trim();
- const typed=norm(input?.value)||norm(input?.getAttribute?.('value'));
- if(typed)return typed;
- const fallback=norm(row.querySelector?.('.sbs-kpi-label')?.textContent)||norm(row.cells?.[0]?.textContent);
- if(fallback)return fallback;
- const placeholder=norm(input?.getAttribute?.('placeholder'));
- return /^Optional KPI$/i.test(placeholder)?'':placeholder;
-}
-
 /* ===== source-script: v399-single-kpi-controller ===== */
 (()=>{
 'use strict';
@@ -42,7 +25,7 @@ function context(){return`${period()}|${canonicalName(employee())}`}
 function mode(){return sessionStorage.getItem(MODE_KEY)==='total'?'total':'daily-average'}
 function setMode(next){next=next==='daily-average'?'daily-average':'total';sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const average=next==='daily-average';b.setAttribute('aria-pressed',String(average));b.innerHTML=average?'<i aria-hidden="true" class="fas fa-calculator"></i> Use Monthly Totals':'<i aria-hidden="true" class="fas fa-calculator"></i> Use Daily Averages'}return next}
 function rows(){return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')]}
-function rowLabel(row){return kpiLabelV524100(row)}
+function rowLabel(row){return clean(row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row.cells?.[0]?.textContent)}
 function currentInput(row){return row.querySelector('.sbs-current-value')}
 function findRow(re){return rows().find(row=>re.test(rowLabel(row)))}
 function setValue(re,value,source='dataverse-avaya'){const row=findRow(re);if(!row)return false;const input=currentInput(row);if(!input||input.dataset.userEdited==='true'||input.dataset.currentSource==='manager')return false;const raw=clean(value);if(!raw)return false;const display=zeroLike(raw)?'—':raw;input.value=display;input.setAttribute('value',display);input.placeholder='';input.dataset.sourceValue=raw;input.dataset.effectiveValue=display;input.dataset.currentSource=source;input.dataset.userEdited='false';delete input.dataset.managerValue;delete input.dataset.dirty;return true}
@@ -70,7 +53,7 @@ function range(ym){const [y,m]=ym.split('-').map(Number),next=new Date(Date.UTC(
 function xhrJson(url,bearer){return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('GET',url,true);x.setRequestHeader('Authorization',`Bearer ${bearer}`);x.setRequestHeader('Accept','application/json');x.setRequestHeader('OData-MaxVersion','4.0');x.setRequestHeader('OData-Version','4.0');x.timeout=30000;x.onload=()=>{if(x.status>=200&&x.status<300){try{resolve(JSON.parse(x.responseText||'{}'))}catch(e){reject(e)}}else reject(new Error(`Dataverse request failed: ${x.status} ${x.statusText}`))};x.onerror=()=>reject(new Error('Dataverse network request failed. Check the Dataverse connection and sign-in token.'));x.ontimeout=()=>reject(new Error('Dataverse request timed out after 30 seconds.'));x.send()})}
 async function requestJson(url,bearer){const options={headers:{Authorization:`Bearer ${bearer}`,Accept:'application/json','OData-MaxVersion':'4.0','OData-Version':'4.0'}};try{const response=await fetch(url,options);if(!response.ok)throw new Error(`Dataverse request failed: ${response.status} ${response.statusText}`);return await response.json()}catch(firstError){console.warn('[v483 KPI fetch] fetch failed; retrying with XMLHttpRequest.',firstError);return xhrJson(url,bearer)}}
 async function fetchAll(entity,ym,bearer){const responseFixture=window.__v496ResponseData;if(responseFixture?.period===ym){if(entity==='cr714_avayacalldata_eoms')return responseFixture.avayaRows||[];if(entity==='cr714_loginlogouteomapptables')return responseFixture.loginRows||[]}const fixture=window.__v490HarKpiData;if(fixture&&fixture.period===ym){if(entity==='cr714_avayacalldata_eoms'&&fixture.avayaRows?.length)return fixture.avayaRows;if(entity==='cr714_loginlogouteomapptables'&&Array.isArray(fixture.loginRows))return fixture.loginRows}const r=range(ym),filter=encodeURIComponent(`cr714_reportdate ge ${r.start} and cr714_reportdate lt ${r.end}`);let url=`${ROOT}/${entity}?$filter=${filter}&$orderby=cr714_reportdate asc`,all=[];while(url){const json=await requestJson(url,bearer);all=all.concat(Array.isArray(json.value)?json.value:[]);url=json['@odata.nextLink']||''}return all}
-function publish(login,avaya,ym){window.pbiCache=window.pbiCache||{};window.pbiCache.loginLogoutData=login;window.pbiCache.loginData=login;window.pbiCache.avayaData=avaya;window.__latestLoginLogoutRows=login;window.__latestAvayaRows=avaya;const detail={source:'v399-single-kpi-controller',period:ym,loginRows:login,avayaRows:avaya,loginCount:login.length,avayaCount:avaya.length};window.dispatchEvent(new CustomEvent('dataverse-daily-data-loaded',{detail}));window.dispatchEvent(new CustomEvent('current-month-data-ready',{detail}));for(const fn of ['generateMetrics','renderAbbreviatedCards','renderVisibleReportTables']){try{if(typeof window[fn]==='function')window[fn](detail)}catch(error){console.warn(`[v399] ${fn} skipped`,error)}}}
+function publish(login,avaya,ym){window.pbiCache=window.pbiCache||{};window.pbiCache.loginLogoutData=login;window.pbiCache.avayaData=avaya;window.__latestLoginLogoutRows=login;window.__latestAvayaRows=avaya;const detail={source:'v399-single-kpi-controller',period:ym,loginRows:login,avayaRows:avaya,loginCount:login.length,avayaCount:avaya.length};window.dispatchEvent(new CustomEvent('dataverse-daily-data-loaded',{detail}));window.dispatchEvent(new CustomEvent('current-month-data-ready',{detail}));for(const fn of ['generateMetrics','renderAbbreviatedCards','renderVisibleReportTables']){try{if(typeof window[fn]==='function')window[fn](detail)}catch(error){console.warn(`[v399] ${fn} skipped`,error)}}}
 async function load(reason='page2-entry',force=false){if(!page2Active())return{ok:false,reason:'page2-not-active'};const key=context();if(!key.includes('|')||key.startsWith('|')||key.endsWith('|'))return{ok:false,reason:'missing-context',context:key};if(inFlight)return inFlight;const id=++runId;clearMappedPlaceholders();document.documentElement.dataset.kpiRenderPhase='v399-loading';document.documentElement.dataset.kpiDataReady='false';inFlight=(async()=>{try{const ym=period(),fixture=window.__v496ResponseData,bearer=fixture?.period===ym?'RESPONSE_FIXTURE':await token(),[loginAll,avayaAll]=await Promise.all([fetchAll('cr714_loginlogouteomapptables',ym,bearer),fetchAll('cr714_avayacalldata_eoms',ym,bearer)]);if(id!==runId||context()!==key)return{ok:false,reason:'context-changed'};const login=loginAll.filter(sameEmployee),avaya=avayaAll.filter(sameEmployee),calculated=calculate(avaya,ym);publish(login,avaya,ym);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let applied=apply(calculated);if(avaya.length&&applied.length===0){await new Promise(r=>setTimeout(r,200));applied=apply(calculated)}const ok=avaya.length>0&&applied.length>0;lastContext=key;lastResult={ok,reason:ok?'loaded':(avaya.length?'mapped-kpi-rows-not-found':'no-matching-avaya-rows'),trigger:reason,context:key,period:ym,employee:employee(),loginCount:login.length,avayaCount:avaya.length,mode:mode(),calculated,applied,completedAt:new Date().toISOString()};window.__v399LastLoad=lastResult;document.documentElement.dataset.kpiRenderPhase=ok?'v399-rendered':'v399-no-values';document.documentElement.dataset.kpiDataReady=String(ok);document.documentElement.dataset.kpiDataReadyReason=ok?'matched-avaya-rows-applied':avaya.length?'mapped-kpi-rows-not-found':'no-matching-avaya-rows';return lastResult}catch(error){lastResult={ok:false,reason,error:String(error?.message||error),context:key};window.__v399LastLoad=lastResult;document.documentElement.dataset.kpiRenderPhase='v399-error';document.documentElement.dataset.kpiDataReady='false';document.documentElement.dataset.kpiDataReadyReason='load-error';console.error('[v399 KPI load]',lastResult.error,error);window.showError?.(lastResult.error);return lastResult}finally{inFlight=null}})();return inFlight}
 function bind(){setMode(mode());window.__v416Aggregation={toggle:async()=>{setMode(mode()==='daily-average'?'total':'daily-average');const cached=(window.__latestAvayaRows||window.pbiCache?.avayaData||[]).filter(sameEmployee),calculated=calculate(cached,period()),applied=apply(calculated);window.__v399LastModeChange={mode:mode(),count:cached.length,calculated,applied};if(!cached.length)await load('mode-no-cache',true);window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v416-aggregation'}}));return window.__v399LastModeChange;},refresh:async()=>{const result=await load('sbs-refresh',true);window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v416-refresh'}}));return result;}}}
 function schedule(reason){setTimeout(()=>load(reason),60)}
@@ -84,178 +67,16 @@ document.documentElement.dataset.kpiController='v399-single-controller';
 (()=>{'use strict';if(window.__v429DocxXmlAuthority)return;window.__v429DocxXmlAuthority=true;
 const MASTHEAD='WB Mason | Daytona One on One / End of Month Document';
 const AVAILABILITY='Availability Per Shift Total Working Days / Days Worked / Average Hours';
-// Header wording of the exported KPI table, keyed by the normalised metric name (v449Key), so the
-// lookup does not depend on the exact case or punctuation of the row label.
-const KPI_DISPLAY_LABELS={
- inbound:'Inbound',
- outbound:'Outbound',
- 'percent call linking':'% Call Linking',
- 'percent call notes':'% Call Notes',
- acw:'ACW',
- 'availability per shift':'Availability Per Shift\nDays / Worked / Avg Hrs',
- 'aux accuracy':'AUX Accuracy',
- 'average break':'Average Break - Minutes',
- 'average lunch':'Average Lunch - Minutes',
- 'average personal':'Average Personal\nless than or equal to 10 Minutes'
-};
-function kpiDisplayLabel(item){return KPI_DISPLAY_LABELS[item.key]||KPI_DISPLAY_LABELS[v449Key(item.label)]||item.label}
 const v449Arrows={EE:'↑',ME:'→',BE:'↓'};
 function v449Key(value){return clean(value).toLowerCase().replace(/%/g,' percent ').replace(/[^a-z0-9]+/g,' ').trim()}
-function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=kpiLabelV524100(row);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
-window.__kpiSnapshotV524100=snapshotLiveKpisV449;
-const kpiCellColorsV524105={EE:'166534',ME:'854d0e',BE:'991b1b'};
-const kpiMakeV524=(doc,ns)=>{
- const node=name=>doc.createElementNS(ns,'w:'+name);
- return{
-  node,
-  sized:(name,attrs)=>{const el=node(name);for(const [key,value] of Object.entries(attrs))el.setAttributeNS(ns,'w:'+key,String(value));return el}
- };
-};
-// Template formatting of a table cell: its paragraph properties (alignment) and run properties
-// (font size, bold, colour). Rebuilt cells reuse these so the rebuilt table keeps the Word look.
-function kpiCellStyleV524(cell,ns){
- const children=(node,name)=>[...node.children].filter(child=>child.localName===name);
- const paragraph=children(cell,'p')[0],run=paragraph&&[...paragraph.getElementsByTagNameNS(ns,'r')][0];
- return{pPr:paragraph&&children(paragraph,'pPr')[0],rPr:run&&children(run,'rPr')[0]};
-}
-function kpiSetCellWidthV524(cell,ns,percent){
- const props=[...cell.children].find(child=>child.localName==='tcPr');
- if(!props)return;
- const {node,sized}=kpiMakeV524(cell.ownerDocument,ns);
- [...props.children].filter(child=>child.localName==='tcW').forEach(child=>props.removeChild(child));
- props.insertBefore(sized('tcW',{type:'pct',w:percent}),props.firstChild);
-}
-// Shared cell setup: drop the old paragraph(s), (optionally) all non-tcPr children, set the
-// width, and return a fresh paragraph carrying the template's pPr/rPr so both writers reuse it.
-function kpiPrepareCellV524(cell,ns,percent,removeAll){
- const doc=cell.ownerDocument;
- const {node}=kpiMakeV524(doc,ns);
- const {pPr,rPr}=kpiCellStyleV524(cell,ns);
- if(removeAll)[...cell.children].forEach(child=>{if(child.localName!=='tcPr')cell.removeChild(child)});
- else [...cell.children].filter(child=>child.localName==='p').forEach(child=>cell.removeChild(child));
- if(percent!==undefined)kpiSetCellWidthV524(cell,ns,percent);
- const paragraph=node('p');
- if(pPr)paragraph.appendChild(pPr.cloneNode(true));
- return {doc,node,paragraph,rPr,commit:()=>cell.appendChild(paragraph)};
-}
-function kpiWriteCellV524(cell,ns,lines,percent,sizes){
- const {node,paragraph,rPr,commit}=kpiPrepareCellV524(cell,ns,percent,false);
- lines.forEach((line,index)=>{
-  if(index){const gap=node('r');gap.appendChild(node('br'));paragraph.appendChild(gap)}
-  const run=node('r');
-  const props=rPr?rPr.cloneNode(true):node('rPr');
-  const size=sizes&&sizes[index];
-  if(size!==undefined){
-   [...props.children].filter(child=>child.localName==='sz').forEach(child=>props.removeChild(child));
-   props.appendChild(kpiMakeV524(cell.ownerDocument,ns).sized('sz',{val:size}));
-  }
-  run.appendChild(props);
-  const text=node('t');text.textContent=line;run.appendChild(text);
-  paragraph.appendChild(run);
- });
- commit();
-}
-function setKpiCellV449(cell,value,rating,ns,percent){
- const doc=cell.ownerDocument,code=/^(EE|ME|BE)$/.test(rating)?rating:'',hex=kpiCellColorsV524105[code];
- const {node,paragraph,rPr,commit}=kpiPrepareCellV524(cell,ns,percent,true);
- const props=rPr?rPr.cloneNode(true):node('rPr');
- [...props.children].filter(child=>child.localName==='color').forEach(child=>props.removeChild(child));
- if(hex)props.appendChild(kpiMakeV524(doc,ns).sized('color',{val:hex}));
- const paint=(run,bold)=>{const own=props.cloneNode(true);if(bold&&![...own.children].some(child=>child.localName==='b'))own.appendChild(node('b'));run.insertBefore(own,run.firstChild)};
- // Line 1: value + arrow; Line 2: rating code below
- const valueRun=node('r'),valueText=node('t');
- const arrow=v449Arrows[code];
- valueText.textContent=clean(value||'—')+(arrow?' '+arrow:'');valueRun.appendChild(valueText);paint(valueRun,false);
- paragraph.appendChild(valueRun);
- if(code){const ratingRun=node('r');ratingRun.appendChild(node('br'));const ratingText=node('t');ratingText.textContent=`(${code})`;ratingRun.appendChild(ratingText);paint(ratingRun,true);paragraph.appendChild(ratingRun)}
- commit();
-}
-window.__setKpiCellColorV524105=setKpiCellV449;
-window.__applyLiveKpisToDocxV524107=applyLiveKpisToDocxV449;
-// v524.107: the KPI block is rebuilt as one column per metric, matching the Word sample: a merged
-// month band, a multiline header row and a value row. Widths are split evenly across the page
-// (percentage cells and twip grid columns) so the table cannot overflow the page.
-function applyLiveKpisToDocxV449(doc,ns,snapshot){
- if(!snapshot?.length)return 0;
- const children=(node,name)=>[...node.children].filter(child=>child.localName===name);
- const text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' '));
- const {node:make,sized}=kpiMakeV524(doc,ns);
- const rebuildBand=(row,count,title)=>{
-  const cell=children(row,'tc')[0];
-  if(!cell)return;
-  children(row,'tc').forEach(other=>row.removeChild(other));
-  kpiWriteCellV524(cell,ns,Array.isArray(title)?title:[title],5000);
-  const props=children(cell,'tcPr')[0];
-  if(props){
-   children(props,'gridSpan').forEach(other=>props.removeChild(other));
-   const width=children(props,'tcW')[0];
-   props.insertBefore(sized('gridSpan',{val:count}),width?width.nextSibling:props.firstChild);
-  }
-  row.appendChild(cell);
- };
- const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});
- const table=candidates[0];
- if(!table)return 0;
- const rows=children(table,'tr'),rowText=rows.map(text);
- const previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value));
- const currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));
- if(previousBand<0||currentBand<0)return 0;
- const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];
- if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;
- const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';
- const count=snapshot.length,pageTwips=15000,pagePercent=5000;
- // Widen the Availability Per Shift column so its header and value fit on fewer lines.
- const availabilityIndex=snapshot.findIndex(item=>/availability per shift/i.test(item.key||'')||/availability/i.test(item.label||''));
- // The wider Availability column only reserves space when that metric is present; otherwise the
- // columns share the full page width evenly and still total 100% / 15000 twips.
- const hasAvailability=availabilityIndex>=0;
- const reservedPercent=hasAvailability?1000:0,reservedTwips=hasAvailability?reservedPercent*3:0;
- const otherCount=hasAvailability?count-1:count;
- const basePercent=Math.floor((pagePercent-reservedPercent)/otherCount);
- const baseTwips=Math.floor((pageTwips-reservedTwips)/otherCount);
- const columnPercent=index=>hasAvailability&&index===availabilityIndex?reservedPercent:index===count-1?pagePercent-reservedPercent-basePercent*(otherCount-1):basePercent;
- const columnTwips=index=>hasAvailability&&index===availabilityIndex?reservedTwips:index===count-1?pageTwips-reservedTwips-baseTwips*(otherCount-1):baseTwips;
- const buildRow=(row,write)=>{
-  const template=children(row,'tc')[0];
-  if(!template)return;
-  children(row,'tc').forEach(cell=>row.removeChild(cell));
-  snapshot.forEach((item,index)=>{const cell=template.cloneNode(true);write(cell,item,index);row.appendChild(cell)});
- };
- const header=(cell,item,index)=>{const lines=kpiDisplayLabel(item).split('\n');kpiWriteCellV524(cell,ns,lines,columnPercent(index),lines.map((_,i)=>i===0?undefined:10))};
- rebuildBand(rows[previousBand],count,previousTitle);
- buildRow(previousHeader,header);
- buildRow(previousValues,(cell,item,index)=>setKpiCellV449(cell,item.previous,item.previousRating,ns,columnPercent(index)));
- rebuildBand(rows[currentBand],count,currentTitle);
- buildRow(currentHeader,header);
- buildRow(currentValues,(cell,item,index)=>setKpiCellV449(cell,item.current,item.currentRating,ns,columnPercent(index)));
- const grid=children(table,'tblGrid')[0];
- if(grid){
-  const template=children(grid,'gridCol')[0];
-  if(template){
-   children(grid,'gridCol').forEach(column=>grid.removeChild(column));
-   snapshot.forEach((item,index)=>{const column=template.cloneNode(true);column.setAttributeNS(ns,'w:w',String(columnTwips(index)));grid.appendChild(column)});
-  }
- }
- const tableProps=children(table,'tblPr')[0];
- if(tableProps){
-  children(tableProps,'tblLayout').forEach(layout=>tableProps.removeChild(layout));
-  const anchor=children(tableProps,'tblCellMar')[0]||children(tableProps,'tblLook')[0]||null;
-  tableProps.insertBefore(sized('tblLayout',{type:'fixed'}),anchor);
- }
- candidates.slice(1).forEach(extra=>extra.remove());
- // KPI cells must show colour only through their text (rPr color), never through a cell
- // background fill (w:shd) inherited from the template band, so strip every shading node.
- [...table.getElementsByTagNameNS(ns,'tc')].forEach(tc=>{
-  const pr=[...tc.children].find(child=>child.localName==='tcPr');
-  if(pr)[...pr.children].filter(child=>child.localName==='shd').forEach(child=>pr.removeChild(child));
- });
- return count*2;
-}
+function snapshotLiveKpisV449(){const unique=new Map();document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{const label=clean(row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.textContent||row.cells?.[0]?.textContent);if(!label||/^(?:Days Worked|Average Hours)$/i.test(label))return;const item={label,key:v449Key(label),previous:clean(row.cells?.[1]?.querySelector('input,textarea')?.value||row.cells?.[1]?.textContent)||'—',current:clean(row.cells?.[3]?.querySelector('input,textarea')?.value||row.cells?.[3]?.textContent)||'—',previousRating:clean(row.querySelector('.sbs-parsed-rating')?.value).toUpperCase(),currentRating:clean(row.querySelector('.sbs-current-rating')?.value).toUpperCase(),manual:row.dataset.manualKpi==='true'||row.dataset.manualKpiRow==='true'||row.dataset.customKpi==='true'};if(item.key&&!unique.has(item.key))unique.set(item.key,item)});return[...unique.values()]}
+function setKpiCellV449(cell,value,rating,ns){while(cell.firstChild)cell.removeChild(cell.firstChild);const p=cell.ownerDocument.createElementNS(ns,'w:p'),r=cell.ownerDocument.createElementNS(ns,'w:r'),t=cell.ownerDocument.createElementNS(ns,'w:t');t.textContent=clean(value)||'—';r.appendChild(t);if(/^(EE|ME|BE)$/.test(rating)){const br=cell.ownerDocument.createElementNS(ns,'w:br'),rt=cell.ownerDocument.createElementNS(ns,'w:t');rt.textContent=` ${v449Arrows[rating]} (${rating})`;r.append(br,rt)}p.appendChild(r);cell.appendChild(p)}
+function applyLiveKpisToDocxV449(doc,ns,snapshot){if(!snapshot?.length)return 0;let patched=0;const direct=row=>[...row.children].filter(node=>node.localName==='tc'),text=node=>clean([...node.getElementsByTagNameNS(ns,'t')].map(x=>x.textContent).join(' ')),cloneCell=(template)=>template.cloneNode(true),replaceCells=(row,template,count,writer)=>{direct(row).forEach(cell=>cell.remove());for(let index=0;index<count;index++){const cell=cloneCell(template);row.appendChild(cell);writer(cell,index)}};const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(table=>{const value=text(table);return /(?:Last|Previous) month/i.test(value)&&/This month/i.test(value)&&(snapshot.some(item=>new RegExp(item.label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i').test(value))||/Availability Per Shift|Inbound|Outbound/i.test(value))});const table=candidates[0];if(!table)return 0;const rows=[...table.children].filter(node=>node.localName==='tr'),rowText=rows.map(text),previousBand=rowText.findIndex(value=>/^(?:Last|Previous) month\b/i.test(value)),currentBand=rowText.findIndex(value=>/^This month\b/i.test(value));if(previousBand<0||currentBand<0)return 0;const previousHeader=rows[previousBand+1],previousValues=rows[previousBand+2],currentHeader=rows[currentBand+1],currentValues=rows[currentBand+2];if(!previousHeader||!previousValues||!currentHeader||!currentValues)return 0;const templates={previousBand:direct(rows[previousBand])[0],previousHeader:direct(previousHeader)[0],previousValue:direct(previousValues)[0],currentBand:direct(rows[currentBand])[0],currentHeader:direct(currentHeader)[0],currentValue:direct(currentValues)[0]};if(Object.values(templates).some(value=>!value))return 0;const previousTitle=text(rows[previousBand])||'Last month',currentTitle=text(rows[currentBand])||'This month';replaceCells(rows[previousBand],templates.previousBand,snapshot.length,cell=>setText(cell,previousTitle));replaceCells(previousHeader,templates.previousHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(previousValues,templates.previousValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].previous,snapshot[index].previousRating,ns));replaceCells(rows[currentBand],templates.currentBand,snapshot.length,cell=>setText(cell,currentTitle));replaceCells(currentHeader,templates.currentHeader,snapshot.length,(cell,index)=>setText(cell,snapshot[index].label));replaceCells(currentValues,templates.currentValue,snapshot.length,(cell,index)=>setKpiCellV449(cell,snapshot[index].current,snapshot[index].currentRating,ns));const grid=[...table.children].find(node=>node.localName==='tblGrid');if(grid){const template=[...grid.children].find(node=>node.localName==='gridCol');if(template){[...grid.children].forEach(node=>node.remove());for(let i=0;i<snapshot.length;i++)grid.appendChild(template.cloneNode(true))}}patched=snapshot.length*2;candidates.slice(1).forEach(extra=>extra.remove());return patched}
 
 const ratingArrows={EE:'↑',ME:'→',BE:'↓'};
 function stageKpiRatingCells(){const undo=[];document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)').forEach(row=>{for(const period of ['previous','current']){const select=row.querySelector(period==='previous'?'.sbs-parsed-rating':'.sbs-current-rating'),code=clean(select?.value).toUpperCase();if(!select||!/^(EE|ME|BE)$/.test(code))continue;const option=select.selectedOptions?.[0],cell=row.cells?.[period==='previous'?1:3],value=clean(cell?.querySelector('input,textarea')?.value||cell?.textContent)||'—';if(!option)continue;const old=option.textContent;option.textContent=`${value} ${ratingArrows[code]} (${code})`;undo.push(()=>option.textContent=old)}});return()=>undo.reverse().forEach(fn=>fn())}
 const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
-function availability(){const row=[...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(r=>/availability per shift/i.test(kpiLabelV524100(r)));const prev=clean(row?.cells?.[1]?.querySelector('input,textarea')?.value||row?.cells?.[1]?.textContent)||'—',current=clean(row?.cells?.[3]?.querySelector('input,textarea')?.value||row?.cells?.[3]?.textContent)||'—';return{previous:prev,current}}
+function availability(){const row=[...document.querySelectorAll('#page2-sbs-grid tbody tr')].find(r=>/availability per shift/i.test(clean(r.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||r.cells?.[0]?.textContent)));const prev=clean(row?.cells?.[1]?.querySelector('input,textarea')?.value||row?.cells?.[1]?.textContent)||'—',current=clean(row?.cells?.[3]?.querySelector('input,textarea')?.value||row?.cells?.[3]?.textContent)||'—';return{previous:prev,current}}
 function textOf(node){return clean([...node.getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main','t')].map(n=>n.textContent).join(' '))}
 function setText(cell,value){const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main',texts=[...cell.getElementsByTagNameNS(ns,'t')];if(texts.length){texts[0].textContent=value;texts.slice(1).forEach(n=>n.textContent='')}else{const p=cell.ownerDocument.createElementNS(ns,'w:p'),r=cell.ownerDocument.createElementNS(ns,'w:r'),t=cell.ownerDocument.createElementNS(ns,'w:t');t.textContent=value;r.appendChild(t);p.appendChild(r);cell.appendChild(p)}}
 function styleShiftTypeStatusesV52424(doc,ns){
@@ -302,10 +123,6 @@ function removeUncheckedReportTablesV52431(doc,ns,selection){
  const isAvaya=text=>/(?:ACD\s+Calls|Extn\s+In\s+Calls|Inbound)/i.test(text)&&/(?:ACD\s+Time|AUX\s+Time|Available\s+Time|Staffed\s+Time|Extn\s+Out\s+Calls|Outbound)/i.test(text);
  [...doc.getElementsByTagNameNS(ns,'tbl')].forEach(table=>{
   const text=clean(textOf(table));
-  // KPI tables are part of the completed review and must stay even when the optional
-  // dataverse report tables are unchecked: their metric names can otherwise trip the
-  // avaya report heuristic (Inbound/Outbound).
-  if(/Last month/i.test(text)&&/This month/i.test(text))return;
   if(selection.login===false&&isLogin(text)){table.remove();result.loginRemoved++;return}
   if(selection.avaya===false&&isAvaya(text)){table.remove();result.avayaRemoved++}
  });
@@ -318,95 +135,18 @@ function removeUncheckedReportTablesV52431(doc,ns,selection){
  });
  return result;
 }
-// v524.102: exports were arriving with the title block repeated (template heading plus the inserted
-// masthead), which shrank the KPI tables below it. Collapse adjacent duplicate heading paragraphs and
-// make sure every table keeps the full page width.
-function hasDocumentTitleV524102(body,ns){
- const titlePattern=/END OF MONTH|PERFORMANCE ACTION PLAN|ONE ON ONE|WB MASON/i;
- let seen=0;
- for(const node of [...body.children]){
-  if(node.localName!=='p')continue;
-  const text=clean(textOf(node));
-  if(!text)continue;
-  if(titlePattern.test(text))return true;
-  if(++seen>=3)break;
- }
- return false;
-}
-function collapseDuplicateHeadingsV524102(doc,ns){
- const body=doc.getElementsByTagNameNS(ns,'body')[0];if(!body)return 0;
- let removed=0,previous='';
- for(const node of [...body.children]){
-  if(node.localName!=='p'){previous='';continue}
-  const text=clean(textOf(node));
-  if(!text){previous='';continue}
-  if(text===previous&&text.length<=140){node.remove();removed++;continue}
-  previous=text;
- }
- return removed;
-}
-function ensureFullWidthTablesV524102(doc,ns){
- const props=table=>[...table.children].find(child=>child.localName==='tblPr');
- let fixed=0;
- for(const table of doc.getElementsByTagNameNS(ns,'tbl')){
-  const tblPr=props(table);if(!tblPr)continue;
-  const widths=[...tblPr.children].filter(child=>child.localName==='tblW');
-  const width=widths[widths.length-1];
-  const type=width?.getAttributeNS(ns,'type'),value=Number(width?.getAttributeNS(ns,'w'));
-  const full=width&&((type==='pct'&&value>=100)||(type==='dxa'&&value>=9000)||value>=5000);
-  if(!full){
-   widths.forEach(node=>tblPr.removeChild(node));
-   const tblW=doc.createElementNS(ns,'w:tblW');
-   tblW.setAttributeNS(ns,'w:w','5000');tblW.setAttributeNS(ns,'w:type','pct');
-   tblPr.insertBefore(tblW,tblPr.firstChild);
-   fixed++;
-  }
-  if(![...tblPr.children].some(child=>child.localName==='tblLayout')){
-   const layout=doc.createElementNS(ns,'w:tblLayout');layout.setAttributeNS(ns,'w:type','autofit');tblPr.appendChild(layout);
-  }
- }
- return fixed;
-}
 function sanitizeDocumentXml(xml,v449Snapshot,reportSelection){const parser=new DOMParser(),doc=parser.parseFromString(xml,'application/xml'),ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main',body=doc.getElementsByTagNameNS(ns,'body')[0],a=availability(),optionalReports=removeUncheckedReportTablesV52431(doc,ns,reportSelection||{login:true,avaya:true});let tablesChanged=optionalReports.loginRemoved+optionalReports.avayaRemoved;
  [...doc.getElementsByTagNameNS(ns,'tbl')].forEach(table=>{const tableText=textOf(table);const obsolete=/Average Lunch/i.test(tableText)&&/Average Personal/i.test(tableText)&&/(?:Availability Per Shift|Days Worked|Average Hours)/i.test(tableText)&&!/\bInbound\b/i.test(tableText)&&!/\bOutbound\b/i.test(tableText)&&!/% Call Linking/i.test(tableText);if(obsolete){table.remove();tablesChanged++}});
- const allText=textOf(body),ownTitle=hasDocumentTitleV524102(body,ns);let mastheadAdded=false;if(!allText.includes(MASTHEAD)&&!ownTitle){const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r'),t=doc.createElementNS(ns,'w:t');t.textContent=MASTHEAD;r.appendChild(t);p.appendChild(r);body.insertBefore(p,body.firstChild);mastheadAdded=true}
+ const allText=textOf(body);if(!allText.includes(MASTHEAD)){const p=doc.createElementNS(ns,'w:p'),r=doc.createElementNS(ns,'w:r'),t=doc.createElementNS(ns,'w:t');t.textContent=MASTHEAD;r.appendChild(t);p.appendChild(r);body.insertBefore(p,body.firstChild)}
  const runs=[...doc.getElementsByTagNameNS(ns,'t')];for(let i=0;i<runs.length;i++){if(!/^Days Worked$/i.test(clean(runs[i].textContent)))continue;const avg=runs.slice(i+1,i+5).findIndex(n=>/^Average Hours$/i.test(clean(n.textContent)));if(avg<0)continue;const avgIndex=i+1+avg;runs[i].textContent=AVAILABILITY;runs[avgIndex].textContent='';const values=[];for(let k=avgIndex+1;k<runs.length&&values.length<2;k++){if(clean(runs[k].textContent))values.push(runs[k])}if(values[0])values[0].textContent=(tablesChanged===0?a.previous:a.current);if(values[1])values[1].textContent='';tablesChanged++}[...doc.getElementsByTagNameNS(ns,'tbl')].forEach(tbl=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headers=[...rows[0].children].filter(n=>n.localName==='tc').map(textOf),bad=headers.map((h,i)=>/^(?:Days Worked|Average Hours)$/i.test(clean(h))?i:-1).filter(i=>i>=0);bad.sort((a,b)=>b-a).forEach(index=>rows.forEach(row=>{const cells=[...row.children].filter(n=>n.localName==='tc');cells[index]?.remove()}))});
  const candidates=[...doc.getElementsByTagNameNS(ns,'tbl')].filter(tbl=>{const x=textOf(tbl);return /Days Worked/i.test(x)&&/Average Hours/i.test(x)});
  candidates.forEach((tbl,tableIndex)=>{const rows=[...tbl.getElementsByTagNameNS(ns,'tr')];if(!rows.length)return;const headerCells=[...rows[0].children].filter(n=>n.localName==='tc'),labels=headerCells.map(textOf),day=labels.findIndex(x=>/^Days Worked$/i.test(x)),avg=labels.findIndex(x=>/^Average Hours$/i.test(x));if(day<0||avg<0)return;rows.forEach((row,rowIndex)=>{const cells=[...row.children].filter(n=>n.localName==='tc');if(!cells[day]||!cells[avg])return;if(rowIndex===0)setText(cells[day],AVAILABILITY);else setText(cells[day],tableIndex===0?a.previous:a.current);cells[avg].remove()});tablesChanged++});
- const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns),duplicateHeadings=collapseDuplicateHeadingsV524102(doc,ns),fullWidthTables=ensureFullWidthTablesV524102(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:mastheadAdded,patchedLiveKpis,shiftTypes,optionalReports,duplicateHeadings,fullWidthTables}}
-window.__sanitizeDocxXmlV524102=sanitizeDocumentXml;
+ const patchedLiveKpis=applyLiveKpisToDocxV449(doc,ns,v449Snapshot),shiftTypes=styleShiftTypeStatusesV52424(doc,ns);return{xml:new XMLSerializer().serializeToString(doc),tablesChanged,masthead:true,patchedLiveKpis,shiftTypes,optionalReports}}
 async function sanitize(blob,v449Snapshot,reportSelection){if(!(blob instanceof Blob))return blob;if(!window.JSZip)throw new Error('JSZip is unavailable for DOCX sanitization.');const zip=await window.JSZip.loadAsync(blob),file=zip.file('word/document.xml');if(!file)throw new Error('word/document.xml is missing.');const result=sanitizeDocumentXml(await file.async('string'),v449Snapshot,reportSelection);zip.file('word/document.xml',result.xml);const output=await zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',compression:'DEFLATE'});output.__v429Audit={tablesChanged:result.tablesChanged,optionalReports:result.optionalReports};return output}
 let installed=false,original=null;
 function install(){const candidate=window.exportCompletedReviewDocx;if(typeof candidate!=='function'||candidate.__v429Wrapped)return false;original=candidate;const wrapped=async function(){const v449Snapshot=snapshotLiveKpisV449(),reportSelection=optionalReportSelectionV52431(),restoreKpiCells=stageKpiRatingCells(),livePreview=document.getElementById('summary-preview'),previewSnapshot=livePreview?.innerHTML||'';let captured=null,capturedName='Performance Review.docx';const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;URL.createObjectURL=function(blob){if(blob instanceof Blob)captured=blob;return create.call(URL,blob)};HTMLAnchorElement.prototype.click=function(){if(this.download&&/\.docx$/i.test(this.download)){capturedName=this.download;return}return click.call(this)};try{const result=await original.apply(this,arguments);const source=captured||(result instanceof Blob?result:window.__reviewDocxBlob);const fixed=await sanitize(source,v449Snapshot,reportSelection);window.__reviewDocxBlob=fixed;window.__reviewDocxAttachment=fixed;const url=create.call(URL,fixed),a=document.createElement('a');a.href=url;a.download=capturedName;document.body.appendChild(a);click.call(a);a.remove();setTimeout(()=>URL.revokeObjectURL(url),0);window.__v429LastExport={size:fixed.size,name:capturedName,tablesChanged:fixed.__v429Audit?.tablesChanged||0,liveKpis:v449Snapshot,optionalReports:fixed.__v429Audit?.optionalReports||null,reportSelection};window.__v449LastSnapshot=v449Snapshot;return fixed}finally{restoreKpiCells();URL.createObjectURL=create;HTMLAnchorElement.prototype.click=click;if(livePreview&&previewSnapshot)livePreview.innerHTML=previewSnapshot;requestAnimationFrame(()=>{window.syncCanonicalPage3KpisV445?.('post-export');window.removeOrphanKpiPreviewV447?.('post-export')})}};wrapped.__v429Wrapped=true;wrapped.__v429Original=original;window.exportCompletedReviewDocx=wrapped;window.generateCompletedReviewDocx=wrapped;installed=true;return true}
 window.auditDocxXmlAuthorityV429=()=>({installed,publicSame:window.exportCompletedReviewDocx===window.generateCompletedReviewDocx,lastExport:window.__v429LastExport||null});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{setTimeout(install,0);setTimeout(install,500)},{once:true});else{setTimeout(install,0);setTimeout(install,500)}window.addEventListener('load',install,{once:true});
-
-(async()=>{
- const auditDocxKpiGeometryV524110=(blob,preferLiveSnapshot)=>{
-  if(!preferLiveSnapshot||!window.JSZip)return Promise.resolve(null);
-  return Promise.resolve().then(()=>{try{const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-   const zip=window.JSZip.loadAsync(blob);
-   return zip.then(zip=>{const file=zip.file('word/document.xml');if(!file)return null;return file.async('string').then(xml=>{const doc=new DOMParser().parseFromString(xml,'application/xml');const body=doc.getElementsByTagNameNS(ns,'body')[0];if(!body)return null;
-    const liveSnapshot=window.__kpiSnapshotV524100?.()||[];if(!liveSnapshot.length)return null;
-    const kpiTables=[...body.getElementsByTagNameNS(ns,'tbl')].filter(t=>{const rows=[...t.children].filter(r=>r.localName==='tr');if(rows.length<4)return false;
-     const band0=[...rows[0].children].find(c=>c.localName==='tc');if(!band0)return false;const text0=[...band0.getElementsByTagNameNS(ns,'t')].map(t=>t.textContent).join(' ');
-     return /(?:Last|Previous) month/i.test(text0)&&/This month/i.test(text0)});
-    if(!kpiTables.length)return null;
-    const table=kpiTables[0],rows=[...table.children].filter(r=>r.localName==='tr');
-    const headerRow=rows[1],valueRow=rows[2];
-    const grid=[...table.getElementsByTagNameNS(ns,'gridCol')].map(c=>Number(c.getAttributeNS(ns,'w')));
-    const headerCells=[...headerRow.children].filter(c=>c.localName==='tc');
-    const valueCells=[...valueRow.children].filter(c=>c.localName==='tc');
-    const widths=headerCells.map(c=>Number(c.getElementsByTagNameNS(ns,'tcW')[0]?.getAttributeNS(ns,'w')));
-    const labels=[...headerCells].map(c=>[...c.getElementsByTagNameNS(ns,'t')].map(t=>t.textContent).join('')).map(s=>s.split('\n').map(l=>l.trim()).filter(Boolean).join(' / '));
-    const valueTexts=[...valueCells].map(c=>[...c.getElementsByTagNameNS(ns,'t')].map(t=>t.textContent).join('')).map(s=>s.split('\n')[0].trim());
-    const totals={grid,widths,labels,valueTexts,totalWidth:grid.reduce((a,b)=>a+b,0)};
-    return Promise.resolve({ok:totals.totalWidth<=9500&&totals.grid.length===liveSnapshot.length&&widths.every(w=>w>=1&&w<=9500),totals,liveSnapshot})
-   }).catch(()=>null)})
-  }catch(e){return Promise.resolve(null)}});
- };
- window.__auditDocxKpiGeometryV524110=auditDocxKpiGeometryV524110;
-})();
 })();
 
 
@@ -444,7 +184,7 @@ document.documentElement.dataset.workflowController='v439-single-renderer-author
 const MODE_KEY='performanceReview.kpiAggregationMode.v399',clean=v=>String(v??'').replace(/\s+/g,' ').trim();
 const mode=()=>sessionStorage.getItem(MODE_KEY)==='total'?'total':'daily-average';
 const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')];
-const label=row=>kpiLabelV524100(row);
+const label=row=>clean(row?.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.value||row?.querySelector('.sbs-kpi-label-input,.sbs-kpi-label')?.textContent||row?.cells?.[0]?.textContent);
 const input=row=>row?.querySelector('.sbs-current-value')||row?.cells?.[3]?.querySelector('input,textarea');
 const find=pattern=>rows().find(row=>pattern.test(label(row)));
 const toSeconds=value=>{const raw=clean(value);let m=raw.match(/^(\d+):(\d{1,2}):(\d{1,2})$/);if(m)return +m[1]*3600 + +m[2]*60 + +m[3];m=raw.match(/^(\d+):(\d{1,2})$/);if(m)return +m[1]*60 + +m[2];const n=Number(raw);return Number.isFinite(n)?Math.round(n*60):0};
@@ -459,12 +199,31 @@ function distinctDays(list){const values=new Set(list.map(row=>clean(row?.cr714_
 function calculate(){const source=sourceRows(),login=Array.isArray(window.__latestLoginLogoutRows)?window.__latestLoginLogoutRows:[],availabilityWorked=Number((clean(input(find(/^availability per shift/i))?.value).match(/^\s*\d+\s*\/\s*(\d+)/)||[])[1])||0,days=distinctDays(login)||availabilityWorked||distinctDays(source),total=f=>source.reduce((sum,row)=>sum+number(row?.[f]),0),time=f=>source.reduce((sum,row)=>sum+toSeconds(row?.[f]),0),divide=value=>mode()==='daily-average'&&days?value/days:value;return{sourceCount:source.length,days,values:{inbound:round2(divide(total('cr714_extincalls'))),outbound:round2(divide(total('cr714_extoutcalls'))),availability:source.length?`${String(weekdays(period())||Number((clean(input(find(/^availability per shift/i))?.value).match(/^(\d{1,2})/)||[])[1])||0).padStart(2,'0')} / ${String(days).padStart(2,'0')} / ${hhmm(days?time('cr714_staffedtime')/days:0)}`:'',break:source.length?mmss(days?time('cr714_timeinbreak')/days:0):'',lunch:source.length?mmss(days?time('cr714_timeinlunch')/days:0):'',personal:source.length?mmss(days?time('cr714_timeinpersonalmisc')/days:0):''}}}
 function set(pattern,value,source){if(value===''||value==null)return false;const row=find(pattern),field=input(row);if(!row||!field)return false;field.value=clean(value);field.setAttribute('value',field.value);field.dataset.sourceValue=clean(value);field.dataset.effectiveValue=clean(value);field.dataset.currentSource=source;field.dataset.userEdited='false';field.dataset.v456Format='authoritative';return true}
 function normalizeExisting(){for(const row of rows()){const name=label(row),field=input(row);if(!field)continue;let value=clean(field.value);if(/availability per shift/i.test(name)){const m=value.match(/^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{1,2}):(\d{1,2})/);if(m)value=`${m[1].padStart(2,'0')} / ${m[2].padStart(2,'0')} / ${m[3].padStart(2,'0')}:${m[4].padStart(2,'0')}`}else if(/^(?:acw|average break|average lunch|average personal)/i.test(name))value=mmss(toSeconds(value));field.value=value;field.setAttribute('value',value)}}
-function apply(reason){const result=calculate();/* v524.101: Restore Rows puts back rows; it must not recompute or reformat what is already on screen. Recomputing overwrote typed availability values, and normalizeExisting() re-spaced them ("9/21/7:32" became "09 / 21 / 07:32"), so repeated restores drifted. */const restoring=reason==='restore';if(result.sourceCount&&!restoring){set(/^(?:inbound|#\s*of\s*chats|avg\s*daily\s*chats)$/i,result.values.inbound,'v456-'+reason);set(/^(?:outbound|#\s*of\s*calls\s*made)$/i,result.values.outbound,'v456-'+reason);set(/^availability per shift/i,result.values.availability,'v456-'+reason)}if(!restoring)normalizeExisting();syncButton();window.syncAttendanceRatingsV453?.();window.__v456Last={reason,mode:mode(),calculated:result,at:new Date().toISOString()};return result}
+function apply(reason){const result=calculate();if(result.sourceCount){set(/^(?:inbound|#\s*of\s*chats|avg\s*daily\s*chats)$/i,result.values.inbound,'v456-'+reason);set(/^(?:outbound|#\s*of\s*calls\s*made)$/i,result.values.outbound,'v456-'+reason);set(/^availability per shift/i,result.values.availability,'v456-'+reason)}normalizeExisting();syncButton();window.syncAttendanceRatingsV453?.();window.__v456Last={reason,mode:mode(),calculated:result,at:new Date().toISOString()};return result}
 function syncButton(){const button=document.getElementById('sbs-aggregation-mode');if(!button)return;const daily=mode()==='daily-average';button.setAttribute('aria-pressed',String(daily));button.innerHTML=`<i class="fas fa-calculator" aria-hidden="true"></i> ${daily?'Use Monthly Totals':'Use Daily Averages'}`;button.title=daily?'Currently showing daily averages for Inbound and Outbound. Click for monthly totals.':'Currently showing monthly totals for Inbound and Outbound. Click for daily averages.'}
 function install(){const aggregation=window.__v416Aggregation,renderer=window.__v415KpiRenderer;if(!aggregation||aggregation.__v456Wrapped)return false;const oldRefresh=aggregation.refresh?.bind(aggregation),oldRestore=renderer?.restoreRows?.bind(renderer);aggregation.toggle=async()=>{sessionStorage.setItem(MODE_KEY,mode()==='daily-average'?'total':'daily-average');return apply('toggle')};aggregation.refresh=async()=>{const result=await oldRefresh?.();apply('refresh');return result};if(renderer&&oldRestore)renderer.restoreRows=async()=>{const result=await oldRestore();apply('restore');return result};aggregation.__v456Wrapped=true;apply('install');return true}
 function boot(){if(!install())setTimeout(boot,100)}
 window.applyKpiModeV456=apply;window.auditKpiModeV456=()=>({installed:!!window.__v416Aggregation?.__v456Wrapped,mode:mode(),button:clean(document.getElementById('sbs-aggregation-mode')?.textContent),last:window.__v456Last||null,values:rows().map(row=>({label:label(row),value:clean(input(row)?.value),source:input(row)?.dataset.currentSource||''}))});
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+})();
+
+
+/* ===== source-script: v461-kpi-renderer-bootstrap ===== */
+(()=>{'use strict';
+const grid=()=>document.querySelector('#page2-sbs-grid');
+const body=()=>grid()?.querySelector('tbody');
+const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
+let baseline=null;
+function cloneLiveRow(row){const clone=row.cloneNode(true),from=[...row.querySelectorAll('input,textarea,select')],to=[...clone.querySelectorAll('input,textarea,select')];from.forEach((el,i)=>{if(!to[i])return;to[i].value=el.value;if(el.tagName==='INPUT'||el.tagName==='TEXTAREA')to[i].setAttribute('value',el.value);if(el.tagName==='SELECT')[...to[i].options].forEach(o=>o.selected=o.value===el.value)});return clone}
+function captureBaseline(){const b=body();if(b&&!baseline)baseline=[...b.children].map(cloneLiveRow);return !!baseline}
+function notify(source){window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source}}));return{ok:true,source,rowCount:body()?.children.length||0}}
+function wire(row){const remove=row.querySelector('.sbs-remove-row,[data-action="remove-kpi"]');if(remove&&!remove.dataset.v461Wired){remove.dataset.v461Wired='true';remove.addEventListener('click',e=>{if(window.KpiTableApi)return;e.preventDefault();row.remove();notify('v461-remove')})}return row}
+function addManual(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');const key='manual-v461-'+Date.now();const row=document.createElement('tr');row.dataset.columnKey=key;row.dataset.manualKpi='true';row.innerHTML='<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" placeholder="KPI / Measure" aria-label="KPI or measure"></td><td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" placeholder="Previous value" aria-label="Previous value"></td><td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'"><option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option></select></td><td><input class="sbs-current-value" type="text" value="" placeholder="enter value..." data-value-key="'+key+'" autocomplete="off"></td><td><select class="sbs-current-rating" data-rating-key="current:'+key+'"><option value="">-</option><option value="EE">EE</option><option value="ME">ME</option><option value="BE">BE</option></select></td><td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+key+'" aria-label="Remove manual KPI row" title="Remove this row"><span class="sbs-remove-text">Remove</span></button></td>';b.appendChild(wire(row));row.querySelector('.sbs-kpi-label-input')?.focus();notify('v461-add-manual');return{ok:true,key,rowCount:b.children.length}}
+function restoreRows(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');if(!baseline)captureBaseline();b.replaceChildren(...baseline.map(r=>wire(cloneLiveRow(r))));window.__removedSideBySideKeys?.clear?.();return notify('v461-restore')}
+function refresh(){const b=body();if(!b)throw new Error('KPI table body is unavailable.');[...b.children].forEach(wire);return notify('v461-refresh')}
+function install(){if(!grid()||!body())return false;captureBaseline();const existing=window.__v415KpiRenderer||{};window.__v415KpiRenderer={refresh:typeof existing.refresh==='function'?existing.refresh.bind(existing):refresh,restoreRows:typeof existing.restoreRows==='function'?existing.restoreRows.bind(existing):restoreRows,addManual:typeof existing.addManual==='function'?existing.addManual.bind(existing):addManual,__v461Bootstrap:true};notify('v461-renderer-initialized');return true}
+let attempts=0;function start(){if(install())return;if(++attempts<240)setTimeout(start,25);else window.dispatchEvent(new CustomEvent('kpi-renderer-failed',{detail:{source:'v461',reason:'grid-unavailable'}}))}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
 
 
@@ -537,7 +296,7 @@ const boot=()=>{ensureSinglePreview();document.documentElement.dataset.controlle
 if(window.KpiRuntimeAuthorityV52422)return;
 const MODE_KEY='performanceReview.kpiAggregationMode.v399',MIGRATION_KEY='performanceReview.kpiModeDefault.v52412';
 const clean=v=>String(v??'').trim(),number=v=>{const raw=clean(v);if(raw==='')return null;const n=Number(raw.replace(/,/g,''));return Number.isFinite(n)?n:null},precise=n=>Math.round((n+Math.sign(n||1)*Number.EPSILON)*1e9)/1e9,format=n=>{const rounded=Math.round((n+Math.sign(n||1)*Number.EPSILON)*100)/100;return Number.isInteger(rounded)?String(rounded):String(rounded).replace(/\.0+$/,'')},isIncompleteNumeric=raw=>/^(?:[+-]|[+-]?\.|[+-]?\d+\.)$/.test(String(raw??'').trim()),isBlankNumeric=raw=>String(raw??'').trim()==='';
-const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')],key=row=>(row?.dataset?.columnKey||'').toLowerCase(),find=k=>rows().find(r=>key(r)===k||key(r).startsWith(k)),aggKey=row=>{const k=key(row);return k.startsWith('inbound')?'inbound':k.startsWith('outbound')?'outbound':''};
+const rows=()=>[...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')],key=row=>(row?.dataset?.columnKey||'').toLowerCase(),find=k=>rows().find(r=>key(r)===k||key(r).startsWith(k));
 function normalizeRows(){let created=0;for(const row of rows()){
  const cells=row.cells;if(cells?.[3]&&!cells[3].querySelector('.sbs-current-value')){let value=clean(cells[3].textContent);if(/^(?:—|-|enter value\.\.\.)$/i.test(value))value='';const input=document.createElement('input');input.type='text';input.className='sbs-current-value';input.value=value;input.setAttribute('value',value);input.placeholder='enter value...';input.autocomplete='off';input.dataset.valueKey=key(row);cells[3].replaceChildren(input);created++}
  for(const el of row.querySelectorAll('input,select,textarea')){el.disabled=false;el.readOnly=false;el.removeAttribute('disabled');el.removeAttribute('readonly');el.removeAttribute('aria-disabled');el.tabIndex=0}row.dataset.editable='true'}return created}
@@ -579,6 +338,9 @@ function seedInput(input,m=mode()){
  input.dataset.dailyValue=String(daily);input.dataset.monthlyValue=String(monthly);input.dataset.aggregationMode=m;input.dataset.lastValidValue=raw;
  return{ok:true,daily,monthly};
 }
+function seedFromDisplayed(m){
+ for(const k of ['inbound','outbound']){const input=current(find(k));if(input)seedInput(input,m)}
+}
 function ensureInitialDatasets(){const days=daysWorked();for(const k of ['inbound','outbound']){const input=current(find(k));if(!input)continue;if(number(input.dataset.dailyValue)!==null&&number(input.dataset.monthlyValue)!==null)continue;const shown=number(input.value);if(shown===null)continue;input.dataset.monthlyValue=String(precise(shown));input.dataset.dailyValue=String(precise(shown/days));input.dataset.aggregationMode='source-total';input.dataset.kpiDatasetsInitialized='true'}}
 function normalizeDecimalInput(input){
  const raw=String(input?.value??'');
@@ -590,53 +352,18 @@ function normalizeDecimalInput(input){
 }
 function paint(next,reason='apply'){normalizeRows();const days=daysWorked();for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;let daily=number(el.dataset.dailyValue),monthly=number(el.dataset.monthlyValue);if(daily===null||monthly===null){ensureInitialDatasets();daily=number(el.dataset.dailyValue);monthly=number(el.dataset.monthlyValue)}if(daily===null||monthly===null)continue;el.value=format(next==='total'?monthly:daily);el.setAttribute('value',el.value);el.dataset.aggregationMode=next}
  sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const total=next==='total';b.disabled=false;b.setAttribute('aria-pressed',String(total));b.innerHTML=`<i class="fas fa-calculator" aria-hidden="true"></i> ${total?'Use Daily Averages':'Use Monthly Totals'}`;b.title=total?'Showing Monthly Totals. Click to use Daily Averages.':'Showing Daily Averages. Click to use Monthly Totals.'}colorAll();window.KpiPageFamilyV5243?.sync?.();window.dispatchEvent(new CustomEvent('kpi-aggregation-mode-changed',{detail:{mode:next,daysWorked:days,reason}}));return{mode:next,daysWorked:days}}
-function captureActive(){normalizeRows();ensureInitialDatasets();const activeMode=mode();return{mode:activeMode,daysWorked:daysWorked()}}
+function captureActive(){normalizeRows();ensureInitialDatasets();const activeMode=mode();seedFromDisplayed(activeMode);return{mode:activeMode,daysWorked:daysWorked()}}
 function toggle(){captureActive();return paint(mode()==='total'?'daily-average':'total','toggle')}
-const removedRowState=new Map();
-function captureRemovedRow(row){
- const controls=[...row.querySelectorAll('input,select,textarea')].map(el=>({value:el.value,className:el.className,style:el.getAttribute('style')||'',dataset:{...el.dataset}}));
- if(controls.length)removedRowState.set(key(row),{controls,className:row.className,style:row.getAttribute('style')||'',dataset:{...row.dataset}});
-}
-function hydrateRemovedRow(row){
- const saved=removedRowState.get(key(row)),controls=[...row.querySelectorAll('input,select,textarea')];
- if(!saved||!controls.length)return false;
- row.className=saved.className;if(saved.style)row.setAttribute('style',saved.style);for(const name of Object.keys(saved.dataset))row.dataset[name]=saved.dataset[name];
- saved.controls.forEach((state,index)=>{const el=controls[index];if(!el)return;el.value=state.value;if(el.matches('input,textarea'))el.setAttribute('value',state.value);el.className=state.className;if(state.style)el.setAttribute('style',state.style);for(const name of Object.keys(state.dataset))el.dataset[name]=state.dataset[name]});
- removedRowState.delete(key(row));
- return true;
-}
-function removeRow(row){if(!row||!row.isConnected)return{ok:false,reason:'row-unavailable'};const k=key(row);captureRemovedRow(row);window.__removedSideBySideKeys?.add?.(k);row.remove();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v52412-remove',removedKey:k}}));return{ok:true,key:k,rowCount:rows().length,restoring}}
+function removeRow(row){if(!row||!row.isConnected)return{ok:false,reason:'row-unavailable'};const k=key(row);window.__removedSideBySideKeys?.add?.(k);row.remove();window.dispatchEvent(new CustomEvent('kpi-table-ready',{detail:{source:'v52412-remove',removedKey:k}}));return{ok:true,key:k,rowCount:rows().length,restoring}}
 let restoring=false;
-function restoreRows(){
- const activeMode=mode(),renderer=window.__v415KpiRenderer,body=document.querySelector('#page2-sbs-grid tbody');
- if(!renderer?.restoreRows||!body)return{ok:false,reason:'renderer-unavailable'};
- // v524.98: restore only puts back the rows the user removed. Rebuilding the whole body wiped
- // typed values, rating paint and the data-* formatting markers on rows that never left, so the
- // rows already on screen are kept exactly as they are.
- const before=[...body.children],keep=new Map(before.map(row=>[key(row),row]));
- // v524.101: hold the exact text and formatting of every row that stays on screen. The rebuild
- // rewrites cells from the parsed data, which reformats what the reviewer already sees ("9/21/7:32"
- // came back as "09 / 21 / 07:32", blank cells came back as "—") and made repeated restores drift.
- const held=new Map(before.map(row=>[row,[...row.querySelectorAll('input,select,textarea')].map(el=>({value:el.value,dataset:{...el.dataset}}))]));
- const reapplyHeld=()=>{for(const [row,states] of held){if(!row.isConnected)continue;const controls=[...row.querySelectorAll('input,select,textarea')];states.forEach((state,index)=>{const el=controls[index];if(!el)return;if(el.value!==state.value){el.value=state.value;if(el.matches('input,textarea'))el.setAttribute('value',state.value)}for(const name of Object.keys(state.dataset))if(el.dataset[name]!==state.dataset[name])el.dataset[name]=state.dataset[name]})}};
- restoring=true;
- try{
-  const result=renderer.restoreRows();normalizeRows();
-  const kept=new Set(),ordered=[...body.children].map(row=>{const existing=keep.get(key(row));if(existing&&!kept.has(existing)){kept.add(existing);return existing}hydrateRemovedRow(row);return row});
-  let index=0;for(const row of before){if(kept.has(row)){index++;continue}ordered.splice(Math.min(index,ordered.length),0,row);index++}
-  body.replaceChildren(...ordered);
-  paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();
-  reapplyHeld();
-  return{ok:true,mode:activeMode,rowCount:rows().length,result};
- }finally{queueMicrotask(()=>{restoring=false})}
-}
+function snapshotRows(){return new Map(rows().map(row=>[key(row),{previousValue:row.querySelector('.sbs-parsed-value,.sbs-parsed-value-input')?.value||'',previousRating:row.querySelector('.sbs-parsed-rating,.sbs-previous-rating')?.value||'',currentValue:current(row)?.value||'',currentRating:row.querySelector('.sbs-current-rating')?.value||'',daily:current(row)?.dataset.dailyValue||'',monthly:current(row)?.dataset.monthlyValue||''}]))}
+function restoreSnapshot(snapshot){normalizeRows();for(const row of rows()){const state=snapshot.get(key(row));if(!state)continue;const previousValue=row.querySelector('.sbs-parsed-value,.sbs-parsed-value-input'),previousRating=row.querySelector('.sbs-parsed-rating,.sbs-previous-rating'),currentValue=current(row),currentRating=row.querySelector('.sbs-current-rating');if(previousValue)previousValue.value=state.previousValue;if(previousRating){previousRating.value=state.previousRating;colorRating(previousRating)}if(currentValue){currentValue.value=state.currentValue;currentValue.setAttribute('value',state.currentValue);if(state.daily)currentValue.dataset.dailyValue=state.daily;if(state.monthly)currentValue.dataset.monthlyValue=state.monthly}if(currentRating){currentRating.value=state.currentRating;colorRating(currentRating)}}}
+function restoreRows(){const snapshot=snapshotRows(),activeMode=mode(),renderer=window.__v415KpiRenderer;if(!renderer?.restoreRows)return{ok:false,reason:'renderer-unavailable'};restoring=true;try{const result=renderer.restoreRows();normalizeRows();restoreSnapshot(snapshot);paint(activeMode,'restore');colorAll();syncWorkingDaysPresent();formatPreview();return{ok:true,mode:activeMode,rowCount:rows().length,result}}finally{queueMicrotask(()=>{restoring=false})}}
 function initialize(reason='initialize'){normalizeRows();syncWorkingDaysPresent();const prior=mode();if(restoring){colorAll();formatPreview();return getState()}ensureInitialDatasets();if(!sessionStorage.getItem(MIGRATION_KEY)){sessionStorage.setItem(MODE_KEY,'daily-average');sessionStorage.setItem(MIGRATION_KEY,'done');paint('daily-average','migration')}else{paint(prior,reason)}colorAll();syncWorkingDaysPresent();formatPreview();return getState()}
 function getState(){return{mode:mode(),daysWorked:daysWorked(),editable:rows().every(r=>[...r.querySelectorAll('input,select,textarea')].every(x=>!x.disabled&&!x.readOnly)),values:Object.fromEntries(['inbound','outbound'].map(k=>[k,current(find(k))?.value||''])),rowCount:rows().length}}
-// Rating persistence and styling are owned by the consolidated core handler (v524.86).
-// The v94 page-2 field guard stops input/change/focusout at document capture, so these listen on
-// window capture to still see edits to the inbound/outbound fields as they are typed.
-window.addEventListener('input',e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const row=el.closest('tr'),k=key(row);if(aggKey(row))seedInput(el,mode());if(k.startsWith('availability per shift')){syncWorkingDaysPresent();formatPreview()}},true);
-for(const eventName of ['change','focusout'])window.addEventListener(eventName,e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const row=el.closest('tr'),k=key(row);if(aggKey(row))normalizeDecimalInput(el)},true);
+document.addEventListener('change',e=>{const select=e.target.closest?.('#page2-sbs-grid .sbs-previous-rating,#page2-sbs-grid .sbs-current-rating,#page2-sbs-grid select[data-rating-key]');if(select)colorRating(select)},true);
+document.addEventListener('input',e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const k=key(el.closest('tr'));if(k==='inbound'||k==='outbound')seedInput(el,mode());if(k.startsWith('availability per shift')){syncWorkingDaysPresent();formatPreview()}},true);
+for(const eventName of ['change','focusout'])document.addEventListener(eventName,e=>{const el=e.target.closest?.('#page2-sbs-grid .sbs-current-value');if(!el)return;const k=key(el.closest('tr'));if(k==='inbound'||k==='outbound')normalizeDecimalInput(el)},true);
 for(const eventName of ['kpi-table-ready','kpi-refresh-complete','workflow-panel-changed','page2-opened'])window.addEventListener(eventName,()=>requestAnimationFrame(()=>initialize(eventName)),true);
 window.KPIObserverHub?.subscribe?.('v52414-kpi-normalize',records=>{if(restoring)return;const relevant=records.some(record=>record.type==='event'||record.type==='childList');if(relevant)requestAnimationFrame(()=>initialize('observer-hub'))},records=>records.some(record=>record.type==='event'||record.type==='childList'));
 for(const eventName of ['page3-rendered','page3-preview-updated','review-data-loaded'])window.addEventListener(eventName,()=>requestAnimationFrame(formatPreview),true);
