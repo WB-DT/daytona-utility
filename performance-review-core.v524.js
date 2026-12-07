@@ -5017,7 +5017,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
    const text=String(raw||'').replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ');
    const hit=/Opportunities\s+Last\s+Month\s*:?/i.exec(text);if(!hit)return'';
    let value=text.slice(hit.index+hit[0].length);
-   const stop=value.search(/(?:^|\n)\s*(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i);
+   const stop=value.search(/(?:^|\n)\s*(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|(?:SMART\s+)?Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i);
    if(stop>=0)value=value.slice(0,stop);
    return value.replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^[-–—:\s]+/,'').trim();
  }
@@ -5035,7 +5035,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
          const parts=sameLine?[sameLine]:[];
          for(let oi=start+1;oi<texts.length;oi++){
            const ot=clean(texts[oi]);
-           if(/^(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i.test(ot))break;
+           if(/^(?:Opportunities\s+(?:This\s+Month|for\s+This\s+Year)|Best\s+Practices(?:\s+and\s+Tips)?|(?:SMART\s+)?Action\s+Plan|SMART\s+Plan|Agent[’']?s\s+Voice|Statement\s+of\s+Understanding)\s*:?/i.test(ot))break;
            if(ot)parts.push(ot);
          }
          const candidate=parts.join('\n').replace(/^[-–—:\s]+/,'').trim();
@@ -8598,9 +8598,9 @@ if(window.__v98CompactPreviousReviewMemory)return;window.__v98CompactPreviousRev
 var lastFile='';
 function clean(v){return String(v==null?'':v).replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim();}
 function compact(result){if(!result||typeof result!=='object')return null;var opp=clean(result.opportunitiesLastMonth||result.opportunities||'');return{text:clean(result.text||''),cells:Array.isArray(result.cells)?result.cells.slice():[],periods:Array.isArray(result.periods)?result.periods.map(function(p){return{heading:p.heading,page:p.page,pairs:Array.isArray(p.pairs)?p.pairs.slice():[]};}):[],opportunitiesLastMonth:opp,opportunities:opp};}
-function applyOpportunity(value){value=clean(value);if(value.length<20)return false;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.readOnly=true;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;return true;}
+var pendingOpportunity='';function applyOpportunity(value){value=clean(value);if(value.length<20)return false;pendingOpportunity=value;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.setAttribute('value',value);box.readOnly=true;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';box.dispatchEvent(new Event('input',{bubbles:true}));box.dispatchEvent(new Event('change',{bubbles:true}));window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;return true;}
 function finish(){
- var source=window.__lastCellParseResult||window.__lastEomParseResult;var small=compact(source);if(small){window.__lastCellParseResult=small;window.__lastEomParseResult=small;applyOpportunity(small.opportunitiesLastMonth);}
+ var cell=window.__lastCellParseResult,eom=window.__lastEomParseResult,cellOpp=clean(cell&&(cell.opportunitiesLastMonth||cell.opportunities)),eomOpp=clean(eom&&(eom.opportunitiesLastMonth||eom.opportunities));var source=eomOpp&&!cellOpp?eom:(cell||eom);var small=compact(source);if(small){window.__lastCellParseResult=small;window.__lastEomParseResult=small;applyOpportunity(small.opportunitiesLastMonth);}
  /* Remove duplicate large parsed-review aliases after the authoritative snapshot exists. */
  window.lastParsedPreviousReview=null;window.previousReviewData=null;window.parsedPreviousReview=null;
  if(window.previousReviewSnapshot&&typeof window.previousReviewSnapshot==='object'){
@@ -8609,8 +8609,8 @@ function finish(){
  document.documentElement.dataset.previousReviewMemory='compact-v98';
 }
 window.addEventListener('previous-review-file-processed',finish);
-window.addEventListener('previous-review-parsed',function(e){var d=e&&e.detail;if(d&&d.fileName&&d.fileName===lastFile)return;lastFile=d&&d.fileName||'';if(d&&d.opportunities)applyOpportunity(d.opportunities);queueMicrotask(finish);});
-window.compactPreviousReviewMemoryV98=finish;
+window.addEventListener('previous-review-parsed',function(e){var d=e&&e.detail;if(d&&d.fileName&&d.fileName===lastFile){if(d.opportunitiesLastMonth||d.opportunities)applyOpportunity(d.opportunitiesLastMonth||d.opportunities);return;}lastFile=d&&d.fileName||'';if(d&&(d.opportunitiesLastMonth||d.opportunities))applyOpportunity(d.opportunitiesLastMonth||d.opportunities);queueMicrotask(finish);});
+['page2-opened','workflow-panel-changed','DOMContentLoaded'].forEach(function(n){window.addEventListener(n,function(){if(pendingOpportunity)applyOpportunity(pendingOpportunity);},true);});window.compactPreviousReviewMemoryV98=finish;
 })();
 
 
@@ -9456,7 +9456,7 @@ document.addEventListener('click',e=>{if(e.target.closest('header'))setTimeout(c
  function fmt(v){var n=Number(v);return Number.isFinite(n)?n.toFixed(2):'0.00'}
  function setControl(node,value){if(!node)return false;if('value'in node)node.value=value;else node.textContent=value;node.dispatchEvent(new Event('input',{bubbles:true}));node.dispatchEvent(new Event('change',{bubbles:true}));return true}
  function syncKpi(label,value){var target=label.toLowerCase(),count=0;document.querySelectorAll('#month-kpi-body .exact-kpi-row,#page2-sbs-grid tbody tr,#unified-page3-kpi-editor tr').forEach(function(row){var name=clean(row.querySelector('.exact-kpi-name-editor,.exact-kpi-name,.sbs-kpi-label-input,.sbs-kpi-label,[data-kpi-label]')?.value||row.querySelector('.exact-kpi-name-editor,.exact-kpi-name,.sbs-kpi-label-input,.sbs-kpi-label,[data-kpi-label]')?.textContent);if(name.toLowerCase()!==target)return;var card=row.querySelector('[data-current-month=true]')||row;var control=card.querySelector('.exact-kpi-value,.sbs-current-value,input[data-current-value],input[data-kpi-value]');if(setControl(control,value))count++});return count}
- function sync(){var m=metrics();var days=Number.isFinite(Number(m.daysWorked))?Number(m.daysWorked):Number(m.daysPresent)||0;var avg=Number.isFinite(Number(m.averageHours))?Number(m.averageHours):Number(m.averageHoursWorked)||0;/* v524.109: Availability Per Shift is the sole rendered availability KPI. Keep days/average values for diagnostics and DOCX refresh, but do not write legacy standalone Days Worked or Average Hours KPI rows. */window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;window.__reviewDocxFileName='';if(typeof window.refreshDocxPage3Preview==='function')window.refreshDocxPage3Preview();window.__v307LastSync={daysWorked:days,averageHours:avg,loginRows:(window.__latestDataverseDailyData?.rawLoginRows||window.__latestDataverseDailyData?.loginRows||window.pbiCache?.loginData||[]).length,avayaRows:(window.__latestDataverseDailyData?.rawAvayaRows||window.__latestDataverseDailyData?.avayaRows||window.pbiCache?.avayaData||[]).length,syncedAt:new Date().toISOString()};return window.__v307LastSync}
+ function sync(){var m=metrics();var days=Number.isFinite(Number(m.daysWorked))?Number(m.daysWorked):Number(m.daysPresent)||0;var avg=Number.isFinite(Number(m.averageHours))?Number(m.averageHours):Number(m.averageHoursWorked)||0;/* Availability Per Shift owns these combined values; suppress legacy standalone KPI writes. */window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;window.__reviewDocxFileName='';if(typeof window.refreshDocxPage3Preview==='function')window.refreshDocxPage3Preview();window.__v307LastSync={daysWorked:days,averageHours:avg,loginRows:(window.__latestDataverseDailyData?.rawLoginRows||window.__latestDataverseDailyData?.loginRows||window.pbiCache?.loginData||[]).length,avayaRows:(window.__latestDataverseDailyData?.rawAvayaRows||window.__latestDataverseDailyData?.avayaRows||window.pbiCache?.avayaData||[]).length,syncedAt:new Date().toISOString()};return window.__v307LastSync}
  window.syncDataverseDocxContent=sync;['pbi-flow-data-loaded','dataverse-daily-data-loaded','dataverse-current-month-kpis-applied','page3-rendered'].forEach(function(n){window.addEventListener(n,function(){setTimeout(sync,0)},true)});document.addEventListener('click',function(e){if(e.target?.closest?.('#btn-export-review-docx,#btn-export-review-docx-top,#btn-save-completed-review-v18,#btn-submit-final'))sync()},true);
 })();
 
