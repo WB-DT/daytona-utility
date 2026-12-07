@@ -9,18 +9,16 @@ window.getOpportunitiesLastMonthV52518 = window.getOpportunitiesLastMonthV52518 
   const value = box ? box.value : (window.previousReviewSnapshot?.opportunities || window.previousReviewOpportunitiesLastMonth || '');
   return String(value ?? '').replace(/\r\n?/g, '\n').trim();
 };
-/* Preserve Page 2 paragraph structure in every HTML-to-DOCX route. A blank
-   line starts a new Word paragraph; a single line break remains a <br>. */
-window.narrativeHtmlV52518 = window.narrativeHtmlV52518 || function(value){
+/* v525.19: preserve Page 2 paragraphs in every HTML-to-DOCX route.
+   contenteditable emits one newline for Enter-created blocks, so every run of
+   newlines is a paragraph boundary. Do not wait for a blank line. */
+window.narrativeHtmlV52518 = function(value){
   const clean = String(value ?? '').replace(/\r\n?/g, '\n').trim();
   if(!clean) return '&nbsp;';
-  const escape = typeof window.escapeHtmlSafe === 'function'
-    ? window.escapeHtmlSafe
-    : function(text){return String(text ?? '').replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];});};
-  return clean.split(/\n{2,}/).map(function(paragraph){
-    const lines = paragraph.split('\n').map(escape).join('<br>');
-    return '<p class="review-narrative-paragraph" style="margin:0 0 8pt;line-height:1.25;white-space:normal;">' + lines + '</p>';
-  }).join('');
+  const escape = function(text){return String(text ?? '').replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];});};
+  return clean.split(/\n+/).map(function(paragraph){
+    return '<p class="review-narrative-paragraph" style="margin:0 0 8pt;line-height:1.25;white-space:normal;">' + escape(paragraph.trim()) + '</p>';
+  }).filter(function(html){return !/>\s*<\/p>$/.test(html);}).join('');
 };
 
 /* v524.2: one observer authority for all KPI DOM changes. */
