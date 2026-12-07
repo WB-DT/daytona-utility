@@ -1333,6 +1333,178 @@ function normalizeMatchId(value) {
   const v = String(value ?? "").trim().toUpperCase();
   return v || null;
 }
+
+function uniqueBy(items, keyFn) {
+  // Deduplication is intentionally disabled. Every source row remains visible.
+  return Array.isArray(items) ? [...items] : [];
+}
+function extractGroupWithTag(wfNotes) {
+  const m = String(wfNotes || "").match(/\[GroupWith:(\d{4}-\d{2}-\d{2})\]/i);
+  return m ? m[1] : "";
+}
+function extractCancelledDatesTag(wfNotes) {
+  const m = String(wfNotes || "").match(/\[(?:SkipDates|CancelledDates):([0-9,-]+)\]/i);
+  return m ? m[1].split(",").map(s => s.trim()).filter(validCalendarIso) : [];
+}
+function stripGroupWithTag(wfNotes) {
+  return String(wfNotes || "")
+    .replace(/\s*\[GroupWith:\d{4}-\d{2}-\d{2}\]/gi, "")
+    .replace(/\s*\[(?:SkipDates|CancelledDates):[0-9,-]+\]/gi, "")
+    .trim();
+}
+function injectGroupWithTag(wfNotes, groupDate) {
+  const clean = stripGroupWithTag(wfNotes);
+  if (!groupDate) return clean;
+  return clean ? `${clean}\n[GroupWith:${groupDate}]` : `[GroupWith:${groupDate}]`;
+}
+function injectCancelledDatesTag(wfNotes, cancelledDates) {
+  const clean = String(wfNotes || "").replace(/\s*\[(?:SkipDates|CancelledDates):[0-9,-]+\]/gi, "").trim();
+  const valid = [...new Set((cancelledDates || []).filter(validCalendarIso))].sort();
+  if (!valid.length) return clean;
+  return clean ? `${clean}\n[SkipDates:${valid.join(",")}]` : `[SkipDates:${valid.join(",")}]`;
+}
+function currentDataRange() {
+  const [from, to] = range();
+  return from <= to ? [from, to] : [to, from];
+}
+function csrAttendanceSnapshot(row){
+  const fields=[
+    ["CSRAttendanceTrackerId",row.cr714_csrattendancetrackerid],
+    ["ID",row.cr714_id],
+    ["EmployeeName",row.cr714_employeename],
+    ["StartDate",row.cr714_startdate?String(row.cr714_startdate).slice(0,10):""],
+    ["EndDate",row.cr714_enddate?String(row.cr714_enddate).slice(0,10):""],
+    ["TypeOfLeave",row.cr714_typeofleave],
+    ["Occurrence",occurrenceNumber(row.cr714_occurrence)??0],
+    ["Notes",row.cr714_notes]
+  ];
+  return fields.map(([key,value])=>`${key}=${pipeValue(value)}`).join("|");
+}
+async function fillBlankCsrTrackerSnapshotsInBackground({api,timeSelect,headers,incremental,todayIso}){
+  if(blankTrackerBackfillInFlight)return;blankTrackerBackfillInFlight=true;
+  const errors=[],unmatched=[];let updated=0,processed=0;
+  try{
+    const blankFilterParts=[`(startswith(cr714_id,'M') or startswith(cr714_id,'A'))`,`(cr714_csrattendancetracker eq null or cr714_csrattendancetracker eq '')`,`startswith(cr714_managerapproval,'Approved')`,`(cr714_cancelledrequest eq false or cr714_cancelledrequest eq null)`];
+    if(incremental)blankFilterParts.push(`modifiedon ge ${odataDateTimeStart(todayIso)} and modifiedon le ${odataDateTimeEnd(todayIso)}`);
+    const blankUrl=`${api}/${TABLE_TIMEOFF}?$select=${timeSelect}&$filter=${encodeURIComponent(blankFilterParts.join(' and '))}&$orderby=modifiedon desc`;
+    updateTrackerFillNotice({state:'running',message:'Checking approved M/A rows with blank CSR tracker values...'});
+    const blankRows=await fetchAllOData(blankUrl,headers);
+    updateTrackerFillNotice({state:'running',processed:0,total:blankRows.length,updated:0,message:blankRows.length?`Tracker fill <b>0/${blankRows.length}</b> · starting`:'No approved blank M/A tracker values found'});
+    for(const row of blankRows){
+      if(String(row.cr714_csrattendancetracker??'').trim()){processed++;continue;}
+      if(!isApprovedTimeOffRow(row)){unmatched.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Skipped',reason:'Manager approval is not approved'});processed++;continue;}
+      const built=csrSnapshotFromApprovedTimeOff(row);
+      if(!built.snapshot){unmatched.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Skipped',reason:built.reason});processed++;continue;}
+      try{
+        await dataversePatch(TABLE_TIMEOFF,row.cr714_timeoff_2id,{cr714_csrattendancetracker:built.snapshot},'Approved Time Off CSR tracker backfill');
+        row.cr714_csrattendancetracker=built.snapshot;updated++;
+        (S.records||[]).filter(r=>String(r.dvId||'')===String(row.cr714_timeoff_2id||'')).forEach(r=>r.csrAttendanceTracker=built.snapshot);
+        const parsed=parseCsrTrackerSnapshot(built.snapshot,row,updated);
+        if(parsed){S.csrAttendanceRows=(S.csrAttendanceRows||[]).filter(existing=>String(existing._timeOffId||'')!==String(row.cr714_timeoff_2id||''));S.csrAttendanceRows.push(parsed);}
+      }catch(error){errors.push({employeeName:row.cr714_name||'',requestId:row.cr714_id||'',startDate:appDateOnly(row.cr714_startdate),action:'Update',reason:error?.message||String(error)});}
+      processed++;updateTrackerFillNotice({processed,total:blankRows.length,updated,skipped:unmatched.length,errors:errors.length});
+      if(processed%25===0)await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    const report={created:0,updated,failed:errors.length,unmatched,errors,processed:blankRows.length,createdRows:[],completedAt:new Date().toISOString(),mode:'approved M/A blank-only CSR snapshot fill'};
+    S.settings.lastCsrReconcile=`${new Date().toLocaleString()} · approved M/A blank fill ${updated}, errors ${errors.length}, skipped ${unmatched.length}`;S.settings.csrReconciliationReport=report;
+    save();updateReconciliationBadge();updateSyncStatusIndicator();if(UI.tab==='csrAttendance')render();
+    updateTrackerFillNotice({state:'complete',processed:blankRows.length,total:blankRows.length,updated,skipped:unmatched.length,errors:errors.length,message:blankRows.length?`Tracker fill complete · <b>${updated}</b> approved M/A row(s) filled${unmatched.length?` · ${unmatched.length} skipped`:''}${errors.length?` · ${errors.length} errors`:''}`:'Tracker fill complete · no approved blank M/A values found'});
+  }catch(error){updateTrackerFillNotice({state:'error',processed,total:0,updated,skipped:unmatched.length,errors:errors.length+1,message:'Tracker fill paused · background error'});console.warn('Approved M/A CSR tracker background fill failed without blocking the app',error);S.settings.lastCsrReconcile=`${new Date().toLocaleString()} · approved M/A background fill failed: ${error?.message||String(error)}`;save();}
+  finally{blankTrackerBackfillInFlight=false;}
+}
+function csrRowsFromTimeOffSnapshots(timeRows){
+  return (timeRows||[])
+    .map((timeRow,index)=>parseCsrTrackerSnapshot(timeRow?.cr714_csrattendancetracker,timeRow,index))
+    .filter(row=>row&&String(row.cr714_csrattendancetrackerid||"").trim());
+}
+function mergeNightShiftScheduleRows(rows){
+  const norm=value=>String(value||"").trim().toLowerCase().replace(/\s+/g," ");
+  const sourceRows=(rows||[]).filter(row=>appDateOnly(row?.cr714_date)&&String(row?.cr714_manageronduty||row?.cr714_manageremail||"").trim());
+  const sourceKeys=new Set();
+  sourceRows.forEach(row=>{
+    const date=appDateOnly(row.cr714_date),email=String(row.cr714_manageremail||"").trim().toLowerCase(),suppliedName=String(row.cr714_manageronduty||"").trim();
+    const employee=(S.employees||[]).find(e=>(email&&norm(e.email)===email)||(suppliedName&&norm(e.name)===norm(suppliedName)));
+    const name=suppliedName||employee?.name||email,empId=employee?.id||email||`NSM-${norm(name).replace(/[^a-z0-9]+/g,"-")}`,key=`${date}|${norm(email||name)}`;
+    if(sourceKeys.has(key))return;sourceKeys.add(key);
+    const duplicate=(S.records||[]).some(record=>{if(record.date!==date||record.cancelled||scheduleEmailBucket(record)!=="Night Manager")return false;const e=emp(record.empId)||{};return (email&&norm(e.email||record.managerEmail)===email)||norm(e.name||record.managerName||record.empId)===norm(name);});
+    if(duplicate)return;
+    if(!employee&&!(S.employees||[]).some(e=>e.id===empId))S.employees.push({id:empId,name,email,dept:"Management",title:"Night Shift Manager",status:"Active",shift:"Night"});
+    S.records.push({rid:`NSM-${String(row.cr714_night_shift_scheduleid||key).replace(/[{}]/g,"")}`,dvId:String(row.cr714_night_shift_scheduleid||"").replace(/[{}]/g,""),empId,date,type:"Night Shift Manager",hours:0,occurrence:0,notes:"Night Shift Manager coverage",wfNotes:"Night Shift Manager coverage",mgrNotes:"",managerName:name,managerEmail:email,source:"night-shift-schedule",cancelled:false});
+  });
+}
+/* Restored shared runtime helpers */
+function format12Hour(value){const text=String(value||"").trim(),match=text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);if(!match)return text;let hour=Number(match[1]);if(!Number.isFinite(hour)||hour>23)return text;const suffix=hour>=12?"PM":"AM";hour=hour%12||12;return hour+":"+match[2]+(match[3]?":"+match[3]:"")+" "+suffix;}
+function muDayModal(date){const rows=(S.makeups||[]).filter(item=>(item.date||item.dateMissed)===date);const content=rows.length?rows.map(item=>"<button class=\"btn ghost\" data-open-makeup=\""+esc(item.mid||item.rid||"")+"\">"+esc(emp(item.empId)?.name||item.empId||"Unknown employee")+" · "+esc(item.startTime||"")+"-"+esc(item.endTime||"")+"</button>").join(""):"<div class=\"small muted\">No make-up entries are scheduled for "+fmt(date)+".</div>";openModal("<h2>Make-Up Time · "+fmt(date)+"</h2><div class=\"stack\">"+content+"</div><div class=\"row\" style=\"margin-top:14px\"><button class=\"btn\" id=\"muDayAdd\">Add Make-Up Time</button><button class=\"btn ghost\" onclick=\"closeModal()\">Close</button></div>","Make-Up Time");document.querySelectorAll("[data-open-makeup]").forEach(button=>button.onclick=()=>makeupModal(button.dataset.openMakeup));const add=document.getElementById("muDayAdd");if(add)add.onclick=()=>makeupModal(null,date);}
+let selectedNewEntryField=null;
+
+function pipeValue(value){return String(value??"").replace(/\|/g,"/").replace(/[\r\n]+/g," ").trim();}
+let blankTrackerBackfillInFlight=false;
+function updateTrackerFillNotice({state='running',processed=0,total=0,updated=0,skipped=0,errors=0,message=''}){
+  bindTrackerFillNoticeDismiss();
+  const notice=document.getElementById('trackerFillNotice'),copy=document.getElementById('trackerFillCopy'),meter=document.getElementById('trackerFillMeter');
+  if(!notice||!copy||!meter)return;
+  const percent=total?Math.min(100,Math.round((processed/total)*100)):0;
+  notice.dataset.visible='true';notice.dataset.state=state;meter.style.width=`${percent}%`;
+  copy.innerHTML=message||`Tracker fill <b>${processed}/${total}</b> · filled ${updated}${skipped?` · skipped ${skipped}`:''}${errors?` · errors ${errors}`:''}`;
+  notice.title=`Processed ${processed} of ${total}; filled ${updated}; skipped ${skipped}; errors ${errors}`;
+}
+function isApprovedTimeOffRow(row){return /^approved\b/i.test(String(row?.cr714_managerapproval||"").trim());}
+function csrSnapshotFromApprovedTimeOff(row){
+  const choice=chooseTimeOffNativeDates(row),start=choice.start||"",end=choice.end||start;
+  if(!start||!end)return {snapshot:"",reason:"Approved row has no resolvable start/end date"};
+  const trackerId=String(row?.cr714_timeoff_2id||"").replace(/[{}]/g,"").trim();
+  if(!trackerId)return {snapshot:"",reason:"Approved row has no Time Off GUID"};
+  const notes=String(row?.cr714_approvalnotes||row?.cr714_requestnotes||row?.cr714_wfnotes||"").trim();
+  const fields=[["CSRAttendanceTrackerId",trackerId],["ID",row?.cr714_id],["EmployeeName",row?.cr714_name],["StartDate",start],["EndDate",end],["TypeOfLeave",row?.cr714_leavetype],["Occurrence",approvalOccurrence(row)],["Notes",notes]];
+  return {snapshot:fields.map(([key,value])=>`${key}=${pipeValue(value)}`).join("|"),reason:""};
+}
+function parseCsrTrackerSnapshot(snapshot,timeRow,index){
+  const raw=String(snapshot||"").trim();
+  if(!raw)return null;
+  const values={};raw.split("|").forEach(part=>{const at=part.indexOf("=");if(at>0)values[part.slice(0,at).trim()]=part.slice(at+1).trim();});
+  const recognized=values.CSRAttendanceTrackerId||values.ID||values.EmployeeName||values.StartDate||values.EndDate||values.TypeOfLeave||values.Notes;
+  if(!recognized)return null;
+  const start=appDateOnly(values.StartDate)||appDateOnly(timeRow?.cr714_startdate);
+  const end=appDateOnly(values.EndDate)||appDateOnly(timeRow?.cr714_enddate)||start;
+  return {
+    cr714_csrattendancetrackerid:values.CSRAttendanceTrackerId||`snapshot-${timeRow?.cr714_timeoff_2id||index}`,
+    cr714_id:values.ID||timeRow?.cr714_id||"",
+    cr714_employeename:values.EmployeeName||timeRow?.cr714_name||"",
+    cr714_startdate:start?`${start}T00:00:00Z`:"",
+    cr714_enddate:end?`${end}T00:00:00Z`:"",
+    cr714_typeofleave:values.TypeOfLeave||timeRow?.cr714_leavetype||"",
+    cr714_notes:values.Notes||"",
+    cr714_occurrence:values.Occurrence||timeRow?.cr714_occurrence||"",
+    createdon:timeRow?.createdon||"",
+    _snapshotSource:true,_timeOffId:timeRow?.cr714_timeoff_2id||""
+  };
+}
+function approvalOccurrence(row){
+  const explicit=occurrenceNumber(row?.cr714_occurrence);if(explicit!==null)return explicit;
+  const approval=String(row?.cr714_managerapproval||"").toLowerCase();
+  return /\boccurrence\b/.test(approval)&&!/\bno\s+occurr?ence\b/.test(approval)&&!/\bno\s+occurance\b/.test(approval)?1:0;
+}
+function bindTrackerFillNoticeDismiss(){
+  const button=document.getElementById('trackerFillDismiss'),notice=document.getElementById('trackerFillNotice');
+  if(!button||!notice||button.dataset.bound==='true')return;
+  button.dataset.bound='true';
+  button.addEventListener('click',()=>{notice.dataset.visible='false';});
+}
+function occurrenceNumber(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const text = String(value).trim().toLowerCase().replace(/[.!]+$/g, "").trim();
+  if (!text) return null;
+  if (["true", "yes", "y", "1"].includes(text)) return 1;
+  if (["false", "no", "n", "0"].includes(text)) return 0;
+  const numeric = Number(text);
+  if (Number.isFinite(numeric)) return numeric;
+  const match = text.match(/(?:occ(?:urrence)?\s*[:=-]?\s*)?(-?\d+(?:\.\d+)?)\s*(?:occ(?:urrence)?s?)?/i);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 function normalizeDvId(value) {
   return String(value || "").replace(/[{}]/g, "").trim().toLowerCase();
 }
