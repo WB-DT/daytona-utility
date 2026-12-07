@@ -10552,14 +10552,44 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
  }
  function install(){
   const field=document.getElementById('eom-opportunities-last-month');if(!field||document.getElementById('btn-refresh-opportunities-last-month'))return false;
-  const host=field.parentElement||field.closest?.('.form-group,.field-group,.input-group');if(!host)return false;
-  host.classList.add('opportunities-retry-host-v524110');
+  let host=field.parentElement;if(!host)return false;
+  const wrapper=document.createElement('div');wrapper.className='opportunities-retry-host-v524110';
+  host.insertBefore(wrapper,field);wrapper.appendChild(field);
   const button=document.createElement('button');button.type='button';button.id='btn-refresh-opportunities-last-month';button.className='opportunities-retry-btn-v524110';button.title='Retry parsed Opportunities Last Month';button.setAttribute('aria-label','Retry parsed Opportunities Last Month');button.innerHTML='<i class="fas fa-sync-alt" aria-hidden="true"></i>';
-  button.addEventListener('click',()=>retry(button));host.appendChild(button);
-  if(!document.getElementById('opportunities-retry-style-v524110')){const style=document.createElement('style');style.id='opportunities-retry-style-v524110';style.textContent='.opportunities-retry-host-v524110{position:relative!important}.opportunities-retry-host-v524110 #eom-opportunities-last-month{padding-right:38px!important}.opportunities-retry-btn-v524110{position:absolute;top:8px;right:8px;z-index:3;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid #536987;border-radius:7px;background:#17263b;color:#8ec5ff;cursor:pointer;box-shadow:0 2px 6px #0004}.opportunities-retry-btn-v524110:hover{background:#234063;color:#fff}.opportunities-retry-btn-v524110:focus-visible{outline:2px solid #67b7ff;outline-offset:2px}.opportunities-retry-btn-v524110.is-spinning i{animation:opportunities-retry-spin-v524110 .7s linear infinite}@keyframes opportunities-retry-spin-v524110{to{transform:rotate(360deg)}}';document.head.appendChild(style)}
+  button.addEventListener('click',()=>retry(button));wrapper.appendChild(button);
+  if(!document.getElementById('opportunities-retry-style-v524110')){const style=document.createElement('style');style.id='opportunities-retry-style-v524110';style.textContent='.opportunities-retry-host-v524110{position:relative!important;display:block;width:100%}.opportunities-retry-host-v524110 #eom-opportunities-last-month{box-sizing:border-box;width:100%;padding-right:42px!important}.opportunities-retry-btn-v524110{position:absolute;top:8px;right:8px;z-index:3;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid #536987;border-radius:7px;background:#17263b;color:#8ec5ff;cursor:pointer;box-shadow:0 2px 6px #0004}.opportunities-retry-btn-v524110:hover{background:#234063;color:#fff}.opportunities-retry-btn-v524110:focus-visible{outline:2px solid #67b7ff;outline-offset:2px}.opportunities-retry-btn-v524110.is-spinning i{animation:opportunities-retry-spin-v524110 .7s linear infinite}@keyframes opportunities-retry-spin-v524110{to{transform:rotate(360deg)}}';document.head.appendChild(style)}
   return true;
  }
  window.retryOpportunitiesLastMonthV524110=retry;
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{install();setTimeout(install,500);setTimeout(install,2000)},{once:true});else{install();setTimeout(install,500);setTimeout(install,2000)}
  window.addEventListener('saved-review-restored',install);window.addEventListener('previous-review-parsed',install);
+})();
+
+/* ===== v524.111 silent Opportunities retry on Page 2 entry ===== */
+(()=>{'use strict';if(window.__opportunitiesPage2RetryV524111)return;window.__opportunitiesPage2RetryV524111=true;
+ let navigationToken=0;
+ function scheduleRetry(){
+  const token=++navigationToken;
+  [0,120,500].forEach(delay=>setTimeout(async()=>{
+   if(token!==navigationToken)return;
+   const panel=document.getElementById('panel-2');
+   if(!panel||panel.hidden||panel.hasAttribute('inert')||getComputedStyle(panel).display==='none')return;
+   const field=document.getElementById('eom-opportunities-last-month');
+   if(!field)return;
+   const button=document.getElementById('btn-refresh-opportunities-last-month');
+   if(button){button.click();return}
+   await window.retryOpportunitiesLastMonthV524110?.();
+  },delay));
+ }
+ function wrap(){
+  const current=window.goToPanel2;
+  if(typeof current!=='function'||current.__opportunitiesPage2RetryV524111)return false;
+  const wrapped=function(){const result=current.apply(this,arguments);scheduleRetry();return result};
+  wrapped.__opportunitiesPage2RetryV524111=true;wrapped.__wrapped=current;
+  window.goToPanel2=wrapped;try{goToPanel2=wrapped}catch(_){}
+  return true;
+ }
+ if(!wrap()){setTimeout(wrap,250);setTimeout(wrap,1000);setTimeout(wrap,2500)}
+ document.addEventListener('click',event=>{const target=event.target.closest?.('[data-ux-stage="2"],#step-2,[data-step="2"],[data-panel="2"]');if(target)setTimeout(scheduleRetry,0)},true);
+ window.addEventListener('popstate',()=>setTimeout(()=>{const panel=document.getElementById('panel-2');if(panel&&getComputedStyle(panel).display!=='none')scheduleRetry()},0));
 })();
