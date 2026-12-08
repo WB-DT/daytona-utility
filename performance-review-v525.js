@@ -256,19 +256,78 @@ async function restorePriorReviewFromCache() {
   showCachedPriorReview(entry);
   return entry;
 }
+/* A resumed selection change makes the app start its own archive lookup (restartHistory /
+   autoFillEmployee). fetchSharePointHistory aborts whatever request is already running, so firing a
+   second download here would cancel the app's request and can leave the archive loader up. Wait for
+   the app's own lookup and reuse what it delivers; only fetch when nothing else is fetching. */
+const PRIOR_REVIEW_START_WATCH_MS = 2000;
+const PRIOR_REVIEW_BUSY_TIMEOUT_MS = 60000;
+const PRIOR_REVIEW_CACHE_GRACE_MS = 8000;
+let priorReviewDownload = null;
+const waitTick = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function archiveLookupActive() {
+  const archive = window.connectionStatusState?.archive || window.__connectionState?.archive || {};
+  if (clean(archive.state).toLowerCase() === 'loading') return true;
+  if (document.body?.classList?.contains('archive-loader-active')) return true;
+  if (window.__employeeLookupLoaderHold === true) return true;
+  const controller = window.__historyRequestController;
+  return !!controller && !controller.signal?.aborted;
+}
+async function waitForCachedPriorReview(timeoutMs) {
+  const started = Date.now();
+  for (;;) {
+    const entry = await restorePriorReviewFromCache();
+    if (entry?.base64) return entry;
+    if (Date.now() - started >= timeoutMs) return entry;
+    await waitTick(250);
+  }
+}
+async function waitForAppArchiveLookup() {
+  let observed = false;
+  const watchUntil = Date.now() + PRIOR_REVIEW_START_WATCH_MS;
+  while (!observed && Date.now() < watchUntil) {
+    observed = archiveLookupActive();
+    if (!observed) await waitTick(100);
+  }
+  if (!observed) return false;
+  const busyUntil = Date.now() + PRIOR_REVIEW_BUSY_TIMEOUT_MS;
+  while (archiveLookupActive() && Date.now() < busyUntil) await waitTick(150);
+  return true;
+}
 async function ensurePriorReviewForResume(download) {
   const cached = await restorePriorReviewFromCache();
   if (cached?.base64) return 'cache';
   if (download === false) return cached ? 'snapshot' : '';
   const employee = employeeName();
+  const target = priorReviewKey();
   if (!employee || typeof window.fetchSharePointHistory !== 'function') return cached ? 'snapshot' : '';
-  try {
-    // Same lookup a fresh review runs: downloads the prior document, caches it and parses it.
-    await window.fetchSharePointHistory(employee);
-    const refreshed = await restorePriorReviewFromCache();
-    if (refreshed?.base64) return 'flow';
+  // The app's own lookup owns the network request; reuse its result instead of aborting it.
+  if (await waitForAppArchiveLookup()) {
+    const delivered = await waitForCachedPriorReview(PRIOR_REVIEW_CACHE_GRACE_MS);
+    if (delivered?.base64) return 'cache';
+    return delivered || cached ? 'snapshot' : '';
+  }
+  // Still fetching after the timeout, or the selection moved on: never start a competing download.
+  if (archiveLookupActive() || employeeName() !== employee || priorReviewKey() !== target) {
     return cached ? 'snapshot' : '';
+  }
+  try {
+    // One download at a time, even when two resume triggers fire together.
+    if (!priorReviewDownload) {
+      priorReviewDownload = Promise.resolve()
+        .then(() => window.fetchSharePointHistory(employee))
+        .finally(() => { priorReviewDownload = null; });
+    }
+    await priorReviewDownload;
+    const refreshed = await waitForCachedPriorReview(PRIOR_REVIEW_CACHE_GRACE_MS);
+    return refreshed?.base64 ? 'flow' : (cached ? 'snapshot' : '');
   } catch (error) {
+    if (String(error?.name || '').toLowerCase() === 'aborterror') {
+      // A newer selection took the request over; keep whatever it or the cache can still give.
+      const after = await waitForCachedPriorReview(3000);
+      return after?.base64 ? 'flow' : (cached ? 'snapshot' : '');
+    }
     console.warn('[v525 prior review download]', error);
     return cached ? 'snapshot' : '';
   }
