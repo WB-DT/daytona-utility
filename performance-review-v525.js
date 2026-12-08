@@ -167,6 +167,21 @@ function setCellValue(cell, value) {
   }
   cell.textContent = String(value ?? '');
 }
+function cellValue(cell) {
+  if (!cell) return '';
+  const control = cell.querySelector('input,textarea');
+  return clean(control ? control.value : cell.textContent);
+}
+/* A review saved before the previous review arrived has blank previous cells. Those blanks must
+   never erase the values a restored previous review has just filled in. */
+function applyDraftCell(cell, value) {
+  if (!clean(value) && cellValue(cell)) return;
+  setCellValue(cell, value);
+}
+function applyDraftRating(select, value) {
+  if (!clean(value) && clean(select?.value)) return;
+  setRating(select, value);
+}
 function setRating(select, value) {
   if (!select) return;
   const code = /^(EE|ME|BE)$/.test(clean(value).toUpperCase()) ? clean(value).toUpperCase() : '';
@@ -186,15 +201,79 @@ function applyKpis(kpis, attempt = 0) {
     const wanted = clean(item.label).toLowerCase();
     const row = rows.find(candidate => clean(candidate.querySelector('.sbs-kpi-label-input')?.value || candidate.cells?.[0]?.textContent).toLowerCase() === wanted);
     if (!row) return;
-    setCellValue(row.cells?.[1], item.previous);
-    setRating(row.cells?.[2]?.querySelector('select'), item.previousRating);
-    setCellValue(row.cells?.[3], item.current);
-    setRating(row.cells?.[4]?.querySelector('select'), item.currentRating);
+    applyDraftCell(row.cells?.[1], item.previous);
+    applyDraftRating(row.cells?.[2]?.querySelector('select'), item.previousRating);
+    applyDraftCell(row.cells?.[3], item.current);
+    applyDraftRating(row.cells?.[4]?.querySelector('select'), item.currentRating);
   });
   normalizeRatingColors();
   window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'v525-draft-restore' } }));
   return true;
 }
+
+/* ---------- previous review on resume ---------- */
+/* A new review downloads the rep's last review through the archive Flow, caches the document in
+   IndexedDB (PerformanceReviewPortalPriorFileV524104) and parses its KPIs into
+   window.previousReviewSnapshot. A resumed review must start with that same context instead of an
+   empty comparison table, so restore it from the cache and fall back to the normal lookup when this
+   rep has no cached copy yet. */
+function priorReviewCache() {
+  const cache = window.__priorReviewFileCacheV524104;
+  return cache && typeof cache.read === 'function' ? cache : null;
+}
+function priorReviewKey() {
+  try { return clean(priorReviewCache()?.key?.()); } catch (_) { return ''; }
+}
+function adoptPriorSnapshot(snapshot) {
+  if (!snapshot) return false;
+  window.previousReviewSnapshot = snapshot;
+  window.previousReviewOpportunitiesLastMonth = snapshot.opportunitiesLastMonth || snapshot.opportunities || window.previousReviewOpportunitiesLastMonth || '';
+  try { window.dispatchEvent(new CustomEvent('previous-review-parsed', { detail: snapshot })); } catch (error) { console.warn('[v525 prior review parse]', error); }
+  return true;
+}
+function showCachedPriorReview(entry) {
+  if (!entry?.base64) return false;
+  window.__comparisonPreviewRendered = false;
+  window.__pendingComparisonRender = () => window.__renderCachedPriorReviewV524104?.();
+  document.querySelectorAll('.btn-show-comparison').forEach(button => { button.style.display = 'inline-flex'; });
+  const info = document.getElementById('parsed-file-info');
+  if (info) info.style.display = 'flex';
+  const name = document.getElementById('parsed-file-name');
+  if (name && entry.fileName) name.textContent = entry.fileName;
+  return true;
+}
+async function restorePriorReviewFromCache() {
+  const cache = priorReviewCache();
+  const target = priorReviewKey();
+  if (!cache || !target) return null;
+  let entry = null;
+  try { entry = await cache.read(target); } catch (error) { console.warn('[v525 prior review cache]', error); return null; }
+  if (!entry) return null;
+  // Only fill in a missing snapshot: the saved-review controller restores one from its own record,
+  // and that copy can carry corrections the cached parse does not have.
+  const populated = Object.keys(window.previousReviewSnapshot?.metrics || {}).length > 0;
+  if (entry.snapshot && !populated) adoptPriorSnapshot(entry.snapshot);
+  showCachedPriorReview(entry);
+  return entry;
+}
+async function ensurePriorReviewForResume(download) {
+  const cached = await restorePriorReviewFromCache();
+  if (cached?.base64) return 'cache';
+  if (download === false) return cached ? 'snapshot' : '';
+  const employee = employeeName();
+  if (!employee || typeof window.fetchSharePointHistory !== 'function') return cached ? 'snapshot' : '';
+  try {
+    // Same lookup a fresh review runs: downloads the prior document, caches it and parses it.
+    await window.fetchSharePointHistory(employee);
+    const refreshed = await restorePriorReviewFromCache();
+    if (refreshed?.base64) return 'flow';
+    return cached ? 'snapshot' : '';
+  } catch (error) {
+    console.warn('[v525 prior review download]', error);
+    return cached ? 'snapshot' : '';
+  }
+}
+window.restorePriorReviewForResumeV525 = ensurePriorReviewForResume;
 
 /* ---------- save / resume ---------- */
 function saveDraft(silent) {
@@ -248,8 +327,24 @@ function resumeDraft(key) {
   if (employeeName() && draftKey(employeeName(), reviewType()) !== key && employeeName() !== draft.employee) {
     if (!window.confirm('Pick up the saved review for ' + draft.employee + '? Unsaved changes in the current form will be replaced.')) return;
   }
+  const kpis = draft.state?.kpis || [];
+  const previousIdentity = draftKey(employeeName(), reviewType());
   applyFields(draft.state?.fields || {});
-  setTimeout(() => applyKpis(draft.state?.kpis || []), 120);
+  if (previousIdentity !== key) {
+    // Never show another employee's parsed prior review under this one. The cache restore below
+    // (or the archive lookup, when there is no cached copy) fills it back in.
+    window.previousReviewSnapshot = null;
+    window.previousReviewOpportunitiesLastMonth = '';
+  }
+  setTimeout(() => applyKpis(kpis), 120);
+  // Resume the previous review too: the parsed prior KPIs, the Opportunities Last Month text and
+  // the downloaded previous form. Without this a resumed review opens with an empty comparison.
+  ensurePriorReviewForResume(true)
+    .then(source => {
+      // Draft values are applied last so a corrected prior value still wins over the parsed one.
+      if (source === 'cache' && kpis.length) setTimeout(() => applyKpis(kpis), 200);
+    })
+    .catch(error => console.warn('[v525 resume prior review]', error));
   const panel = Number(draft.state?.panel) || 2;
   setTimeout(() => {
     try {
@@ -856,6 +951,11 @@ function boot() {
     if (applyingBaseline || !event.isTrusted) return;
     if (event.target.closest?.('#main-app') && event.target.type !== 'file') scheduleAutosave();
   }, true);
+  window.addEventListener('saved-review-restored', () => {
+    // SavedReviewController restores the parsed snapshot itself; wire the cached previous-review
+    // document as well so its comparison viewer opens with the downloaded form.
+    restorePriorReviewFromCache().catch(error => console.warn('[v525 saved review prior review]', error));
+  });
   for (const name of ['kpi-table-ready', 'kpi-aggregation-mode-changed', 'previous-review-parsed', 'dataverse-daily-data-loaded']) {
     window.addEventListener(name, () => {
       setTimeout(() => { captureBaseline(); normalizeRatingColors(); }, 0);
