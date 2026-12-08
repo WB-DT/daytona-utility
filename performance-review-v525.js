@@ -233,11 +233,11 @@ function adoptPriorSnapshot(snapshot) {
 }
 function showCachedPriorReview(entry) {
   if (!entry?.base64) return false;
-  window.__comparisonPreviewRendered = false;
-  window.__pendingComparisonRender = () => window.__renderCachedPriorReviewV524104?.();
-  document.querySelectorAll('.btn-show-comparison').forEach(button => { button.style.display = 'inline-flex'; });
-  const info = document.getElementById('parsed-file-info');
-  if (info) info.style.display = 'flex';
+  /* The comparison viewer belongs to the core: it owns __pendingComparisonRender and
+     __comparisonPreviewRendered, and it already falls back to __renderCachedPriorReviewV524104()
+     when it has no viewer content. Overwriting those globals here made the viewer re-render from a
+     stale cached copy, and forcing .btn-show-comparison / #parsed-file-info visible showed controls
+     the core had deliberately hidden. Only the file name is refreshed now. */
   const name = document.getElementById('parsed-file-name');
   if (name && entry.fileName) name.textContent = entry.fileName;
   return true;
