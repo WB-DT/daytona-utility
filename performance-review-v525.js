@@ -271,8 +271,8 @@ function offerPriorReviewDownload() {
   if (!employee || typeof window.fetchSharePointHistory !== 'function') return;
   const box = document.createElement('div');
   box.id = 'prior-review-offer-v525';
+  box.className = 'prior-review-offer-v525';
   box.setAttribute('role', 'status');
-  box.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:5.4rem;z-index:10030;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;max-width:min(92vw,680px);padding:.7rem .9rem;border:1px solid var(--border-color,#cbd5e1);border-radius:10px;background:var(--bg-card,#fff);color:var(--text-main,#111827);box-shadow:0 8px 24px #0003;font:600 .8rem Segoe UI,sans-serif';
   box.innerHTML = '<span>No previous review is cached in this browser for ' + escapeHtml(employee) + '.</span>' +
     '<button type="button" class="btn btn-primary" id="prior-review-offer-download-v525">Download previous review</button>' +
     '<button type="button" class="btn btn-secondary" id="prior-review-offer-close-v525">Dismiss</button>';
@@ -783,6 +783,196 @@ function closeDrafts() {
   document.body.style.overflow = '';
 }
 
+/* ---------- completed reviews (Dataverse) ---------- */
+/* The core keeps its Dataverse constants inside its own scope, so the modal repeats the documented
+   API origin and scope. Keep these two in step with performance-review-core.v524.js if they change. */
+const DATAVERSE_API = String(window.DATAVERSE_URL || 'https://org23279050.crm.dynamics.com/api/data/v9.2').replace(/\/+$/, '');
+const DATAVERSE_SCOPE = 'https://org23279050.crm.dynamics.com/user_impersonation';
+const COMPLETED_SELECT = 'cr714_employeeperformancereviewsid,cr714_reviewdate,cr714_reviewtype,cr714_employeeid';
+const COMPLETED_FILE_SELECT = ',cr714_downloadedreviewcopy,cr714_downloadedreviewcopy_name';
+const completedReviews = { rows: [] };
+
+function dataverseMessage(response) {
+  return response.text().then(text => {
+    let message = 'Dataverse returned ' + response.status + (response.statusText ? ' ' + response.statusText : '') + '.';
+    if (!text) return message;
+    try { message = JSON.parse(text)?.error?.message || message; } catch (_) { message = text.slice(0, 300) || message; }
+    return message;
+  }).catch(() => 'Dataverse returned ' + response.status + '.');
+}
+async function dataverseRequest(path, init) {
+  if (typeof fetch !== 'function') throw new Error('This browser cannot reach Dataverse.');
+  if (typeof window.getToken !== 'function') throw new Error('Sign in to Dataverse first.');
+  const token = await window.getToken(DATAVERSE_SCOPE);
+  if (!token) throw new Error('Sign in to Dataverse first.');
+  return fetch(DATAVERSE_API + path, { ...(init || {}), headers: { ...((init && init.headers) || {}), Authorization: 'Bearer ' + token } });
+}
+async function loadCompletedReviews(employee) {
+  const name = clean(employee);
+  if (!name) return [];
+  const filter = '$filter=' + encodeURIComponent('cr714_employeename eq \'' + name.replace(/'/g, "''") + '\'');
+  const query = '/cr714_employeeperformancereviews?$select=' + COMPLETED_SELECT + COMPLETED_FILE_SELECT + '&' + filter + '&$orderby=' + encodeURIComponent('cr714_reviewdate desc') + '&$top=50';
+  const headers = { Prefer: 'odata.include-annotations="*"' };
+  let response = await dataverseRequest(query, { headers });
+  if (response.status === 400) {
+    // Deployments without the completed-review file column still list their reviews.
+    const plain = '/cr714_employeeperformancereviews?$select=' + COMPLETED_SELECT + '&' + filter + '&$orderby=' + encodeURIComponent('cr714_reviewdate desc') + '&$top=50';
+    response = await dataverseRequest(plain, { headers });
+  }
+  if (!response.ok) throw new Error(await dataverseMessage(response));
+  const data = await response.json();
+  return (Array.isArray(data?.value) ? data.value : []).map(row => ({
+    id: String(row.cr714_employeeperformancereviewsid || '').replace(/[{}]/g, ''),
+    date: row.cr714_reviewdate || '',
+    type: clean(row['cr714_reviewtype@OData.Community.Display.V1.FormattedValue'] || row.cr714_reviewtype || '') || 'Performance review',
+    employeeId: clean(row.cr714_employeeid),
+    fileName: clean(row.cr714_downloadedreviewcopy_name),
+    hasFile: !!(row.cr714_downloadedreviewcopy_name || row.cr714_downloadedreviewcopy)
+  })).filter(row => row.id);
+}
+async function downloadCompletedReview(review) {
+  if (!review?.id) throw new Error('That review has no Dataverse record.');
+  const response = await dataverseRequest('/cr714_employeeperformancereviews(' + review.id + ')/cr714_downloadedreviewcopy/$value');
+  if (!response.ok) throw new Error(await dataverseMessage(response));
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = review.fileName || 'CompletedReview-' + review.id + '.docx';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { id: review.id, fileName: link.download };
+}
+async function uploadCompletedReview(review, file) {
+  if (!review?.id) throw new Error('That review has no Dataverse record.');
+  if (!file) throw new Error('Choose a completed review file to upload.');
+  if (!/\.(docx|pdf)$/i.test(String(file.name || ''))) throw new Error('Upload a .docx or .pdf completed review.');
+  const response = await dataverseRequest('/cr714_employeeperformancereviews(' + review.id + ')/cr714_downloadedreviewcopy', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'x-ms-file-name': String(file.name || 'CompletedReview.docx'),
+      'OData-MaxVersion': '4.0',
+      'OData-Version': '4.0',
+      Accept: 'application/json'
+    },
+    body: file
+  });
+  if (!response.ok) throw new Error(await dataverseMessage(response));
+  return { id: review.id, fileName: file.name };
+}
+function completedReviewRowHtml(row) {
+  const parsed = row.date ? new Date(row.date) : null;
+  const when = parsed && !Number.isNaN(parsed.getTime())
+    ? parsed.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+    : (row.date || 'Review date not recorded');
+  return '<div class="review-draft-row-v525">' +
+    '<div><strong>' + escapeHtml(row.type) + ' — ' + escapeHtml(when) + '</strong>' +
+    '<span>' + (row.hasFile ? 'Completed file: ' + escapeHtml(row.fileName || 'attached') : 'No completed file attached yet') + '</span>' +
+    '<span data-completed-status="' + escapeHtml(row.id) + '" role="status"></span></div>' +
+    '<div class="review-draft-buttons-v525">' +
+    (row.hasFile ? '<button class="btn btn-secondary" type="button" data-completed-open="' + escapeHtml(row.id) + '">Open file</button>' : '') +
+    '<label class="btn btn-primary" style="cursor:pointer">' + (row.hasFile ? 'Replace file' : 'Upload completed review') +
+    '<input type="file" accept=".docx,.pdf" data-completed-upload="' + escapeHtml(row.id) + '" style="position:absolute;width:0;height:0;opacity:0"></label>' +
+    '</div></div>';
+}
+function ensureCompletedReviewsModal() {
+  let modal = document.getElementById('completed-reviews-modal-v525');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'completed-reviews-modal-v525';
+  modal.className = 'review-draft-modal-v525';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', 'completed-reviews-title-v525');
+  modal.innerHTML = '<div class="review-draft-card-v525">' +
+    '<div class="review-draft-head-v525"><div><h2 id="completed-reviews-title-v525">Completed reviews</h2><p id="completed-reviews-subtitle-v525">Reviews recorded in Dataverse.</p></div>' +
+    '<button class="btn btn-secondary" id="completed-reviews-close-v525" type="button" aria-label="Close completed reviews">Close</button></div>' +
+    '<div class="review-draft-body-v525">' +
+    '<div class="review-draft-actions-v525"><button class="btn btn-secondary" id="completed-reviews-refresh-v525" type="button"><i class="fas fa-rotate"></i> Refresh</button></div>' +
+    '<div id="completed-reviews-list-v525"><div class="review-draft-empty-v525">Loading completed reviews…</div></div>' +
+    '<p class="review-draft-note-v525">Uploads attach the completed .docx or .pdf to the review record in Dataverse.</p>' +
+    '</div></div>';
+  document.body.appendChild(modal);
+  modal.addEventListener('click', event => { if (event.target === modal) closeCompletedReviews(); });
+  modal.querySelector('#completed-reviews-close-v525').addEventListener('click', closeCompletedReviews);
+  modal.querySelector('#completed-reviews-refresh-v525').addEventListener('click', () => { refreshCompletedReviews(); });
+  const list = modal.querySelector('#completed-reviews-list-v525');
+  list.addEventListener('click', async event => {
+    const open = event.target.closest?.('[data-completed-open]');
+    if (!open) return;
+    const row = completedReviews.rows.find(item => item.id === open.dataset.completedOpen);
+    if (!row) return;
+    try { await downloadCompletedReview(row); } catch (error) { toast('Could not open that completed review: ' + (error?.message || error), true); }
+  });
+  list.addEventListener('change', async event => {
+    const input = event.target.closest?.('[data-completed-upload]');
+    if (!input) return;
+    const row = completedReviews.rows.find(item => item.id === input.dataset.completedUpload);
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!row || !file) return;
+    if (row.hasFile && !window.confirm('Replace the completed review file already attached to this review?')) return;
+    const status = list.querySelector('[data-completed-status="' + row.id + '"]');
+    if (status) status.textContent = 'Uploading ' + file.name + '…';
+    try {
+      await uploadCompletedReview(row, file);
+      toast('Completed review uploaded.');
+      await refreshCompletedReviews();
+    } catch (error) {
+      if (status) status.textContent = 'Upload failed: ' + (error?.message || error);
+      toast('Could not upload the completed review.', true);
+    }
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && modal.classList.contains('open')) closeCompletedReviews(); });
+  return modal;
+}
+async function refreshCompletedReviews() {
+  const modal = ensureCompletedReviewsModal();
+  const list = modal.querySelector('#completed-reviews-list-v525');
+  const subtitle = modal.querySelector('#completed-reviews-subtitle-v525');
+  const employee = employeeName();
+  if (subtitle) subtitle.textContent = employee ? 'Reviews recorded in Dataverse for ' + employee + '.' : 'Select an employee to see their completed reviews.';
+  if (!list) return;
+  if (!employee) {
+    completedReviews.rows = [];
+    list.innerHTML = '<div class="review-draft-empty-v525">No employee selected. Choose a rep on page 1 first.</div>';
+    return;
+  }
+  list.innerHTML = '<div class="review-draft-empty-v525">Loading completed reviews…</div>';
+  try {
+    completedReviews.rows = await loadCompletedReviews(employee);
+    list.innerHTML = completedReviews.rows.length
+      ? completedReviews.rows.map(completedReviewRowHtml).join('')
+      : '<div class="review-draft-empty-v525">No completed reviews recorded in Dataverse for ' + escapeHtml(employee) + '.</div>';
+  } catch (error) {
+    completedReviews.rows = [];
+    list.innerHTML = '<div class="review-draft-empty-v525">Could not load completed reviews: ' + escapeHtml(error?.message || error) + '</div>';
+  }
+}
+function openCompletedReviews() {
+  const modal = ensureCompletedReviewsModal();
+  modal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  modal.querySelector('#completed-reviews-close-v525')?.focus?.();
+  refreshCompletedReviews();
+}
+function closeCompletedReviews() {
+  const modal = document.getElementById('completed-reviews-modal-v525');
+  if (!modal) return;
+  modal.classList.remove('open');
+  document.body.style.overflow = '';
+}
+window.CompletedReviewsV525 = Object.freeze({
+  open: openCompletedReviews,
+  refresh: refreshCompletedReviews,
+  load: loadCompletedReviews,
+  upload: uploadCompletedReview,
+  download: downloadCompletedReview
+});
+
 /* ---------- top-bar buttons ---------- */
 function ensureHeaderButtons() {
   const host = document.querySelector('.flat-header-actions');
@@ -801,13 +991,22 @@ function ensureHeaderButtons() {
   list.innerHTML = '<i class="fas fa-folder-open"></i><span class="top-control-label">Saved reviews</span>';
   list.title = 'Open reviews saved in this browser';
   list.addEventListener('click', () => openDrafts(false));
+  const completed = document.createElement('button');
+  completed.type = 'button';
+  completed.id = 'btn-nav-completed-v525';
+  completed.className = 'header-action flat-header-action';
+  completed.innerHTML = '<i class="fas fa-file-circle-check"></i><span class="top-control-label">Completed reviews</span>';
+  completed.title = 'Upload or open completed review files recorded in Dataverse.';
+  completed.addEventListener('click', openCompletedReviews);
   const anchor = document.getElementById('btn-nav-history');
   if (anchor && anchor.parentElement === host) {
     host.insertBefore(save, anchor);
     host.insertBefore(list, anchor);
+    host.insertBefore(completed, anchor);
   } else {
     host.insertBefore(save, host.firstChild);
     host.insertBefore(list, save.nextSibling);
+    host.insertBefore(completed, list.nextSibling);
   }
 }
 
