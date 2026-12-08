@@ -788,7 +788,7 @@ function closeDrafts() {
    API origin and scope. Keep these two in step with performance-review-core.v524.js if they change. */
 const DATAVERSE_API = String(window.DATAVERSE_URL || 'https://org23279050.crm.dynamics.com/api/data/v9.2').replace(/\/+$/, '');
 const DATAVERSE_SCOPE = 'https://org23279050.crm.dynamics.com/user_impersonation';
-const COMPLETED_SELECT = 'cr714_employeeperformancereviewsid,cr714_reviewdate,cr714_reviewtype,cr714_employeeid';
+const COMPLETED_SELECT = 'cr714_employeeperformancereviewid,cr714_reviewdate,cr714_reviewtype,cr714_employeeid';
 const COMPLETED_FILE_SELECT = ',cr714_downloadedreviewcopy,cr714_downloadedreviewcopy_name';
 const completedReviews = { rows: [] };
 
@@ -822,7 +822,7 @@ async function loadCompletedReviews(employee) {
   if (!response.ok) throw new Error(await dataverseMessage(response));
   const data = await response.json();
   return (Array.isArray(data?.value) ? data.value : []).map(row => ({
-    id: String(row.cr714_employeeperformancereviewsid || '').replace(/[{}]/g, ''),
+    id: String(row.cr714_employeeperformancereviewid || row.cr714_employeeperformancereviewsid || '').replace(/[{}]/g, ''),
     date: row.cr714_reviewdate || '',
     type: clean(row['cr714_reviewtype@OData.Community.Display.V1.FormattedValue'] || row.cr714_reviewtype || '') || 'Performance review',
     employeeId: clean(row.cr714_employeeid),
