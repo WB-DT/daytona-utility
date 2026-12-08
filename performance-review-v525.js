@@ -1013,6 +1013,9 @@ function ensureHeaderButtons() {
 /* ---------- default checkboxes ---------- */
 let reportChoiceTouched = false;
 document.addEventListener('change', event => {
+  // Only a real click opts out of the defaults. The app re-dispatches change events while it
+  // re-renders the confirmation panel, and those must not turn the defaults off for the session.
+  if (event.isTrusted === false) return;
   if (/^include-(login|avaya)-report$/.test(event.target?.id || '')) reportChoiceTouched = true;
 }, true);
 function defaultReportChoices() {
@@ -1026,7 +1029,39 @@ function keepDefaultReportChoices() {
   defaultReportChoices();
   [0, 250, 800, 1800, 3500].forEach(delay => setTimeout(defaultReportChoices, delay));
 }
+
+/* ---------- page 3 preview repair ---------- */
+/* Page 3 builds its document preview from the current form. When the panel becomes visible before
+   that build finishes (and again after an export re-renders the preview into a hidden container) it
+   can be left empty or at its compact size until the next click happens to rebuild it. Rebuild it
+   once with the app's own builder whenever panel 3 is visible and the preview still looks empty. */
+let page3PreviewRepair = 0;
+function page3PreviewLooksEmpty(preview) {
+  if (!preview) return false;
+  if (!preview.children.length) return true;
+  if (clean(preview.innerText).length < 40) return true;
+  const box = preview.getBoundingClientRect();
+  return box.height > 0 && box.height < 80;
+}
+function repairPage3Preview(delay = 220) {
+  clearTimeout(page3PreviewRepair);
+  page3PreviewRepair = setTimeout(() => {
+    const panel = document.getElementById('panel-3');
+    if (!panel || getComputedStyle(panel).display === 'none') return;
+    const preview = document.getElementById('summary-preview');
+    if (!page3PreviewLooksEmpty(preview)) return;
+    try {
+      window.__legacyV439BuildSummaryPreview?.();
+    } catch (error) {
+      console.warn('[v525 page3 preview repair]', error);
+    }
+  }, delay);
+}
+
 function installDefaults() {
+  // Both optional report attachments start attached: the boxes are plain in the markup, so set them
+  // at boot as well as on every navigation. Unchecking one is remembered for the session.
+  defaultReportChoices();
   const start = window.startFreshReviewV52479;
   if (typeof start === 'function' && !start.__v525Defaults) {
     const wrapped = function () {
@@ -1042,13 +1077,22 @@ function installDefaults() {
     if (event.target.closest?.('[data-v448-start-new-review]')) keepDefaultReportChoices();
   }, true);
   ['page3-rendered', 'page3-opened', 'workflow-panel-changed', 'panel-changed'].forEach(name => {
-    window.addEventListener(name, () => setTimeout(defaultReportChoices, 0), true);
+    window.addEventListener(name, () => {
+      setTimeout(defaultReportChoices, 0);
+      repairPage3Preview();
+    }, true);
   });
+  // Exporting or refreshing the page-3 document re-renders the preview; give it a moment, then
+  // rebuild it if it came back empty or at its compact size.
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('#btn-export-review-docx-top,#btn-export-review-docx,#btn-refresh-page3-preview,[data-export-format]')) repairPage3Preview(900);
+  }, true);
   const goToPanel3 = window.goToPanel3;
   if (typeof goToPanel3 === 'function' && !goToPanel3.__v525Defaults) {
     const wrapped = function () {
       const result = goToPanel3.apply(this, arguments);
       keepDefaultReportChoices();
+      repairPage3Preview();
       return result;
     };
     wrapped.__v525Defaults = true;
