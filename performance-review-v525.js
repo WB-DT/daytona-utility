@@ -256,83 +256,71 @@ async function restorePriorReviewFromCache() {
   showCachedPriorReview(entry);
   return entry;
 }
-/* A resumed selection change makes the app start its own archive lookup (restartHistory /
-   autoFillEmployee). fetchSharePointHistory aborts whatever request is already running, so firing a
-   second download here would cancel the app's request and can leave the archive loader up. Wait for
-   the app's own lookup and reuse what it delivers; only fetch when nothing else is fetching. */
-const PRIOR_REVIEW_START_WATCH_MS = 2000;
-const PRIOR_REVIEW_BUSY_TIMEOUT_MS = 60000;
-const PRIOR_REVIEW_CACHE_GRACE_MS = 8000;
-let priorReviewDownload = null;
-const waitTick = ms => new Promise(resolve => setTimeout(resolve, ms));
+/* Resume leans on the app's own archive lookup: the resumed selection change runs
+   autoFillEmployee/restartHistory, which downloads, caches and parses the previous review. This only
+   puts the cached copy back on screen, picks up a lookup that finishes afterwards, and offers an
+   explicit download when this browser has nothing cached. */
+let priorReviewResumePending = false;
 
-function archiveLookupActive() {
-  const archive = window.connectionStatusState?.archive || window.__connectionState?.archive || {};
-  if (clean(archive.state).toLowerCase() === 'loading') return true;
-  if (document.body?.classList?.contains('archive-loader-active')) return true;
-  if (window.__employeeLookupLoaderHold === true) return true;
-  const controller = window.__historyRequestController;
-  return !!controller && !controller.signal?.aborted;
+function dismissPriorReviewOffer() {
+  document.getElementById('prior-review-offer-v525')?.remove();
 }
-async function waitForCachedPriorReview(timeoutMs) {
-  const started = Date.now();
-  for (;;) {
-    const entry = await restorePriorReviewFromCache();
-    if (entry?.base64) return entry;
-    if (Date.now() - started >= timeoutMs) return entry;
-    await waitTick(250);
-  }
-}
-async function waitForAppArchiveLookup() {
-  let observed = false;
-  const watchUntil = Date.now() + PRIOR_REVIEW_START_WATCH_MS;
-  while (!observed && Date.now() < watchUntil) {
-    observed = archiveLookupActive();
-    if (!observed) await waitTick(100);
-  }
-  if (!observed) return false;
-  const busyUntil = Date.now() + PRIOR_REVIEW_BUSY_TIMEOUT_MS;
-  while (archiveLookupActive() && Date.now() < busyUntil) await waitTick(150);
-  return true;
-}
-async function ensurePriorReviewForResume(download) {
-  const cached = await restorePriorReviewFromCache();
-  if (cached?.base64) return 'cache';
-  if (download === false) return cached ? 'snapshot' : '';
+function offerPriorReviewDownload() {
+  if (document.getElementById('prior-review-offer-v525')) return;
   const employee = employeeName();
-  const target = priorReviewKey();
-  if (!employee || typeof window.fetchSharePointHistory !== 'function') return cached ? 'snapshot' : '';
-  // The app's own lookup owns the network request; reuse its result instead of aborting it.
-  if (await waitForAppArchiveLookup()) {
-    const delivered = await waitForCachedPriorReview(PRIOR_REVIEW_CACHE_GRACE_MS);
-    if (delivered?.base64) return 'cache';
-    return delivered || cached ? 'snapshot' : '';
-  }
-  // Still fetching after the timeout, or the selection moved on: never start a competing download.
-  if (archiveLookupActive() || employeeName() !== employee || priorReviewKey() !== target) {
-    return cached ? 'snapshot' : '';
-  }
-  try {
-    // One download at a time, even when two resume triggers fire together.
-    if (!priorReviewDownload) {
-      priorReviewDownload = Promise.resolve()
-        .then(() => window.fetchSharePointHistory(employee))
-        .finally(() => { priorReviewDownload = null; });
+  if (!employee || typeof window.fetchSharePointHistory !== 'function') return;
+  const box = document.createElement('div');
+  box.id = 'prior-review-offer-v525';
+  box.setAttribute('role', 'status');
+  box.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:5.4rem;z-index:10030;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;max-width:min(92vw,680px);padding:.7rem .9rem;border:1px solid var(--border-color,#cbd5e1);border-radius:10px;background:var(--bg-card,#fff);color:var(--text-main,#111827);box-shadow:0 8px 24px #0003;font:600 .8rem Segoe UI,sans-serif';
+  box.innerHTML = '<span>No previous review is cached in this browser for ' + escapeHtml(employee) + '.</span>' +
+    '<button type="button" class="btn btn-primary" id="prior-review-offer-download-v525">Download previous review</button>' +
+    '<button type="button" class="btn btn-secondary" id="prior-review-offer-close-v525">Dismiss</button>';
+  document.body.appendChild(box);
+  box.querySelector('#prior-review-offer-close-v525').addEventListener('click', dismissPriorReviewOffer);
+  box.querySelector('#prior-review-offer-download-v525').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = 'Downloading…';
+    try {
+      // User asked for it, so this cannot race the selection pipeline the app starts by itself.
+      await window.fetchSharePointHistory(employee);
+      const entry = await restorePriorReviewFromCache();
+      if (entry?.base64) {
+        dismissPriorReviewOffer();
+        toast('Previous review loaded for ' + employee + '.');
+        return;
+      }
+      toast('No previous review came back for ' + employee + '.', true);
+    } catch (error) {
+      console.warn('[v525 prior review download]', error);
+      toast('Could not download the previous review.', true);
     }
-    await priorReviewDownload;
-    const refreshed = await waitForCachedPriorReview(PRIOR_REVIEW_CACHE_GRACE_MS);
-    return refreshed?.base64 ? 'flow' : (cached ? 'snapshot' : '');
-  } catch (error) {
-    if (String(error?.name || '').toLowerCase() === 'aborterror') {
-      // A newer selection took the request over; keep whatever it or the cache can still give.
-      const after = await waitForCachedPriorReview(3000);
-      return after?.base64 ? 'flow' : (cached ? 'snapshot' : '');
-    }
-    console.warn('[v525 prior review download]', error);
-    return cached ? 'snapshot' : '';
-  }
+    button.disabled = false;
+    button.textContent = 'Try again';
+  });
 }
-window.restorePriorReviewForResumeV525 = ensurePriorReviewForResume;
+async function restorePriorReviewForResume() {
+  const entry = await restorePriorReviewFromCache();
+  if (entry?.base64) {
+    priorReviewResumePending = false;
+    dismissPriorReviewOffer();
+    return 'cache';
+  }
+  // The app's own lookup runs from the resumed selection change; stay ready to take its result.
+  priorReviewResumePending = true;
+  if (!entry) offerPriorReviewDownload();
+  return entry ? 'snapshot' : '';
+}
+async function refreshPriorReviewAfterLookup() {
+  if (!priorReviewResumePending) return;
+  const entry = await restorePriorReviewFromCache();
+  if (!entry?.base64) return;
+  priorReviewResumePending = false;
+  dismissPriorReviewOffer();
+}
+window.restorePriorReviewForResumeV525 = restorePriorReviewForResume;
+window.refreshPriorReviewAfterLookupV525 = refreshPriorReviewAfterLookup;
 
 /* ---------- save / resume ---------- */
 function saveDraft(silent) {
@@ -391,14 +379,14 @@ function resumeDraft(key) {
   applyFields(draft.state?.fields || {});
   if (previousIdentity !== key) {
     // Never show another employee's parsed prior review under this one. The cache restore below
-    // (or the archive lookup, when there is no cached copy) fills it back in.
+    // (or the archive lookup the app starts on its own) fills it back in.
     window.previousReviewSnapshot = null;
     window.previousReviewOpportunitiesLastMonth = '';
   }
   setTimeout(() => applyKpis(kpis), 120);
   // Resume the previous review too: the parsed prior KPIs, the Opportunities Last Month text and
   // the downloaded previous form. Without this a resumed review opens with an empty comparison.
-  ensurePriorReviewForResume(true)
+  restorePriorReviewForResume()
     .then(source => {
       // Draft values are applied last so a corrected prior value still wins over the parsed one.
       if (source === 'cache' && kpis.length) setTimeout(() => applyKpis(kpis), 200);
@@ -1014,6 +1002,17 @@ function boot() {
     // SavedReviewController restores the parsed snapshot itself; wire the cached previous-review
     // document as well so its comparison viewer opens with the downloaded form.
     restorePriorReviewFromCache().catch(error => console.warn('[v525 saved review prior review]', error));
+  });
+  // The app downloads and parses the previous review on its own after a resumed selection; take the
+  // cached document as soon as that lookup finishes instead of polling for it.
+  ['previous-review-file-processed', 'previous-review-parsed'].forEach(name => {
+    window.addEventListener(name, () => {
+      refreshPriorReviewAfterLookup().catch(error => console.warn('[v525 prior review refresh]', error));
+    });
+  });
+  window.addEventListener('review-selection-changed', () => {
+    priorReviewResumePending = false;
+    dismissPriorReviewOffer();
   });
   for (const name of ['kpi-table-ready', 'kpi-aggregation-mode-changed', 'previous-review-parsed', 'dataverse-daily-data-loaded']) {
     window.addEventListener(name, () => {
