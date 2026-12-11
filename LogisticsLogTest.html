@@ -500,8 +500,8 @@
                             <input type="checkbox" id="acc-use-filters" onchange="runAccountBatchSearch()" class="accent-[var(--brand)]">
                             <span>Respect Top Filters</span>
                         </label>
-                        <button onclick="loadAllHistoryForAccounts()" id="btn-acc-load-all" class="px-3 py-2 bg-blue-900/60 border border-blue-500 text-blue-200 rounded text-[9px] font-black uppercase hover:bg-blue-600 hover:text-white transition flex items-center gap-1.5" title="Pull full history from Dataverse beyond the default 3 months">
-                            <i class="fa fa-database"></i> <span>Load All History</span>
+                        <button onclick="loadAllHistoryForAccounts(true)" id="btn-acc-load-all" class="px-3 py-2 bg-blue-900/60 border border-blue-500 text-blue-200 rounded text-[9px] font-black uppercase hover:bg-blue-600 hover:text-white transition flex items-center gap-1.5" title="Re-fetch full history from Dataverse">
+                            <i class="fa fa-sync"></i> <span>Refresh History</span>
                         </button>
                         <button onclick="exportAccountLookup()" id="btn-acc-export" class="hidden bg-green-600 text-white px-4 py-2 rounded text-[10px] font-black uppercase hover:bg-green-500 transition shadow flex items-center gap-2">
                             <i class="fa fa-file-excel"></i> Export Results
@@ -510,16 +510,16 @@
                 </div>
 
                 <!-- Loading Progress Banner -->
-                <div id="acc-loading-banner" class="hidden mb-4 glass-panel rounded-xl p-3 border border-[var(--brand)]/50 bg-[var(--brand)]/10 shrink-0">
+                <div id="acc-loading-banner" class="hidden mb-4 glass-panel rounded-xl p-3.5 border border-[var(--brand)] bg-[var(--brand)]/15 shrink-0 shadow-lg">
                     <div class="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[var(--brand)] mb-2">
                         <span class="flex items-center gap-2">
                             <i class="fa fa-circle-notch fa-spin text-sm"></i>
-                            <span id="acc-loading-text">Loading records from Dataverse...</span>
+                            <span id="acc-loading-text">Loading full history from Dataverse...</span>
                         </span>
                         <span id="acc-loading-pct" class="font-mono text-xs">0%</span>
                     </div>
-                    <div class="w-full h-2 bg-black/50 rounded-full overflow-hidden border border-[var(--border)]">
-                        <div id="acc-progress-fill" class="h-full bg-gradient-to-r from-[var(--brand)] to-emerald-400 transition-all duration-300" style="width: 0%;"></div>
+                    <div class="w-full h-2.5 bg-black/60 rounded-full overflow-hidden border border-[var(--border)]">
+                        <div id="acc-progress-fill" class="h-full bg-gradient-to-r from-[var(--brand)] to-emerald-400 transition-all duration-300" style="width: 8%;"></div>
                     </div>
                 </div>
 
@@ -1067,7 +1067,7 @@
         let activeMinDateStr = '1900-01-01';
         let activeMaxDateStr = '2100-01-01';
 
-        const authorizedUsers = ["Holly Evans", "Anslee LaRoche", "Kari Westervelt"];
+        const authorizedUsers = ["Holly Evans", "Anslee LaRoche", "Kari Westervelt", "Taylor Whitaker"];
         let isViewOnly = true;
 
         Chart.register(ChartDataLabels);
@@ -1409,6 +1409,26 @@
                 fullData = data; 
                 filteredData = data; 
                 globalReps = ownerList || [];
+
+                if (activeTimeFrame === 'all') {
+                    hasFullHistoryLoaded = true;
+                }
+
+                if (isLoadingAllAccounts) {
+                    isLoadingAllAccounts = false;
+                    setAccountLoadingState(false);
+                    const loadBtn = document.getElementById('btn-acc-load-all');
+                    if (loadBtn) {
+                        loadBtn.disabled = false;
+                        loadBtn.innerHTML = `<i class="fa fa-sync"></i> <span>Refresh History</span>`;
+                    }
+                    Toastify({ text: `Full history loaded (${fullData.length.toLocaleString()} records)!`, style: { background: "#10b981" } }).showToast();
+
+                    const raw = document.getElementById('acc-batch-input')?.value || '';
+                    if (extractAccountNumbers(raw).length > 0) {
+                        runAccountBatchSearch(true);
+                    }
+                }
 
                 const todayStr = new Date().toLocaleDateString('en-CA');
                 data.forEach(async (t) => {
@@ -3511,6 +3531,10 @@
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.id === `nav-${v}`)); 
             document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('hidden', s.id !== `container-${v}`)); 
             
+            if (v === 'acclookup' && !hasFullHistoryLoaded && !isLoadingAllAccounts) {
+                loadAllHistoryForAccounts(false);
+            }
+
             if (v === 'scorecard' && activeTimeFrame !== '30d') {
                 setTimeFrame('30d');
             }
@@ -3818,6 +3842,7 @@
         let accLookupFilter = 'all';
         let accLookupExpanded = new Set();
         let isLoadingAllAccounts = false;
+        let hasFullHistoryLoaded = false;
 
         function setAccountLoadingState(active, message = "Loading...", pct = null) {
             const banner = document.getElementById('acc-loading-banner');
@@ -3838,8 +3863,10 @@
             }
         }
 
-        async function loadAllHistoryForAccounts() {
-            if (isLoadingAllAccounts || isFetchingBackground) return;
+        async function loadAllHistoryForAccounts(force = false) {
+            if (isLoadingAllAccounts) return;
+            if (!force && hasFullHistoryLoaded) return;
+
             isLoadingAllAccounts = true;
 
             const loadBtn = document.getElementById('btn-acc-load-all');
@@ -3848,28 +3875,25 @@
                 loadBtn.innerHTML = `<i class="fa fa-spinner fa-spin"></i> <span>Loading...</span>`;
             }
 
-            setAccountLoadingState(true, "Connecting to Dataverse for full history...", 5);
+            setAccountLoadingState(true, "Connecting to Dataverse for full history...", 8);
             activeTimeFrame = 'all';
             document.querySelectorAll('.time-btn').forEach(b => {
                 b.classList.remove('active', 'dimmed');
                 if (b.id === 'tf-all') b.classList.add('active');
             });
 
+            // Let the browser paint the loading banner before starting the network fetch
+            await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 30)));
+
             try {
                 await refreshData(true);
-                setAccountLoadingState(true, `Processing ${fullData.length.toLocaleString()} records...`, 100);
-                Toastify({ text: `Full history loaded (${fullData.length.toLocaleString()} records)!`, style: { background: "#10b981" } }).showToast();
-
-                const raw = document.getElementById('acc-batch-input')?.value || '';
-                if (extractAccountNumbers(raw).length > 0) {
-                    runAccountBatchSearch(true);
-                }
-            } finally {
+                setAccountLoadingState(true, `Processing ${recordsFetched.toLocaleString()} records...`, 98);
+            } catch (e) {
                 isLoadingAllAccounts = false;
                 setAccountLoadingState(false);
                 if (loadBtn) {
                     loadBtn.disabled = false;
-                    loadBtn.innerHTML = `<i class="fa fa-database"></i> <span>Load All History</span>`;
+                    loadBtn.innerHTML = `<i class="fa fa-sync"></i> <span>Refresh History</span>`;
                 }
             }
         }
@@ -3913,14 +3937,17 @@
                 return;
             }
 
+            if (isLoadingAllAccounts) {
+                Toastify({ text: "Still loading full history — results will appear automatically once finished!", style: { background: "#3b82f6" } }).showToast();
+                return;
+            }
+
             const checkBtn = document.getElementById('btn-acc-check');
             if (checkBtn) {
                 checkBtn.disabled = true;
                 checkBtn.innerHTML = `<i class="fa fa-spinner fa-spin mr-1"></i> Scanning`;
             }
-            if (!isLoadingAllAccounts) {
-                setAccountLoadingState(true, `Scanning ${accounts.length.toLocaleString()} accounts across ${fullData.length.toLocaleString()} records...`, 65);
-            }
+            setAccountLoadingState(true, `Scanning ${accounts.length.toLocaleString()} accounts across ${fullData.length.toLocaleString()} records...`, 75);
 
             setTimeout(() => {
                 const useFilters = document.getElementById('acc-use-filters')?.checked;
