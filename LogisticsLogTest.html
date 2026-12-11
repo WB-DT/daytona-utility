@@ -500,12 +500,26 @@
                             <input type="checkbox" id="acc-use-filters" onchange="runAccountBatchSearch()" class="accent-[var(--brand)]">
                             <span>Respect Top Filters</span>
                         </label>
-                        <button onclick="setTimeFrame('all')" class="px-3 py-2 bg-blue-900/60 border border-blue-500 text-blue-200 rounded text-[9px] font-black uppercase hover:bg-blue-600 hover:text-white transition" title="Pull full history from Dataverse beyond the default 3 months">
-                            <i class="fa fa-database mr-1"></i> Load All History
+                        <button onclick="loadAllHistoryForAccounts()" id="btn-acc-load-all" class="px-3 py-2 bg-blue-900/60 border border-blue-500 text-blue-200 rounded text-[9px] font-black uppercase hover:bg-blue-600 hover:text-white transition flex items-center gap-1.5" title="Pull full history from Dataverse beyond the default 3 months">
+                            <i class="fa fa-database"></i> <span>Load All History</span>
                         </button>
                         <button onclick="exportAccountLookup()" id="btn-acc-export" class="hidden bg-green-600 text-white px-4 py-2 rounded text-[10px] font-black uppercase hover:bg-green-500 transition shadow flex items-center gap-2">
                             <i class="fa fa-file-excel"></i> Export Results
                         </button>
+                    </div>
+                </div>
+
+                <!-- Loading Progress Banner -->
+                <div id="acc-loading-banner" class="hidden mb-4 glass-panel rounded-xl p-3 border border-[var(--brand)]/50 bg-[var(--brand)]/10 shrink-0">
+                    <div class="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-[var(--brand)] mb-2">
+                        <span class="flex items-center gap-2">
+                            <i class="fa fa-circle-notch fa-spin text-sm"></i>
+                            <span id="acc-loading-text">Loading records from Dataverse...</span>
+                        </span>
+                        <span id="acc-loading-pct" class="font-mono text-xs">0%</span>
+                    </div>
+                    <div class="w-full h-2 bg-black/50 rounded-full overflow-hidden border border-[var(--border)]">
+                        <div id="acc-progress-fill" class="h-full bg-gradient-to-r from-[var(--brand)] to-emerald-400 transition-all duration-300" style="width: 0%;"></div>
                     </div>
                 </div>
 
@@ -518,7 +532,7 @@
                         </div>
                         <textarea id="acc-batch-input" oninput="updateDetectedAccountCount()" class="input-dark flex-1 resize-none font-mono text-xs leading-relaxed p-2.5" placeholder="C1234567&#10;C7654321&#10;C0098765"></textarea>
                         <div class="flex flex-col gap-1.5">
-                            <button onclick="runAccountBatchSearch()" class="w-full py-2 px-2 bg-[var(--brand)] text-black rounded font-black text-[9px] uppercase tracking-wider hover:brightness-110 transition shadow">
+                            <button onclick="runAccountBatchSearch()" id="btn-acc-check" class="w-full py-2 px-2 bg-[var(--brand)] text-black rounded font-black text-[9px] uppercase tracking-wider hover:brightness-110 transition shadow">
                                 <i class="fa fa-search mr-1"></i> Check
                             </button>
                             <button onclick="clearAccountBatchSearch()" class="w-full py-1.5 px-2 bg-black/50 border border-[var(--border)] text-[var(--text-dim)] hover:text-white rounded font-black text-[9px] uppercase transition">
@@ -1276,6 +1290,15 @@
             const txt = document.getElementById('progress-text');
             if(fill) fill.style.width = `${pct}%`;
             if(txt) txt.innerText = `Loaded ${recordsFetched} of ${totalRecordsToFetch} records (${pct}%)`;
+
+            const accFill = document.getElementById('acc-progress-fill');
+            const accTxt = document.getElementById('acc-loading-text');
+            const accPct = document.getElementById('acc-loading-pct');
+            if (accFill) accFill.style.width = `${pct}%`;
+            if (accPct) accPct.innerText = `${pct}%`;
+            if (accTxt && isLoadingAllAccounts) {
+                accTxt.innerText = `Extracting full history from Dataverse... (${recordsFetched.toLocaleString()} of ${totalRecordsToFetch.toLocaleString()} records)`;
+            }
         }
 
         async function refreshData(silent = false) {
@@ -1319,7 +1342,7 @@
                 
                 totalRecordsToFetch = j['@odata.count'] || 500000;
                 recordsFetched = j.value ? j.value.length : 0;
-                if (!silent) updateLoadingProgress();
+                updateLoadingProgress();
 
                 let allData = j.value || [];
                 let nextLink = j['@odata.nextLink'];
@@ -1340,7 +1363,7 @@
                             if (pj.value && pj.value.length > 0) {
                                 allData.push(...pj.value);
                                 recordsFetched += pj.value.length;
-                                if (!silent) updateLoadingProgress();
+                                updateLoadingProgress();
                             }
                             currentLink = pj['@odata.nextLink'] ? pj['@odata.nextLink'] : null;
                         } catch(e) { break; }
@@ -3794,6 +3817,62 @@
         let accLookupResults = [];
         let accLookupFilter = 'all';
         let accLookupExpanded = new Set();
+        let isLoadingAllAccounts = false;
+
+        function setAccountLoadingState(active, message = "Loading...", pct = null) {
+            const banner = document.getElementById('acc-loading-banner');
+            const textEl = document.getElementById('acc-loading-text');
+            const pctEl = document.getElementById('acc-loading-pct');
+            const fillEl = document.getElementById('acc-progress-fill');
+            if (!banner) return;
+
+            if (active) {
+                banner.classList.remove('hidden');
+                if (textEl) textEl.innerText = message;
+                if (pct !== null) {
+                    if (pctEl) pctEl.innerText = `${pct}%`;
+                    if (fillEl) fillEl.style.width = `${pct}%`;
+                }
+            } else {
+                banner.classList.add('hidden');
+            }
+        }
+
+        async function loadAllHistoryForAccounts() {
+            if (isLoadingAllAccounts || isFetchingBackground) return;
+            isLoadingAllAccounts = true;
+
+            const loadBtn = document.getElementById('btn-acc-load-all');
+            if (loadBtn) {
+                loadBtn.disabled = true;
+                loadBtn.innerHTML = `<i class="fa fa-spinner fa-spin"></i> <span>Loading...</span>`;
+            }
+
+            setAccountLoadingState(true, "Connecting to Dataverse for full history...", 5);
+            activeTimeFrame = 'all';
+            document.querySelectorAll('.time-btn').forEach(b => {
+                b.classList.remove('active', 'dimmed');
+                if (b.id === 'tf-all') b.classList.add('active');
+            });
+
+            try {
+                await refreshData(true);
+                setAccountLoadingState(true, `Processing ${fullData.length.toLocaleString()} records...`, 100);
+                Toastify({ text: `Full history loaded (${fullData.length.toLocaleString()} records)!`, style: { background: "#10b981" } }).showToast();
+
+                const raw = document.getElementById('acc-batch-input')?.value || '';
+                if (extractAccountNumbers(raw).length > 0) {
+                    runAccountBatchSearch(true);
+                }
+            } finally {
+                isLoadingAllAccounts = false;
+                setAccountLoadingState(false);
+                if (loadBtn) {
+                    loadBtn.disabled = false;
+                    loadBtn.innerHTML = `<i class="fa fa-database"></i> <span>Load All History</span>`;
+                }
+            }
+        }
 
         function extractAccountNumbers(rawText) {
             const matches = (rawText || '').toUpperCase().match(/C\d{7}/g) || [];
@@ -3834,8 +3913,18 @@
                 return;
             }
 
-            const useFilters = document.getElementById('acc-use-filters')?.checked;
-            const sourcePool = useFilters ? filteredData : fullData;
+            const checkBtn = document.getElementById('btn-acc-check');
+            if (checkBtn) {
+                checkBtn.disabled = true;
+                checkBtn.innerHTML = `<i class="fa fa-spinner fa-spin mr-1"></i> Scanning`;
+            }
+            if (!isLoadingAllAccounts) {
+                setAccountLoadingState(true, `Scanning ${accounts.length.toLocaleString()} accounts across ${fullData.length.toLocaleString()} records...`, 65);
+            }
+
+            setTimeout(() => {
+                const useFilters = document.getElementById('acc-use-filters')?.checked;
+                const sourcePool = useFilters ? filteredData : fullData;
 
             // Index records by normalized account number (C + 7 digits)
             const accMap = {};
@@ -3878,10 +3967,17 @@
             document.getElementById('acc-stat-tickets').innerText = totalTickets;
 
             const scopeLabel = useFilters ? `Filtered View (${sourcePool.length} records)` : `All Loaded Data (${sourcePool.length} records)`;
-            document.getElementById('acc-scope-note').innerText = `Searched: ${scopeLabel}`;
-            document.getElementById('btn-acc-export').classList.remove('hidden');
+                document.getElementById('acc-scope-note').innerText = `Searched: ${scopeLabel}`;
+                document.getElementById('btn-acc-export').classList.remove('hidden');
 
-            renderAccountLookupTable();
+                renderAccountLookupTable();
+
+                if (checkBtn) {
+                    checkBtn.disabled = false;
+                    checkBtn.innerHTML = `<i class="fa fa-search mr-1"></i> Check`;
+                }
+                if (!isLoadingAllAccounts) setAccountLoadingState(false);
+            }, 20);
         }
 
         function renderAccountLookupTable() {
