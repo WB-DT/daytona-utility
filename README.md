@@ -23,6 +23,20 @@ node release/daytona-utility-main/tests/server.mjs 4431
 
 Open `http://127.0.0.1:4431/ACTPrerelease.html` and `http://127.0.0.1:4431/Managers%20Console.html`. The `tests/server.mjs` helper serves the live repository copy on `127.0.0.1` only.
 
+All apps on one local shelf:
+
+```
+node tools/local_apps_server.mjs
+```
+
+Open `http://127.0.0.1:4440/` to test every full app from the team: ACT Prerelease, Manager Console, Performance Review Portal, Performance Review Reporting, the docx reader and the round table. Each app lists its live source; the packaged apps also list their frozen release package copy, and ACT and the Manager Console list the earlier snapshot in `build/`. The page shows live file changes, whether the live copy matches its package, Team Hub notes and a reload-on-change preview. For the round table link and status, start the watcher too:
+
+```
+node tools/agent-roundtable-server.mjs
+```
+
+The shelf binds `127.0.0.1` only and makes no external network calls. Set `PORT` to change the port; set `LOCAL_APPS_ROOT` to read app files from another folder.
+
 ### Checks
 
 Root browser checks (27 tests: 19 ACT, 6 Manager Console, 2 docx):
