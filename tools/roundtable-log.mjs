@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Append one running update to a round-table live log.
+// Usage: node tools/roundtable-log.mjs --app performance-review --agent runner --text "Checking the archive scroll."
+import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SPEAKERS = new Set(['newbie', 'power', 'chaos', 'a11y', 'mobile', 'debug', 'table', 'runner', 'buffy']);
+const KINDS = new Set(['talk', 'update', 'progress']);
+const LOG_FILE = 'live-log.jsonl';
+
+function usage(exitCode = 0) {
+  const text = `Usage: node tools/roundtable-log.mjs --app <app-id> [options]
+
+Append a running update to test-results/<app-id>/roundtable/${LOG_FILE}.
+
+Options:
+  --app <id>       App folder under test-results (required)
+  --text <text>    Update text (required, or pass --text - to read stdin)
+  --agent <id>     runner (default), buffy, table, newbie, power, chaos, a11y, mobile or debug
+  --kind <kind>    update (default), progress or talk
+  --path <path>    Optional local file path attached to the log line
+  --id <id>        Optional fixed log id
+
+Example:
+  node tools/roundtable-log.mjs --app performance-review --text "Verification passed."`;
+  console.log(text);
+  process.exit(exitCode);
+}
+
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--help' || token === '-h') usage(0);
+    if (!token.startsWith('--')) throw new Error(`Unexpected argument: ${token}`);
+    const key = token.slice(2);
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for --${key}`);
+    args[key] = value;
+    i += 1;
+  }
+  return args;
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function main() {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    usage(1);
+  }
+  const app = String(args.app || '').trim();
+  if (!app) {
+    console.error('--app is required.');
+    usage(1);
+  }
+  if (app.length > 80 || !/^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])*$/.test(app)) {
+    console.error('App id must start with a letter or number and may only contain letters, numbers, single dots, underscores and hyphens.');
+    process.exit(1);
+  }
+  const resultsDir = resolve(ROOT, 'test-results');
+  const appDir = resolve(resultsDir, app);
+  if (appDir === resultsDir || !appDir.startsWith(resultsDir + sep)) {
+    console.error('App id must stay inside test-results.');
+    process.exit(1);
+  }
+  if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
+    console.error(`App folder not found: test-results/${app}`);
+    process.exit(1);
+  }
+
+  let text = args.text;
+  if (text === '-' || (text === undefined && !process.stdin.isTTY)) text = await readStdin();
+  text = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (!text) {
+    console.error('--text is required.');
+    usage(1);
+  }
+  const agent = String(args.agent || 'runner').toLowerCase();
+  if (!SPEAKERS.has(agent)) {
+    console.error(`Unknown agent: ${agent}`);
+    process.exit(1);
+  }
+  const kind = String(args.kind || 'update').toLowerCase();
+  if (!KINDS.has(kind)) {
+    console.error(`Unknown kind: ${kind}`);
+    process.exit(1);
+  }
+  const entry = {
+    id: args.id || `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    ts: new Date().toISOString(),
+    app,
+    agent,
+    kind,
+    text: text.slice(0, 4000),
+    source: 'live'
+  };
+  if (args.path) entry.path = String(args.path).slice(0, 300);
+
+  const roundtableDir = join(appDir, 'roundtable');
+  mkdirSync(roundtableDir, { recursive: true });
+  appendFileSync(join(roundtableDir, LOG_FILE), `${JSON.stringify(entry)}\n`, 'utf8');
+  console.log(JSON.stringify(entry));
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exit(1);
+});

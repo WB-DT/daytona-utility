@@ -1,0 +1,159 @@
+# ACT Prerelease, Manager Console, and the docx reader
+
+This repo holds the ACT prerelease app, the ACT Manager Console, the email asset payload, the guides and evidence, and a small browser reader for Word `.docx` files.
+
+## ACT + Manager Console pair
+
+The canonical source is the live repository copy in `release/daytona-utility-main/`.
+
+- **ACT prerelease:** `release/daytona-utility-main/ACTPrerelease.html` (build `6.10.26-act44-cache-hardening-1`). It keeps the single-file app shape. The email asset loader is inline and reads `ACT101_Email_Assets.payload.txt` beside the page. Toasts use the same dark slide-in card as the Manager Console, with a title, body, and optional action buttons; unread manager notifications in ACT show **Open account** and **Dismiss**.
+- **Manager Console:** `release/daytona-utility-main/Managers Console.html`. It uses the CSS and JS files in `assets/` and the supporting files in `modules/`. Unread items raise a toast with Open account and Dismiss; the bell opens the drawer. Failed activity loads show an error toast and are not cached; saving a note invalidates that account's cached history. A save that finishes after an account switch leaves the new account's panel and message draft intact. The response form has response type, message, and Save to ACT.
+- **Manager integration:** `release/daytona-utility-main/act-integration/` holds the notification bridge that is inlined in `ACTPrerelease.html`. `schema/` holds the notification table files.
+- **Frozen live page:** `ACT.html` stays unchanged until the prerelease is signed off. The console link in `assets/js/config.js` still points at `ACT.html`.
+- **Data and fixtures:** `mock-data.json` has 41 fake ACT accounts. `tools/manager-fixture.mjs` has the Manager Console demo fixture. The Performance Review Portal demo review (`demo-review-*`) uses fictional sample data; rebuild it with `python tools/build_demo_review.py` and check it with `python tools/check_demo_review.py`. Tests and guides stub Microsoft sign-in and Dataverse, so no real sign-in or write happens.
+- **Historical files:** `build/` holds the 2026-12-11 snapshots and the performance baselines used by older reports. It is not the current app.
+- **Reports:** `TEST-REPORT-round3.md` is the current status. `TEST-REPORT-round2.md`, `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `security-report.md`, `perf-report.md`, and `threat-model.md` describe older rounds and stay as history.
+- **Guides:** `guide/` and `guide.json` for ACT; `guide/manager/` and `guide.manager.json` for the Manager Console.
+
+Run the pair from the repo root:
+
+```
+node release/daytona-utility-main/tests/server.mjs 4431
+```
+
+Open `http://127.0.0.1:4431/ACTPrerelease.html` and `http://127.0.0.1:4431/Managers%20Console.html`. The `tests/server.mjs` helper serves the live repository copy on `127.0.0.1` only.
+
+### Checks
+
+Root browser checks (27 tests: 19 ACT, 6 Manager Console, 2 docx):
+
+```
+node release/daytona-utility-main/tests/server.mjs 4431
+python -m http.server 4413 --bind 127.0.0.1
+npx playwright test --reporter=line
+```
+
+The ACT and Manager specs use `APP_URL` and `MANAGER_URL` (default `http://127.0.0.1:4431/...`). The docx spec uses `DOCX_URL` (default `http://127.0.0.1:4413/docx/index.html`).
+
+Live-lane checks:
+
+```
+python release/daytona-utility-main/tests/static_checks.py
+node release/daytona-utility-main/tests/staged-logic.mjs
+node release/daytona-utility-main/tests/console-smoke.mjs
+```
+
+Round-table probes (44 checks across six seats):
+
+```
+node test-results/act-managers/final-agents/probes/run-probes.mjs
+```
+
+## Guides and videos
+
+- **ACT:** `guide/ACT-detailed-guide.pptx` (29 slides, 10 steps, 17 sections), `guide/demo.webm`, `guide/demo.mp4`, and `guide/preview.html`.
+- **Manager Console:** `guide/manager/manager-detailed-guide.pptx` (23 slides, 11 steps, 10 sections), `guide/manager/demo.webm`, `guide/manager/demo.mp4`, and `guide/manager/preview.html`.
+- `guide/act-guide.pptx` and `guide/manager/manager-guide.pptx` mirror the current detailed decks.
+- Capture: `GUIDE=guide.json node tools/guide_deck.mjs` or `GUIDE=guide.manager.json node tools/guide_deck.mjs`.
+- Build a deck: `OUT_PATH=guide/ACT-detailed-guide.pptx python tools/build_guide_pptx.py guide/steps.json` or `OUT_PATH=guide/manager/manager-detailed-guide.pptx python tools/build_guide_pptx.py guide/manager/steps.json`.
+- The Manager guide uses the live layout: notification toast, queue filters, scoped account information, manager response, note history, notification drawer, reporting, and the 390 px phone layout. The ACT guide shows the Send to Masonville button, its completed state, and the email template image.
+- Both videos are silent and use on-screen step or section captions. They use fixture data only.
+
+## Docx reader
+
+- Parser: `docx/docx-parse.js` — no dependency and no server.
+- Demo: `docx/index.html`
+- Docs: `docx/README.md`
+
+Run from the repo root:
+
+```
+python -m http.server 4413 --bind 127.0.0.1
+```
+
+Open `http://127.0.0.1:4413/docx/index.html` and choose `tests/fixtures/sample.docx`.
+
+The page reads the document body, paragraphs, runs, headings, lists, tables (including nested tables and formatted cells), comments, tracked changes and links. It shows the visible text and the original text with deletions. It does not upload the file.
+
+Build the docx fixture again with `python tools/make_docx_fixture.py`. Cross-check with the linked Python library with `python tools/docx_crosscheck.py`.
+
+## GitHub upload packages
+
+Each app ships as a zip archive in `release/packages/` and as the same files in a folder. Each zip has the app files at the archive root, with no outer folder. Unzip it at the GitHub repository root, not inside `release/daytona-utility-main/`; the files match existing live paths and replace the originals.
+
+| App | Zip archive | Files | Size |
+|---|---|---:|---:|
+| ACT Prerelease | `release/packages/ACTPrerelease.zip` | 2 | 6,484,766 bytes |
+| Manager Console | `release/packages/ManagersConsole.zip` | 19 | 27,534 bytes |
+| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 11 | 1,066,383 bytes |
+
+- `ACTPrerelease.zip`: `ACTPrerelease.html` and `ACT101_Email_Assets.payload.txt`.
+- `ManagersConsole.zip`: `Managers Console.html`, five CSS files under `assets/css/`, ten JS files under `assets/js/`, and three supporting files under `modules/`.
+- `PerformanceReviewPortal.zip`: `index.html`, `PerformanceReviewPortal.html`, companion bundles, the demo loader, and sample review HTML, DOCX, and JSON files.
+
+Build or refresh all folders and zips from the live repository copy:
+
+```
+python tools/package_github_apps.py
+```
+
+Folder hashes, zip hashes, bytes, and entry counts go to `release/packages/MANIFEST.md` and `release/packages/MANIFEST.json`, outside the app folders and zips.
+
+Verify all three zips and their extracted dependencies:
+
+```
+python tools/check_package_zips.py --report test-results/zip-smoke/report.json
+```
+
+The check confirms each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass. Extracted-zip smoke: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the Portal loads with HTTP 200, zero local 404s, and zero page errors (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
+
+Check an unpacked or served ACT package folder:
+
+```
+python -m http.server 4432 --bind 127.0.0.1 --directory release/packages/ACTPrerelease
+node tools/check_package_split.mjs http://127.0.0.1:4432/ACTPrerelease.html
+```
+
+The check verifies the inline payload loader, one hydrated email image, the packaged payload file, and the diagnostics export. It writes `test-results/act-package-smoke/report.json`.
+
+## Agent round table
+
+`agent-roundtable.html` shows the six reviewer seats and the live table-talk conversation for every monitored project. It reads all project folders under `test-results/` every 1.5 seconds through a small local server, so new projects, seats, counts, notes, trackers, and running updates change while work happens.
+
+Start the watcher from the repo root:
+
+```
+node tools/agent-roundtable-server.mjs
+```
+
+Open `http://127.0.0.1:4417/agent-roundtable.html` (or open `agent-roundtable.html` while the watcher runs). The server binds `127.0.0.1` only and makes no live service calls.
+
+The page is split into markup (`agent-roundtable.html`), styling (`tools/roundtable/roundtable.css`), and ten deferred modules under `tools/roundtable/` (`tracker-rules`, `core`, `avatars`, `talk`, `charts`, `tracker`, `tracker-dialog`, `horde`, `room`, `boot`), each under 500 lines. Tracker rules have one source, `tools/roundtable/tracker-rules.js`: the page loads it as a script, and `tools/roundtable-tracker.mjs` wraps it for the server and XLSX export. The server uses the shared rules to supply per-app `history` summaries and combined totals. The page renders those summaries and sums them only for the grand total row in Stats by app; browser modules do not copy the rule functions. Polls update only what changed, so unchanged polls do not rebuild tables, horde seats, KPIs, or talk notes. Keyboard focus stays on the same control across polls, live updates, archive loads, tracker day-table rebuilds, and scope switches. If a focused note, day row, project link, or seat disappears, focus moves to the nearest sensible remaining control; if all projects or talk notes disappear, focus moves to the Live toggle. Opening `agent-roundtable.html` directly from disk still works while a watcher runs on `127.0.0.1:4417`; the isolated check harness serves over HTTP instead.
+
+Run the repeatable round-table checks with:
+
+```
+node tools/check-roundtable.mjs
+```
+
+The script copies the page, tools, and project `roundtable/` folders to a temporary directory, starts its own server, runs 87 checks across rules, API, server, workbook, browser focus, layout, and axe-core, and removes the temporary directory.
+
+- **All projects** is the default scope. The page monitors every discovered project folder (currently `act-managers`, `workforce`, and `performance-review`); adding a project folder under `test-results/` with a `roundtable/` or agent report folder makes it appear without a restart. The project buttons switch to one project; the primary `test-results/act-managers/roundtable/app.json` card stays first in the list.
+- **Full horde:** the Full horde card shows every reviewer seat in the current scope. In All projects it shows all 18 seats (six reviewers for each of the three projects); in one project it shows that project's six seats. Each seat shows the reviewer name, report status, and open or fixed count. Select any seat to switch to that project and open that reviewer's report at the table.
+- **All-project reporting:** the review room sums seat findings and checks, the table talk merges every project feed with project labels, day dividers (Today, Yesterday, then weekday and date), and “Replying to …” labels for reply notes, and the tracker sums every project's totals. Totals refresh on each poll and immediately after a day save or scope switch; a sequence guard drops older poll responses so a slow poll cannot roll back fresh totals. Tracker **Export XLSX** and **All months** download all projects or the selected project. The all-project workbook adds a Projects table to Summary, a Project column in Daily Report, and a Project column in Live Log.
+- **Stats by app:** the Stats by app table shows all-time totals for each project (work items, bug fixes, AI integrations, checks, hours saved, cost saved) plus a total row and each project's logged day count and date range. It covers every logged day, not only the selected month. The month cards and charts above still follow the month selector. Select a project name in the table to switch scope. Unchanged polls keep the same table rows and keyboard focus. A data change rebuilds the table and restores focus to the same project link, or to a remaining project link if that project disappears. Enter or a click on a project name moves focus to the newly selected project link. Historical entries added from the earlier review rounds mark their hours and savings as estimates in the day notes.
+- **Day detail:** the **Day** filter in the day-by-day card shows one date. In All projects it lists one row per project for that date with separate Edit/Log actions; in a single project it shows that project's row. Month totals and charts stay on the full month.
+- Current primary app reports: all six ACT reports load with a result summary, findings, check counts, and evidence (44 of 44 checks, 15 fixed, 0 open combined across the six reports). Historical feed entries cover Dec 10–15 for all three projects (48, 17 and 35 feed notes, plus live-log updates), with replies between all six reviewers and Buffy. Current full-history tracker totals: 37 work items, 106 bug fixes, 1 AI integration, 813 checks, 29 hours saved, and $1,450 saved across 7 project-days on 4 logged dates (Dec 10, 11, 14 and 15). Per app: ACT 16 work / 39 fixes / 0 AI / 245 checks / 13 h / $650 (3 days); Workforce 5 / 21 / 1 / 85 / 3 h / $150 (1 day); Performance Review Portal 16 / 46 / 0 / 483 / 13 h / $650 (3 days).
+- Selecting a reviewer seat shows that reviewer's current report result summary with check count, fixed and open totals, and evidence count. It refreshes when the report file changes. Selecting a table-talk note shows that note.
+- Seat reports: `test-results/<project>/final-agents/<seat>.md` and matching `probe.json` files.
+- Project talk and live log: `test-results/<project>/roundtable/feed.json` and `live-log.jsonl`.
+- Trackers: `test-results/<project>/roundtable/tracker.json` (one file per project; a project without a file shows zeros until its first save).
+- Primary app metadata: `test-results/act-managers/roundtable/app.json`.
+
+Log a running update while work happens:
+
+```
+node tools/roundtable-log.mjs --app act-managers --agent buffy --kind progress --text "Checking the account queue."
+```
+
+Poll the page state at `http://127.0.0.1:4417/api/state` (`appCount`, combined `tracker`, and per-project `apps` with `history` day-count, date-range, and total summaries), the log at `/api/log?app=act-managers`, or the tracker at `/api/tracker?app=all` or `/api/tracker?app=act-managers`. Each single-project tracker and save response includes the same `history` summary; a save also returns the new `combinedTracker`. Static page assets are served from `/tools/roundtable/` by allowlist, and unknown asset paths return 404. The page also exports an XLSX workbook at `/api/export.xlsx?app=all` or `?app=<id>` with `month=YYYY-MM` or `all=1`.

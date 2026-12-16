@@ -1,0 +1,261 @@
+// Core constants, shared state, DOM references, and pure formatting helpers.
+// No rendering or network calls live here.
+(function (RT) {
+  'use strict';
+
+  const AGENTS = [
+    { id: 'newbie', name: 'Newbie', role: 'First-time user' },
+    { id: 'power', name: 'Power', role: 'Keyboard and speed' },
+    { id: 'chaos', name: 'Chaos', role: 'Edge cases' },
+    { id: 'a11y', name: 'A11y', role: 'Accessibility' },
+    { id: 'mobile', name: 'Mobile', role: 'Phone and touch' },
+    { id: 'debug', name: 'Debug', role: 'Tracing and checks' }
+  ];
+  const AGENT_BY_ID = new Map(AGENTS.map(agent => [agent.id, agent]));
+  const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:4417' : '';
+  const trackerRules = window.RoundTableTracker || {};
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const INITIAL_WINDOW = 4;
+  const ARCHIVE_PAGE = 4;
+  const SPEAKER_NAMES = { table: 'Table', runner: 'Runner', buffy: 'Buffy' };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const TRACKER_METRICS = [
+    { key: 'work', label: 'Work items', color: '#3F8F6B', input: 'mWork' },
+    { key: 'bugFixes', label: 'Bug fixes', color: '#E4634B', input: 'mBugFixes' },
+    { key: 'aiIntegrations', label: 'AI integrations', color: '#5367C7', input: 'mAiIntegrations' },
+    { key: 'checks', label: 'Checks passed', color: '#D99A22', input: 'mChecks' }
+  ];
+
+  const state = {
+    paused: false,
+    offline: false,
+    pollMs: 1500,
+    pollTimer: null,
+    appId: null,
+    apps: [],
+    app: null,
+    messages: [],
+    feedSignature: '',
+    switcherKey: '',
+    newIds: new Set(),
+    visibleCount: INITIAL_WINDOW,
+    activeIndex: -1,
+    override: null,
+    bubbleAgent: null,
+    tracker: { schema: 1, currency: 'USD', days: {} },
+    trackerRenderSignature: '',
+    trackerMonth: monthKeyLocal(),
+    trackerDay: '',
+    trackerDialogDate: null,
+    trackerDialogApp: null,
+    trackerDialogSeq: 0,
+    trackerDialogBase: null,
+    trackerSaving: false,
+    pollSeq: 0,
+    hordeSignature: '',
+    appStatsSignature: '',
+    logPathShown: ''
+  };
+
+  const el = {
+    appSwitcher: document.getElementById('app-switcher'),
+    appName: document.getElementById('app-name'),
+    appSub: document.getElementById('app-sub'),
+    liveToggle: document.getElementById('live-toggle'),
+    liveLabel: document.getElementById('live-label'),
+    roomBadge: document.getElementById('room-badge'),
+    roomSubtitle: document.getElementById('room-subtitle'),
+    tableCount: document.getElementById('table-count'),
+    tableSub: document.getElementById('table-sub'),
+    seats: document.getElementById('seats'),
+    scene: document.getElementById('scene'),
+    bubble: document.getElementById('speech-bubble'),
+    bubbleName: document.getElementById('bubble-name'),
+    bubbleText: document.getElementById('bubble-text'),
+    bubbleMeta: document.getElementById('bubble-meta'),
+    watchDetail: document.getElementById('watch-detail'),
+    eventNote: document.getElementById('event-note'),
+    talkList: document.getElementById('talk-list'),
+    talkEmpty: document.getElementById('talk-empty'),
+    talkFootnote: document.getElementById('talk-footnote'),
+    pollMeta: document.getElementById('poll-meta'),
+    liveRegion: document.getElementById('live-region'),
+    banner: document.getElementById('server-banner'),
+    trackerMonth: document.getElementById('tracker-month'),
+    trackerPrev: document.getElementById('tracker-prev'),
+    trackerNext: document.getElementById('tracker-next'),
+    trackerThisMonth: document.getElementById('tracker-this-month'),
+    trackerLog: document.getElementById('tracker-log'),
+    trackerSub: document.getElementById('tracker-sub'),
+    trackerExport: document.getElementById('tracker-export'),
+    trackerExportAll: document.getElementById('tracker-export-all'),
+    trackerDayFilter: document.getElementById('tracker-day-filter'),
+    trackerKpis: document.getElementById('tracker-kpis'),
+    roomTitle: document.getElementById('room-title'),
+    hordeRoster: document.getElementById('horde-roster'),
+    hordeTitle: document.getElementById('horde-title'),
+    hordeGroups: document.getElementById('horde-groups'),
+    hordeCount: document.getElementById('horde-count'),
+    hordeSub: document.getElementById('horde-sub'),
+    appStatsCard: document.getElementById('app-stats-card'),
+    appStatsSub: document.getElementById('app-stats-sub'),
+    appStatsTotal: document.getElementById('app-stats-total'),
+    appStatsBody: document.getElementById('app-stats-body'),
+    appStatsFoot: document.getElementById('app-stats-foot'),
+    trackerTbody: document.getElementById('tracker-tbody'),
+    trackerCaption: document.getElementById('tracker-caption'),
+    trackerDailyTitle: document.getElementById('tracker-daily-title'),
+    trackerDailyNote: document.getElementById('tracker-daily-note'),
+    trackerHint: document.getElementById('tracker-hint'),
+    trackerStatus: document.getElementById('tracker-status'),
+    trackerPath: document.getElementById('tracker-path'),
+    chartSavings: document.getElementById('chart-savings'),
+    chartSavingsNote: document.getElementById('chart-savings-note'),
+    chartActivity: document.getElementById('chart-activity'),
+    chartActivityNote: document.getElementById('chart-activity-note'),
+    chartMix: document.getElementById('chart-mix'),
+    chartMixNote: document.getElementById('chart-mix-note'),
+    dayDialog: document.getElementById('day-dialog'),
+    dayForm: document.getElementById('day-form'),
+    dayProjectField: document.getElementById('day-project-field'),
+    dayProject: document.getElementById('mProject'),
+    dayDialogTitle: document.getElementById('day-dialog-title'),
+    dayDialogDate: document.getElementById('day-dialog-date'),
+    dayError: document.getElementById('day-dialog-error'),
+    dayClear: document.getElementById('day-clear'),
+    dayCancel: document.getElementById('day-cancel'),
+    daySave: document.getElementById('day-save')
+  };
+
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function relativeTime(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    const diff = Date.now() - date.getTime();
+    if (!Number.isFinite(diff)) return '';
+    if (diff < 60000) return 'just now';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)} min ago`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)} hr ago`;
+    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function clockTime(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function agentName(id) {
+    return AGENT_BY_ID.get(id)?.name || SPEAKER_NAMES[id] || 'Team';
+  }
+
+  function agentInitial(id) {
+    if (id === 'table') return '•';
+    if (id === 'runner') return 'R';
+    if (id === 'buffy') return 'B';
+    return agentName(id).slice(0, 1);
+  }
+
+  function pad2(value) { return String(value).padStart(2, '0'); }
+  function dateKeyLocal(date = new Date()) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  }
+
+  function monthKeyLocal(date = new Date()) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
+  }
+
+  function isMonthKey(value) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')); }
+  function parseMonthKey(key) { const [year, month] = String(key).split('-').map(Number); return { year, month }; }
+  function monthLabel(key) {
+    const { year, month } = parseMonthKey(key);
+    return new Date(year, month - 1, 1).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  }
+
+  function shiftMonth(key, delta) {
+    const { year, month } = parseMonthKey(key);
+    return monthKeyLocal(new Date(year, month - 1 + delta, 1));
+  }
+
+  function longDateLabel(key) {
+    const [year, month, day] = key.split('-').map(Number);
+    return new Date(year, month - 1, day).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  }
+
+  function shortDateLabel(key) {
+    const [year, month, day] = key.split('-').map(Number);
+    return new Date(year, month - 1, day).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function monthDayList(key) {
+    const { year, month } = parseMonthKey(key);
+    const total = new Date(year, month, 0).getDate();
+    const days = [];
+    for (let day = 1; day <= total; day += 1) {
+      const date = new Date(year, month - 1, day);
+      days.push({
+        key: `${year}-${pad2(month)}-${pad2(day)}`,
+        day,
+        weekdayShort: date.toLocaleDateString([], { weekday: 'short' }),
+        weekdayLong: date.toLocaleDateString([], { weekday: 'long' }),
+        shortLabel: date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+      });
+    }
+    return days;
+  }
+
+  function safeNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+  }
+
+  function round2(value) { return trackerRules.round2(safeNumber(value)); }
+  function formatMoney(value) {
+    const number = safeNumber(value);
+    return number.toLocaleString('en-US', {
+      style: 'currency', currency: 'USD',
+      minimumFractionDigits: number % 1 ? 2 : 0, maximumFractionDigits: 2
+    });
+  }
+
+  function formatHours(value) {
+    return `${safeNumber(value).toLocaleString('en-US', { maximumFractionDigits: 2 })} h`;
+  }
+
+  function formatCount(value) { return Math.round(safeNumber(value)).toLocaleString('en-US'); }
+
+  function emptyTracker() { return { schema: 1, currency: 'USD', days: {} }; }
+  function trackerFor(app) {
+    return app && app.tracker && typeof app.tracker === 'object' ? app.tracker : emptyTracker();
+  }
+
+  // Guarded DOM setters keep idle polls from replacing identical text nodes
+  // or attributes. They also keep keyboard focus stable.
+  function setText(node, value) {
+    if (!node) return;
+    const next = String(value ?? '');
+    if (node.textContent !== next) node.textContent = next;
+  }
+
+  function setAttr(node, name, value) {
+    if (!node) return;
+    const next = String(value);
+    if (node.getAttribute(name) !== next) node.setAttribute(name, next);
+  }
+
+  function setClass(node, value) {
+    if (node && node.className !== value) node.className = value;
+  }
+
+  Object.assign(RT, {
+    AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE,
+    SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
+    clamp, relativeTime, clockTime, agentName, agentInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
+    setText, setAttr, setClass
+  });
+})(window.RoundTable = window.RoundTable || {});

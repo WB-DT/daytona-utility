@@ -1,0 +1,14 @@
+// Boot sequence for the round table page.
+(function (RT) {
+  'use strict';
+  RT.initRoom();
+  RT.initTrackerControls();
+  RT.initTrackerDialog();
+  RT.buildSeats();
+  RT.updateLiveLabel();
+  RT.renderFeed();
+  RT.updateSeats(null);
+  RT.renderTracker();
+  RT.renderAppStats();
+  RT.startPolling();
+})(window.RoundTable);

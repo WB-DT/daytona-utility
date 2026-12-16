@@ -1,0 +1,496 @@
+// Review room: seats, speech bubble, scope switching, polling, and offline handling.
+(function (RT) {
+  'use strict';
+
+  const {
+    AGENTS, API_BASE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime,
+    emptyTracker, formatCount, monthKeyLocal, reducedMotion, relativeTime, renderHordeRoster,
+    setAttr, setClass, setText, state, el, trackerFor
+  } = RT;
+
+  function buildSeats() {
+    el.seats.replaceChildren();
+    for (const agent of AGENTS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `seat seat--${agent.id}`;
+      button.dataset.agent = agent.id;
+      button.innerHTML = `
+        <span class="seat-avatar" aria-hidden="true">${avatarSvg(agent.id)}</span>
+        <span class="seat-label">
+          <span class="seat-name"></span>
+          <span class="seat-role"></span>
+          <span class="seat-stat">…</span>
+        </span>`;
+      button.querySelector('.seat-name').textContent = agent.name;
+      button.querySelector('.seat-role').textContent = agent.role;
+      button.addEventListener('click', () => onSeatClick(agent.id));
+      el.seats.appendChild(button);
+    }
+  }
+
+  function updateSeats(app) {
+    const byId = new Map((app?.agents || []).map(agent => [agent.id, agent]));
+    for (const def of AGENTS) {
+      const seat = el.seats.querySelector(`.seat[data-agent="${def.id}"]`);
+      if (!seat) continue;
+      const agent = byId.get(def.id);
+      const stat = seat.querySelector('.seat-stat');
+      if (!agent || agent.status === 'waiting') {
+        setText(stat, 'waiting');
+        setAttr(seat, 'title', `${def.name} · waiting for a local report`);
+        continue;
+      }
+      const open = agent.counts?.openTotal || 0;
+      const high = agent.counts?.highOpen || 0;
+      setText(stat, open === 0 ? 'all clear' : `${open} open`);
+      const countText = open === 0
+        ? 'No open findings.'
+        : `${open} open finding${open === 1 ? '' : 's'}${high ? `, ${high} high.` : '.'}`;
+      setAttr(seat, 'title', `${def.name} · ${countText} ${agent.summary || ''}`.trim());
+    }
+  }
+
+  function positionBubble() {
+    if (!el.bubble.classList.contains('is-visible')) return;
+    if (window.matchMedia('(max-width: 640px)').matches) return;
+    const sceneRect = el.scene.getBoundingClientRect();
+    const bubbleRect = el.bubble.getBoundingClientRect();
+    const bw = bubbleRect.width || 240;
+    const bh = bubbleRect.height || 80;
+    const seat = state.bubbleAgent ? el.seats.querySelector(`.seat[data-agent="${state.bubbleAgent}"]`) : null;
+    let left;
+    let top;
+    if (seat && seat.getClientRects().length) {
+      const sr = seat.getBoundingClientRect();
+      const sx = sr.left - sceneRect.left;
+      const sy = sr.top - sceneRect.top;
+      const cx = sx + sr.width / 2;
+      const cy = sy + sr.height / 2;
+      const maxLeft = Math.max(8, sceneRect.width - bw - 8);
+      if (sy > sceneRect.height * 0.58) {
+        // Bottom row: sit above the seat, aligned toward the outside edge.
+        top = sy - bh - 10;
+        if (cx > sceneRect.width * 0.6) left = sx + sr.width - bw;
+        else if (cx < sceneRect.width * 0.4) left = sx;
+        else left = cx - bw / 2;
+      } else if (sy < sceneRect.height * 0.27) {
+        // Top row: sit below the seat, aligned toward the outside edge.
+        top = sy + sr.height + 10;
+        if (cx > sceneRect.width * 0.6) left = sx + sr.width - bw;
+        else if (cx < sceneRect.width * 0.4) left = sx;
+        else left = cx - bw / 2;
+      } else if (cx < sceneRect.width * 0.5) {
+        // Left side seat: speak inward over the table.
+        left = sx + sr.width + 10;
+        top = cy - bh / 2;
+      } else {
+        // Right side seat: speak inward over the table.
+        left = sx - bw - 10;
+        top = cy - bh / 2;
+      }
+      left = clamp(left, 8, maxLeft);
+      top = clamp(top, 8, Math.max(8, sceneRect.height - bh - 8));
+    } else {
+      left = Math.max(8, (sceneRect.width - bw) / 2);
+      top = Math.max(8, sceneRect.height * 0.18);
+    }
+    const leftPx = `${Math.round(left)}px`;
+    const topPx = `${Math.round(top)}px`;
+    if (el.bubble.style.left !== leftPx) el.bubble.style.left = leftPx;
+    if (el.bubble.style.top !== topPx) el.bubble.style.top = topPx;
+  }
+
+  function shortBubbleText(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= 88) return clean;
+    const firstSentence = clean.match(/^(.{24,86}?[.!?])(?:\s|$)/);
+    if (firstSentence) return firstSentence[1];
+    return `${clean.slice(0, 84).replace(/\s+\S*$/, '')}…`;
+  }
+
+  function showBubble(agentId, text, meta = '', { full = false } = {}) {
+    const display = full ? String(text || '').replace(/\s+/g, ' ').trim() : shortBubbleText(text);
+    const metaText = String(meta || '').trim();
+    const changed = state.bubbleAgent !== agentId || el.bubbleText.textContent !== display || el.bubbleMeta.textContent !== metaText;
+    state.bubbleAgent = agentId;
+    const agentKey = agentId || 'table';
+    if (el.bubble.dataset.agent !== agentKey) el.bubble.dataset.agent = agentKey;
+    setText(el.bubbleName, agentName(agentId));
+    setText(el.bubbleText, display);
+    setText(el.bubbleMeta, metaText);
+    if (el.bubbleMeta.hidden !== !metaText) el.bubbleMeta.hidden = !metaText;
+    if (!el.bubble.classList.contains('is-visible')) el.bubble.classList.add('is-visible');
+    if (changed && !reducedMotion.matches) {
+      el.bubble.classList.remove('is-popping');
+      void el.bubble.offsetWidth;
+      el.bubble.classList.add('is-popping');
+    }
+    positionBubble();
+  }
+
+  function sentenceSummary(agent) {
+    const summary = String(agent.summary || '').replace(/\s+/g, ' ').trim();
+    if (summary) return summary;
+    const counts = agent.counts || {};
+    if (agent.checks && agent.checks.total) {
+      return `${agent.checks.passed} of ${agent.checks.total} checks passed. ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.`;
+    }
+    return `${counts.fixed || 0} fixed and ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.`;
+  }
+
+  function reportMeta(agent) {
+    const counts = agent.counts || {};
+    const checks = agent.checks;
+    const parts = [];
+    if (checks && checks.total) parts.push(`${checks.passed} of ${checks.total} checks`);
+    parts.push(`${counts.fixed || 0} fixed`);
+    parts.push(`${counts.openTotal || 0} open`);
+    if (agent.evidenceCount) parts.push(`${agent.evidenceCount} evidence item${agent.evidenceCount === 1 ? '' : 's'}`);
+    return parts.join(' · ');
+  }
+
+  function updateActive(scrollActive = true) {
+    el.seats.querySelectorAll('.seat').forEach(seat => seat.classList.remove('is-speaking'));
+    renderHordeRoster();
+    if (state.override) {
+      const agentId = state.override.agent;
+      const seat = el.seats.querySelector(`.seat[data-agent="${agentId}"]`);
+      if (seat) seat.classList.add('is-speaking');
+      const agent = state.app?.agents?.find(item => item.id === agentId);
+      if (state.override.mode === 'report' && agent) {
+        showBubble(agentId, sentenceSummary(agent), reportMeta(agent), { full: true });
+      } else if (state.override.mode === 'report') {
+        showBubble(agentId, 'Waiting for a local report from this reviewer.');
+      } else {
+        showBubble(agentId, state.override.text || '');
+      }
+      RT.updateActiveTalkItem(false);
+      return;
+    }
+    const message = state.messages[state.activeIndex];
+    if (!message) {
+      el.bubble.classList.remove('is-visible');
+      RT.updateActiveTalkItem(false);
+      return;
+    }
+    const seat = el.seats.querySelector(`.seat[data-agent="${message.agent}"]`);
+    if (seat) seat.classList.add('is-speaking');
+    showBubble(message.agent, message.text, message.projectName || '');
+    RT.updateActiveTalkItem(scrollActive);
+  }
+
+  function selectMessage(index) {
+    if (index < 0 || index >= state.messages.length) return;
+    const message = state.messages[index];
+    state.override = null;
+    state.activeIndex = index;
+    el.liveRegion.textContent = `${agentName(message.agent)} note: ${shortBubbleText(message.text)}`;
+    updateActive();
+  }
+
+  function onSeatClick(agentId) {
+    const agent = state.app?.agents?.find(item => item.id === agentId);
+    state.override = { agent: agentId, mode: 'report', appId: state.appId };
+    if (agent) {
+      el.liveRegion.textContent = `${agentName(agentId)} report: ${sentenceSummary(agent)} ${reportMeta(agent)}.`;
+    } else {
+      el.liveRegion.textContent = `${agentName(agentId)}: waiting for a local report from this reviewer.`;
+    }
+    updateActive();
+  }
+
+  function preferredAppId(apps) {
+    const valid = id => id === 'all' || apps.some(app => app.id === id);
+    let wanted = '';
+    try { wanted = new URLSearchParams(location.search).get('app') || ''; } catch (error) { wanted = ''; }
+    if (valid(wanted)) return wanted;
+    try {
+      const saved = localStorage.getItem('roundtable:app');
+      if (valid(saved)) return saved;
+    } catch (error) {}
+    return 'all';
+  }
+
+  function selectAppScope(appId) {
+    if (!appId || state.appId === appId) return;
+    if (appId !== 'all' && !state.apps.some(app => app.id === appId)) return;
+    state.appId = appId;
+    state.trackerMonth = monthKeyLocal();
+    state.trackerDay = '';
+    try { localStorage.setItem('roundtable:app', appId); } catch (error) {}
+    state.override = null;
+    state.newIds = new Set();
+    state.visibleCount = INITIAL_WINDOW;
+    state.activeIndex = 0;
+    applyState(state.lastPayload || { apps: state.apps, tracker: state.tracker });
+    updateLiveLabel();
+    startPolling();
+  }
+
+  function renderAppSwitcher(apps) {
+    const choices = apps.length ? [{ id: 'all', name: 'All projects' }, ...apps] : [];
+    const nextKey = `${choices.map(app => `${app.id}:${app.name}`).join('|')}::${state.appId || ''}`;
+    if (state.switcherKey === nextKey) return;
+    state.switcherKey = nextKey;
+    const active = document.activeElement;
+    const focusedApp = active && active.classList && active.classList.contains('app-switch') ? active.dataset.app : '';
+    el.appSwitcher.replaceChildren();
+    el.appSwitcher.classList.toggle('is-multiple', choices.length > 0);
+    for (const app of choices) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'app-switch';
+      button.dataset.app = app.id;
+      button.textContent = app.name;
+      button.setAttribute('aria-pressed', String(app.id === state.appId));
+      button.addEventListener('click', () => selectAppScope(app.id));
+      el.appSwitcher.appendChild(button);
+    }
+    if (focusedApp) {
+      const buttons = [...el.appSwitcher.querySelectorAll('.app-switch')];
+      const nextFocus = buttons.find(button => button.dataset.app === focusedApp)
+        || buttons.find(button => button.dataset.app === state.appId)
+        || buttons[0];
+      if (nextFocus) nextFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function applyState(payload, forceApp = false) {
+    state.lastPayload = payload;
+    if (typeof payload.pollMs === 'number' && payload.pollMs > 0) state.pollMs = payload.pollMs;
+    state.apps = Array.isArray(payload.apps) ? payload.apps : [];
+
+    const activeOnEmpty = document.activeElement;
+    const focusNeedsHome = Boolean(activeOnEmpty && activeOnEmpty.closest
+      && activeOnEmpty.closest('#project-tracker, #horde-roster, #app-stats-card, #talk-list, #app-switcher'));
+    if (!state.apps.length) {
+      state.appId = null;
+      renderAppSwitcher(state.apps);
+      state.app = null;
+      state.messages = [];
+      state.feedSignature = '';
+      state.override = null;
+      state.newIds = new Set();
+      state.visibleCount = INITIAL_WINDOW;
+      state.activeIndex = -1;
+      state.tracker = emptyTracker();
+      state.trackerDay = '';
+      if (state.logPathShown !== '') {
+        state.logPathShown = '';
+        el.talkFootnote.replaceChildren('Click a reviewer or a note to bring it to the table. Every update is appended to ');
+        const code = document.createElement('code');
+        code.textContent = 'roundtable/live-log.jsonl';
+        el.talkFootnote.append(code, '.');
+      }
+      setText(el.appName, 'No review folder found');
+      setText(el.appSub, 'Add reports under test-results/<app>/final-agents/');
+      setText(el.roomBadge, 'No reports');
+      setClass(el.roomBadge, 'room-badge is-empty');
+      setText(el.roomSubtitle, 'No app folders with agent reports were found under test-results yet.');
+      setText(el.tableCount, 'Waiting');
+      setText(el.tableSub, 'no app folders yet');
+      setText(el.watchDetail, 'no app reports found under test-results');
+      setText(el.eventNote, 'No folder changes yet');
+      setClass(el.eventNote, 'event-note is-idle');
+      if (el.eventNote.hasAttribute('title')) el.eventNote.removeAttribute('title');
+      setText(el.roomTitle, 'Six reviewers, one table');
+      setText(el.pollMeta, `checked ${clockTime(payload.generatedAt) || 'now'}`);
+      if (el.bubble.classList.contains('is-visible')) el.bubble.classList.remove('is-visible');
+      renderHordeRoster();
+      RT.renderFeed('top');
+      RT.renderTracker();
+      RT.renderAppStats();
+      if (focusNeedsHome && el.liveToggle) el.liveToggle.focus({ preventScroll: true });
+      return;
+    }
+
+    if (forceApp || !state.appId || (state.appId !== 'all' && !state.apps.some(app => app.id === state.appId))) {
+      state.appId = preferredAppId(state.apps);
+    }
+    const allScope = state.appId === 'all';
+    const app = allScope ? buildAllProjectsApp(state.apps, payload.tracker) : (state.apps.find(item => item.id === state.appId) || state.apps[0]);
+    const appChanged = state.app !== null && state.app.id !== app.id;
+    state.app = app;
+    state.tracker = trackerFor(app);
+    setText(el.roomTitle, allScope ? `${state.apps.length * AGENTS.length} reviewers, one table` : `${AGENTS.length} reviewers, one table`);
+    renderAppSwitcher(state.apps);
+
+    if (state.logPathShown !== (app.logPath || '')) {
+      state.logPathShown = app.logPath || '';
+      el.talkFootnote.replaceChildren('Click a reviewer or a note to bring it to the table. Every update is appended to ');
+      const code = document.createElement('code');
+      code.textContent = app.logPath || 'roundtable/live-log.jsonl';
+      el.talkFootnote.append(code, '.');
+    }
+
+    setText(el.appName, app.name);
+    setText(el.appSub, allScope
+      ? `${app.projectCount} projects monitored · ${formatCount(app.fileCount)} files`
+      : [app.subtitle, app.build].filter(Boolean).join(' · '));
+    setText(el.roomSubtitle, allScope
+      ? `Combined review room and tracker for ${app.projectCount} monitored projects: ${state.apps.map(item => item.name).join(', ')}.`
+      : `${app.subtitle}${app.build ? ` · build ${app.build}` : ''}`);
+    if (app.openHigh > 0) {
+      setText(el.roomBadge, `${app.openHigh} high open`);
+      setClass(el.roomBadge, 'room-badge');
+    } else if (app.openTotal > 0) {
+      setText(el.roomBadge, `${app.openTotal} open`);
+      setClass(el.roomBadge, 'room-badge');
+    } else {
+      setText(el.roomBadge, 'All clear');
+      setClass(el.roomBadge, 'room-badge is-clear');
+    }
+    setText(el.tableCount, app.openTotal > 0 ? `${app.openTotal} open items` : 'All clear');
+    const reportsIn = app.agents.filter(agent => agent.status === 'report').length;
+    setText(el.tableSub, allScope
+      ? `${app.projectCount} projects · ${app.reportCount} of ${app.projectCount * AGENTS.length} reports in · ${app.fixedTotal} fixed`
+      : `${reportsIn} of ${AGENTS.length} reports in · ${app.fixedTotal} fixed`);
+
+    setText(el.watchDetail, allScope
+      ? `${app.projectCount} projects · ${app.fileCount} files under test-results`
+      : `${app.fileCount} files in test-results/${app.id}`);
+    const lastEvent = app.events?.[app.events.length - 1];
+    if (lastEvent) {
+      setText(el.eventNote, `${lastEvent.text}${lastEvent.ts ? ` · ${relativeTime(lastEvent.ts)}` : ''}`);
+      setClass(el.eventNote, 'event-note');
+      setAttr(el.eventNote, 'title', lastEvent.path || lastEvent.text);
+    } else {
+      setText(el.eventNote, 'No folder changes since this page started watching');
+      setClass(el.eventNote, 'event-note is-idle');
+      if (el.eventNote.hasAttribute('title')) el.eventNote.removeAttribute('title');
+    }
+
+    updateSeats(app);
+    renderHordeRoster();
+    RT.renderTracker();
+    RT.renderAppStats();
+
+    const messages = RT.sortNewestFirst(Array.isArray(app.feed) ? app.feed : []);
+    const nextSignature = messages.map(message => [
+      message.id, message.agent, message.ts || '', message.projectName || '', message.replyTo || '', message.text
+    ].join(':')).join('|');
+    const previousIds = new Set(state.messages.map(message => message.id));
+    const changedFeed = nextSignature !== state.feedSignature || appChanged;
+    const newMessages = changedFeed && state.feedSignature && !appChanged
+      ? messages.filter(message => !previousIds.has(message.id))
+      : [];
+    const wasScrolledDown = el.talkList.scrollTop > 4;
+    state.newIds = new Set(newMessages.map(message => message.id));
+    state.messages = messages;
+    state.feedSignature = nextSignature;
+
+    if (changedFeed) {
+      if (appChanged) {
+        state.override = null;
+        state.visibleCount = INITIAL_WINDOW;
+        state.activeIndex = messages.length ? 0 : -1;
+      } else if (newMessages.length) {
+        state.override = null;
+        state.activeIndex = 0;
+        const latest = messages[0] || newMessages[newMessages.length - 1];
+        el.liveRegion.textContent = `${agentName(latest.agent)} shared a new update.`;
+      } else if (state.activeIndex >= messages.length) {
+        state.activeIndex = messages.length - 1;
+      }
+      const mode = appChanged ? 'top' : (wasScrolledDown ? 'anchor' : 'top');
+      RT.renderFeed(mode);
+      if (!messages.length) state.activeIndex = -1;
+      else if (state.activeIndex < 0) state.activeIndex = 0;
+      updateActive(mode !== 'anchor');
+    }
+
+    if (!changedFeed) {
+      if (state.override) updateActive(false);
+      else RT.updateActiveTalkItem(false);
+    }
+    setText(el.pollMeta, `updated ${relativeTime(app.updatedAt) || 'just now'}`);
+    if (el.bubble.classList.contains('is-visible')) requestAnimationFrame(positionBubble);
+  }
+
+  function hideBanner() {
+    if (el.banner.classList.contains('is-visible')) el.banner.classList.remove('is-visible');
+    if (!el.banner.hidden) el.banner.hidden = true;
+  }
+
+  function showOfflineBanner() {
+    if (!el.banner.childElementCount && !el.banner.textContent.trim()) {
+      const code = document.createElement('code');
+      code.textContent = 'node tools/agent-roundtable-server.mjs';
+      el.banner.append('The local folder server is not answering. Run ', code, ' in the project folder. This page keeps trying.');
+    }
+    if (el.banner.hidden) el.banner.hidden = false;
+    if (!el.banner.classList.contains('is-visible')) el.banner.classList.add('is-visible');
+  }
+
+  function setOffline(isOffline) {
+    state.offline = isOffline;
+    if (document.body.classList.contains('is-offline') !== isOffline) document.body.classList.toggle('is-offline', isOffline);
+    if (isOffline) showOfflineBanner();
+    else hideBanner();
+  }
+
+  function schedulePoll() {
+    if (state.pollTimer) clearTimeout(state.pollTimer);
+    if (state.paused) return;
+    state.pollTimer = setTimeout(poll, state.pollMs);
+  }
+
+  async function poll() {
+    if (state.paused) return;
+    const pollToken = ++state.pollSeq;
+    try {
+      const response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Server returned ${response.status}`);
+      const payload = await response.json();
+      if (pollToken !== state.pollSeq) return;
+      setOffline(false);
+      applyState(payload);
+    } catch (error) {
+      if (pollToken === state.pollSeq) setOffline(true);
+    } finally {
+      schedulePoll();
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearTimeout(state.pollTimer);
+    if (state.paused) return;
+    poll();
+  }
+
+  function updateLiveLabel() {
+    setAttr(el.liveToggle, 'aria-pressed', String(!state.paused));
+    if (state.paused) {
+      setText(el.liveLabel, 'Paused');
+      setText(el.pollMeta, 'paused');
+    } else {
+      setText(el.liveLabel, `Live · every ${(state.pollMs / 1000).toFixed(1)} s`);
+    }
+    setAttr(el.liveToggle, 'title', state.paused ? 'Resume polling local folders' : 'Pause polling local folders');
+  }
+
+
+  function initRoom() {
+    el.liveToggle.addEventListener('click', () => {
+      state.paused = !state.paused;
+      updateLiveLabel();
+      if (state.paused) {
+        if (state.pollTimer) clearTimeout(state.pollTimer);
+      } else {
+        startPolling();
+      }
+    });
+    el.talkList.addEventListener('scroll', () => {
+      if (state.visibleCount >= state.messages.length) return;
+      const remaining = el.talkList.scrollHeight - (el.talkList.scrollTop + el.talkList.clientHeight);
+      if (remaining <= 48) RT.revealOlder();
+    }, { passive: true });
+    window.addEventListener('resize', positionBubble);
+  }
+
+  Object.assign(RT, {
+    initRoom, buildSeats, updateSeats, selectMessage, onSeatClick,
+    selectAppScope, updateLiveLabel, startPolling
+  });
+})(window.RoundTable);
