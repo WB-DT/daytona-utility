@@ -6,6 +6,7 @@
   RT.initTrackerDialog();
   RT.buildSeats();
   RT.updateLiveLabel();
+  RT.initTalkBoard();
   RT.renderFeed();
   RT.updateSeats(null);
   RT.renderTracker();

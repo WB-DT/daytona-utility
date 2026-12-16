@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Repeatable checks for the round-table page, server, shared rules, and workbook export.
 // Run from any folder: node tools/check-roundtable.mjs
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -91,7 +91,7 @@ try {
   tempRoot = mkdtempSync(join(tmpdir(), 'roundtable-check-'));
   cpSync(join(ROOT, 'agent-roundtable.html'), join(tempRoot, 'agent-roundtable.html'));
   mkdirSync(join(tempRoot, 'tools'), { recursive: true });
-  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs']) {
+  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs']) {
     cpSync(join(ROOT, 'tools', rel), join(tempRoot, 'tools', rel));
   }
   cpSync(join(ROOT, 'tools', 'roundtable'), join(tempRoot, 'tools', 'roundtable'), { recursive: true });
@@ -143,6 +143,54 @@ try {
     const afterSave = await getJson(`${base}/api/tracker?app=${scratchId}`);
     const clear = await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, date: '2026-12-15', delete: true, baseUpdatedAt: afterSave.body.tracker.days['2026-12-15'].updatedAt }) });
     check('clear returns empty history and restored combined total', clear.status === 200 && clear.body.history.daysLogged === 0 && clear.body.combinedTracker.days['2026-12-15'].work === 21);
+    const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const shotDir = join(scratchDir, 'roundtable', 'screenshots');
+    mkdirSync(shotDir, { recursive: true });
+    writeFileSync(join(shotDir, 'test-before.png'), tinyPng);
+    writeFileSync(join(shotDir, 'test-after.png'), tinyPng);
+    writeFileSync(join(scratchDir, 'roundtable', 'feed.json'), JSON.stringify({ messages: [{
+      id: 'media-check', ts: new Date().toISOString(), agent: 'buffy', kind: 'talk', text: 'Screenshot check update.',
+      screenshots: {
+        before: { src: 'screenshots/test-before.png', alt: 'Before check' },
+        after: { src: 'screenshots/test-after.png', alt: 'After check' },
+        bad: { src: '../feed.json' }
+      }
+    }] }));
+    const mediaState = (await getJson(`${base}/api/state`)).body.apps.find(app => app.id === scratchId);
+    const mediaMessage = mediaState?.feed.find(item => item.id === 'media-check');
+    check('feed screenshots return as safe before/after media metadata', mediaMessage?.screenshots?.before?.src === 'screenshots/test-before.png' && mediaMessage?.screenshots?.before?.alt === 'Before check' && mediaMessage?.screenshots?.after?.src === 'screenshots/test-after.png' && !mediaMessage?.screenshots?.bad, JSON.stringify(mediaMessage?.screenshots));
+    const mediaResponse = await fetch(`${base}/api/media?app=${scratchId}&path=${encodeURIComponent('screenshots/test-before.png')}`);
+    const mediaBytes = Buffer.from(await mediaResponse.arrayBuffer());
+    check('screenshot media endpoint serves PNG with nosniff', mediaResponse.status === 200 && mediaResponse.headers.get('content-type') === 'image/png' && mediaResponse.headers.get('x-content-type-options') === 'nosniff' && mediaBytes.equals(tinyPng), JSON.stringify({ status: mediaResponse.status, type: mediaResponse.headers.get('content-type'), bytes: mediaBytes.length }));
+    for (const [label, requestPath, expected] of [
+      ['missing screenshot', `/api/media?app=${scratchId}&path=screenshots%2Fmissing.png`, 404],
+      ['traversal path', `/api/media?app=${scratchId}&path=..%2Ffeed.json`, 404],
+      ['non-image file', `/api/media?app=${scratchId}&path=screenshots%2F..%2Ffeed.json`, 404],
+      ['unsafe app id', '/api/media?app=..%2F..%2Fetc&path=screenshots%2Ftest-before.png', 400]
+    ]) {
+      check(`media endpoint blocks ${label}`, (await fetch(base + requestPath)).status === expected);
+    }
+    const mediaRulesCli = spawnSync(process.execPath, [join(tempRoot, 'tools', 'roundtable-media.mjs'), '--rules'], { cwd: tempRoot, encoding: 'utf8' });
+    let mediaRules = {};
+    try { mediaRules = JSON.parse(mediaRulesCli.stdout); } catch { mediaRules = {}; }
+    const mediaCheckCli = spawnSync(process.execPath, [join(tempRoot, 'tools', 'roundtable-media.mjs'), '--check', scratchId, 'screenshots/test-before.png'], { cwd: tempRoot, encoding: 'utf8' });
+    const mediaBadCli = spawnSync(process.execPath, [join(tempRoot, 'tools', 'roundtable-media.mjs'), '--check', scratchId, 'screenshots/../feed.json'], { cwd: tempRoot, encoding: 'utf8' });
+    const logBadCli = spawnSync(process.execPath, [join(tempRoot, 'tools', 'roundtable-log.mjs'), '--app', scratchId, '--text', 'Bad CLI media check', '--before', 'screenshots/../feed.json'], { cwd: tempRoot, encoding: 'utf8' });
+    const logGoodCli = spawnSync(process.execPath, [join(tempRoot, 'tools', 'roundtable-log.mjs'), '--app', scratchId, '--text', 'Shared CLI media check', '--before', 'screenshots/test-before.png', '--after', 'screenshots/test-after.png', '--before-alt', ' Before   CLI ', '--after-alt', 'After CLI'], { cwd: tempRoot, encoding: 'utf8' });
+    let logCliEntry = {};
+    try { logCliEntry = JSON.parse(logGoodCli.stdout); } catch { logCliEntry = {}; }
+    const badUpdate = await getJson(`${base}/api/updates`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, text: 'Bad media check', screenshots: { before: { src: '../feed.json' } } }) });
+    check('updates endpoint rejects screenshots outside roundtable/screenshots', badUpdate.status === 400, JSON.stringify(badUpdate.body));
+    const goodUpdate = await getJson(`${base}/api/updates`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, text: 'Media upload check', screenshots: { before: { src: 'screenshots/test-before.png', alt: 'Before upload' } } }) });
+    check('updates endpoint accepts a safe screenshot and CLIs share media rules', goodUpdate.status === 201 && goodUpdate.body.entry?.screenshots?.before?.src === 'screenshots/test-before.png' && goodUpdate.body.entry?.screenshots?.before?.alt === 'Before upload' && mediaRulesCli.status === 0 && mediaRules.formats?.join(',') === 'PNG,JPG,JPEG,WebP,GIF' && mediaCheckCli.status === 0 && mediaBadCli.status !== 0 && logBadCli.status !== 0 && logGoodCli.status === 0 && logCliEntry.screenshots?.before?.src === 'screenshots/test-before.png' && logCliEntry.screenshots?.before?.alt === 'Before CLI' && logCliEntry.screenshots?.after?.alt === 'After CLI', JSON.stringify({ goodUpdate: goodUpdate.body, mediaRules: mediaRules.formats, mediaCheck: mediaCheckCli.status, mediaBad: mediaBadCli.status, logBad: logBadCli.status, logGood: logGoodCli.status, logScreens: logCliEntry.screenshots }));
+    writeFileSync(join(scratchDir, 'roundtable', 'feed.json'), JSON.stringify({ messages: [
+      { id: 'media-check', ts: new Date().toISOString(), agent: 'buffy', kind: 'talk', text: 'Screenshot check update.', screenshots: { before: { src: 'screenshots/test-before.png', alt: 'Before check' }, after: { src: 'screenshots/test-after.png', alt: 'After check' } } },
+      { id: 'dup-check', ts: new Date().toISOString(), agent: 'buffy', kind: 'talk', text: 'Media upload check' }
+    ] }));
+    const mergedState = (await getJson(`${base}/api/state`)).body.apps.find(app => app.id === scratchId);
+    const mergedDuplicates = (mergedState?.feed || []).filter(item => item.text === 'Media upload check');
+    const mergedNote = mergedDuplicates[0];
+    check('live-log screenshots merge into a duplicate-text feed note', mergedDuplicates.length === 1 && mergedNote?.screenshots?.before?.src === 'screenshots/test-before.png' && mergedNote?.screenshots?.before?.alt === 'Before upload', JSON.stringify({ count: mergedDuplicates.length, screenshots: mergedNote?.screenshots }));
   } finally {
     rmSync(scratchDir, { recursive: true, force: true });
   }
@@ -175,9 +223,9 @@ try {
     check('default All projects scope shows 18 seats and 3 groups', await page.locator('.horde-member').count() === 18 && await page.locator('.horde-group').count() === 3 && await page.locator('.app-switch[data-app="all"]').getAttribute('aria-pressed') === 'true');
     const statRows = await page.locator('#app-stats-body tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
     const footRow = await page.locator('#app-stats-foot tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
-    check('Stats by app rows use server history', statRows.length === 3 && statRows[0].slice(1).join('|') === '16|39|0|245|13 h|$650' && statRows[1].slice(1).join('|') === '5|21|1|85|3 h|$150' && statRows[2].slice(1).join('|') === '16|46|0|483|13 h|$650', JSON.stringify(statRows));
-    check('Stats by app total row exact', footRow.length === 1 && footRow[0].slice(1).join('|') === '37|106|1|813|29 h|$1,450', JSON.stringify(footRow));
-    check('month KPIs and charts exact', await page.locator('.kpi-card[data-metric="work"] .kpi-value').textContent() === '37' && await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent() === '813' && await page.locator('.kpi-card[data-metric="costSavings"] .kpi-value').textContent() === '$1,450' && await page.locator('#chart-savings svg').count() === 1 && await page.locator('#chart-activity svg').count() === 1 && await page.locator('#chart-mix svg').count() === 1);
+    check('Stats by app rows use server history', statRows.length === 3 && statRows[0].slice(1).join('|') === '16|39|0|245|13 h|$650' && statRows[1].slice(1).join('|') === '5|21|1|85|3 h|$150' && statRows[2].slice(1).join('|') === '25|74|0|758|21 h|$1,050', JSON.stringify(statRows));
+    check('Stats by app total row exact', footRow.length === 1 && footRow[0].slice(1).join('|') === '46|134|1|1,088|37 h|$1,850', JSON.stringify(footRow));
+    check('month KPIs and charts exact', await page.locator('.kpi-card[data-metric="work"] .kpi-value').textContent() === '46' && await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent() === '1,088' && await page.locator('.kpi-card[data-metric="costSavings"] .kpi-value').textContent() === '$1,850' && await page.locator('#chart-savings svg').count() === 1 && await page.locator('#chart-activity svg').count() === 1 && await page.locator('#chart-mix svg').count() === 1);
 
     // Idle polls must not rebuild key DOM nodes.
     await page.evaluate(() => {
@@ -205,13 +253,27 @@ try {
     check('idle polls make no structural DOM mutations', idle.structural.length === 0, JSON.stringify(idle.structural));
 
     // Archive and day filter.
+    const expectedTalk = await page.evaluate(() => {
+      const { state, AGENT_BY_ID, SPEAKER_NAMES, dateKeyLocal } = window.RoundTable;
+      const messages = state.messages;
+      const replies = messages.filter(message => {
+        if (!message.replyTo) return false;
+        const targetId = String(message.replyTo);
+        const knownAgent = AGENT_BY_ID.has(targetId) || SPEAKER_NAMES[targetId];
+        const targetMessage = messages.find(item => item.id === targetId || item.id.endsWith(`:${targetId}`));
+        const targetAgent = targetMessage?.agent || (knownAgent ? targetId : '');
+        return Boolean(targetAgent && targetAgent !== message.agent);
+      }).length;
+      const days = new Set(messages.filter(message => message.ts).map(message => dateKeyLocal(new Date(message.ts)))).size;
+      return { count: messages.length, replies, days };
+    });
     await page.evaluate(() => { let guard = 0; while (document.getElementById('talk-more') && guard < 80) { document.getElementById('talk-more').click(); guard += 1; } });
     const talkSummary = await page.evaluate(() => ({
       items: document.querySelectorAll('.talk-item').length,
       replies: [...document.querySelectorAll('.talk-reply')].map(node => node.textContent).filter(text => text.startsWith('Replying to ')).length,
       days: document.querySelectorAll('.talk-day').length
     }));
-    check('archive has 131 notes, 53 reply labels, 4 day dividers', talkSummary.items === 131 && talkSummary.replies === 53 && talkSummary.days === 4, JSON.stringify(talkSummary));
+    check('archive renders every talk note with reply labels and day dividers', talkSummary.items === expectedTalk.count && talkSummary.replies === expectedTalk.replies && talkSummary.days === expectedTalk.days && expectedTalk.count >= 134 && expectedTalk.replies >= 53 && expectedTalk.days >= 4, JSON.stringify({ expectedTalk, talkSummary }));
     await page.selectOption('#tracker-day-filter', '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
     check('day filter Dec 11 shows two logged projects', await page.locator('#tracker-tbody tr.has-data').count() === 2);
@@ -221,10 +283,37 @@ try {
     const axeAll = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(v => v.id));
     check('axe desktop All projects has 0 violations', axeAll.length === 0, JSON.stringify(axeAll));
 
+    const desktopTalk = await page.evaluate(() => {
+      const room = document.querySelector('.room-card')?.getBoundingClientRect();
+      const talk = document.querySelector('.talk-card')?.getBoundingClientRect();
+      const list = document.querySelector('.talk-list')?.getBoundingClientRect();
+      return { roomH: Math.round(room?.height || 0), talkH: Math.round(talk?.height || 0), listH: Math.round(list?.height || 0) };
+    });
+    check('desktop Table talk card matches the room card height', Math.abs(desktopTalk.roomH - desktopTalk.talkH) <= 2 && desktopTalk.listH > 310, JSON.stringify(desktopTalk));
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
     const mobile = await page.evaluate(() => ({ docWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, seats: [...document.querySelectorAll('.horde-member')].filter(el => el.getBoundingClientRect().width > 40).length }));
     check('390 px layout has no overflow and all seats visible', mobile.docWidth <= 390 && mobile.innerWidth === 390 && mobile.seats === 18, JSON.stringify(mobile));
+    const mobileTalk = await page.evaluate(() => {
+      const room = document.querySelector('.room-card')?.getBoundingClientRect();
+      const talk = document.querySelector('.talk-card')?.getBoundingClientRect();
+      const list = document.querySelector('.talk-list')?.getBoundingClientRect();
+      return { roomH: Math.round(room?.height || 0), talkH: Math.round(talk?.height || 0), listH: Math.round(list?.height || 0) };
+    });
+    check('mobile Table talk card stays stacked at its own height', Math.abs(mobileTalk.listH - 300) <= 1 && Math.abs(mobileTalk.talkH - mobileTalk.roomH) > 50, JSON.stringify(mobileTalk));
+    const mobileShotId = await page.evaluate(() => [...document.querySelectorAll('.talk-item')].find(item => item.querySelector('.talk-shots'))?.dataset.messageId || '');
+    await page.locator(`.talk-item[data-message-id="${mobileShotId}"]`).click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden && [...document.querySelectorAll('#talk-board .talk-frame img')].length === 2 && [...document.querySelectorAll('#talk-board .talk-frame img')].every(img => img.complete && img.naturalWidth > 0), null, { timeout: 8000 });
+    const mobileBoard = await page.evaluate(() => {
+      const board = document.getElementById('talk-board');
+      const br = board.getBoundingClientRect();
+      const imgs = [...board.querySelectorAll('.talk-frame img')].map(img => { const r = img.getBoundingClientRect(); return { w: Math.round(r.width), right: Math.round(r.right), naturalWidth: img.naturalWidth }; });
+      return { docWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, boardW: Math.round(br.width), boardH: Math.round(br.height), images: imgs, focus: document.activeElement?.id || '' };
+    });
+    check('mobile storyboard fits 390 px with stacked before/after frames', mobileBoard.docWidth <= 390 && mobileBoard.innerWidth === 390 && mobileBoard.images.length === 2 && mobileBoard.images.every(img => img.right <= 390 && img.w > 100) && mobileBoard.focus === 'talk-board-back', JSON.stringify(mobileBoard));
+    await page.locator('#talk-board-back').click();
+    await page.waitForFunction(() => document.getElementById('talk-board').hidden && !document.getElementById('talk-panel').hidden);
     await page.locator('#tracker-log').click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
     const dialogBox = await page.locator('#day-dialog').boundingBox();
@@ -235,6 +324,137 @@ try {
     await page.keyboard.press('Escape');
     await page.locator('#day-dialog').waitFor({ state: 'hidden' });
     check('main page has no console or page errors', errors.length === 0, JSON.stringify(errors));
+    await context.close();
+  }
+
+  // Storyboard opens on conversation note click with before and after screenshots.
+  {
+    const { context, page, errors } = await openPage();
+    await waitReady(page);
+    const picked = await page.evaluate(() => {
+      const notes = [...document.querySelectorAll('.talk-item')];
+      const withShot = notes.find(item => item.querySelector('.talk-shots'));
+      const plain = notes.find(item => !item.querySelector('.talk-shots'));
+      return {
+        id: withShot?.dataset.messageId || '',
+        badge: withShot?.querySelector('.talk-shots')?.textContent || '',
+        plainId: plain?.dataset.messageId || ''
+      };
+    });
+    const note = page.locator(`.talk-item[data-message-id="${picked.id}"]`);
+    const initial = await page.evaluate(() => ({
+      boardHidden: document.getElementById('talk-board').hidden,
+      panelHidden: document.getElementById('talk-panel').hidden
+    }));
+    check('conversation note shows the before/after badge in Table talk', picked.id && picked.badge === 'Before + after' && picked.plainId && initial.boardHidden && !initial.panelHidden, JSON.stringify({ picked, initial }));
+    await note.click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden && document.querySelectorAll('#talk-board .talk-frame img[src]').length === 2, null, { timeout: 8000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('#talk-board .talk-frame img')].every(img => img.complete && img.naturalWidth > 0), null, { timeout: 8000 });
+    const open = await page.evaluate(() => {
+      const board = document.getElementById('talk-board');
+      return {
+        boardHidden: board.hidden,
+        panelHidden: document.getElementById('talk-panel').hidden,
+        labelledby: document.getElementById('table-talk').getAttribute('aria-labelledby'),
+        focus: document.activeElement?.id || '',
+        text: document.getElementById('talk-board-text')?.textContent || '',
+        frames: [...document.querySelectorAll('#talk-board .talk-frame')].map(frame => ({
+          slot: frame.dataset.shot,
+          tag: frame.querySelector('.talk-frame-tag')?.textContent || '',
+          caption: frame.querySelector('[data-shot-caption]')?.textContent || '',
+          src: frame.querySelector('img')?.getAttribute('src') || '',
+          naturalWidth: frame.querySelector('img')?.naturalWidth || 0,
+          naturalHeight: frame.querySelector('img')?.naturalHeight || 0,
+          zoomHidden: frame.querySelector('.talk-frame-zoom')?.hidden
+        })),
+        emptyHidden: document.getElementById('talk-board-empty')?.hidden,
+        columns: getComputedStyle(document.querySelector('#talk-board .talk-board-frames')).gridTemplateColumns.split(' ').length,
+        overflow: board.scrollWidth - board.clientWidth
+      };
+    });
+    check('clicking a conversation item replaces Table talk with its before/after storyboard',
+      !open.boardHidden && open.panelHidden && open.focus === 'talk-board-back' && open.labelledby === 'talk-board-title'
+      && open.frames.length === 2 && open.columns === 1 && open.frames[0].tag === 'Before' && open.frames[1].tag === 'After'
+      && open.frames.every(frame => frame.naturalWidth > 0 && frame.naturalHeight > 0 && frame.src.includes('/api/media?app=performance-review') && frame.zoomHidden === false)
+      && open.text.toLowerCase().includes('storyboard') && open.emptyHidden && open.overflow <= 1, JSON.stringify(open));
+    const beforeOpen = page.locator('#talk-board .talk-frame[data-shot="before"] [data-shot-open]');
+    await beforeOpen.click();
+    await page.waitForFunction(() => document.getElementById('shot-dialog')?.open === true && document.getElementById('shot-dialog-img')?.complete && document.getElementById('shot-dialog-img')?.naturalWidth > 0, null, { timeout: 8000 });
+    const dialog = await page.evaluate(() => {
+      const img = document.getElementById('shot-dialog-img');
+      const frameImg = document.querySelector('#talk-board .talk-frame[data-shot="before"] img');
+      return {
+        open: document.getElementById('shot-dialog').open,
+        title: document.getElementById('shot-dialog-title').textContent,
+        caption: document.getElementById('shot-dialog-caption').textContent,
+        sameSrc: img.getAttribute('src') === frameImg.getAttribute('src'),
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        closeText: document.getElementById('shot-dialog-close').textContent
+      };
+    });
+    check('storyboard frame opens a full-size screenshot dialog', dialog.open && dialog.title === 'Before screenshot' && dialog.sameSrc && dialog.naturalWidth > 0 && dialog.caption.length > 0 && dialog.closeText === 'Close', JSON.stringify(dialog));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('shot-dialog')?.open === false && document.activeElement?.hasAttribute?.('data-shot-open'));
+    const dialogClosed = await page.evaluate(() => ({
+      open: document.getElementById('shot-dialog').open,
+      focusSlot: document.activeElement?.closest?.('.talk-frame')?.dataset?.shot || '',
+      boardHidden: document.getElementById('talk-board').hidden
+    }));
+    check('Escape closes the full-size dialog and returns focus to its frame', !dialogClosed.open && dialogClosed.focusSlot === 'before' && !dialogClosed.boardHidden, JSON.stringify(dialogClosed));
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeBoard = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(v => v.id));
+    check('axe desktop open storyboard has 0 violations', axeBoard.length === 0, JSON.stringify(axeBoard));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('talk-board').hidden && !document.getElementById('talk-panel').hidden);
+    const escaped = await page.evaluate(() => ({
+      focusId: document.activeElement?.dataset?.messageId || '',
+      panelHidden: document.getElementById('talk-panel').hidden,
+      boardHidden: document.getElementById('talk-board').hidden,
+      labelledby: document.getElementById('table-talk').getAttribute('aria-labelledby')
+    }));
+    check('Escape closes the storyboard and returns focus to the conversation item', escaped.boardHidden && !escaped.panelHidden && escaped.focusId === picked.id && escaped.labelledby === 'talk-title', JSON.stringify({ picked, escaped }));
+    await note.click();
+    await page.locator('#talk-board-back').waitFor({ state: 'visible' });
+    await page.locator('#talk-board-back').click();
+    const backed = await page.evaluate(() => ({ focusId: document.activeElement?.dataset?.messageId || '', boardHidden: document.getElementById('talk-board').hidden }));
+    check('Back to Table talk closes the storyboard and returns focus', backed.boardHidden && backed.focusId === picked.id, JSON.stringify({ picked, backed }));
+    await page.locator(`.talk-item[data-message-id="${picked.plainId}"]`).click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden);
+    const legacyBoard = await page.evaluate(() => ({
+      emptyHidden: document.getElementById('talk-board-empty').hidden,
+      emptyText: document.getElementById('talk-board-empty').textContent,
+      frameErrors: [...document.querySelectorAll('#talk-board .talk-frame [data-shot-error]')].map(node => ({ hidden: node.hidden, text: node.textContent })),
+      imageCount: document.querySelectorAll('#talk-board .talk-frame img[src]').length,
+      buttonsDisabled: [...document.querySelectorAll('#talk-board [data-shot-open]')].every(button => button.disabled)
+    }));
+    check('storyboard shows a clear placeholder for a note without screenshots', !legacyBoard.emptyHidden && legacyBoard.emptyText.includes('no before or after screenshots') && legacyBoard.imageCount === 0 && legacyBoard.buttonsDisabled && legacyBoard.frameErrors.every(item => !item.hidden && item.text.startsWith('No ')), JSON.stringify(legacyBoard));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('talk-board').hidden);
+    await page.route('**/api/media*', route => route.abort());
+    await note.click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden && document.querySelectorAll('#talk-board .talk-frame.is-missing').length === 2, null, { timeout: 8000 });
+    const failed = await page.evaluate(() => ({
+      missing: document.querySelectorAll('#talk-board .talk-frame.is-missing').length,
+      errors: [...document.querySelectorAll('#talk-board [data-shot-error]')].map(node => node.textContent),
+      disabled: [...document.querySelectorAll('#talk-board [data-shot-open]')].every(button => button.disabled),
+      srcs: [...document.querySelectorAll('#talk-board .talk-frame img')].map(img => img.getAttribute('src') || '')
+    }));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('talk-board').hidden);
+    await page.unroute('**/api/media*');
+    await note.click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden && [...document.querySelectorAll('#talk-board .talk-frame img')].every(img => img.complete && img.naturalWidth > 0), null, { timeout: 8000 });
+    const retried = await page.evaluate(() => ({
+      missing: document.querySelectorAll('#talk-board .talk-frame.is-missing').length,
+      loaded: [...document.querySelectorAll('#talk-board .talk-frame img')].filter(img => img.naturalWidth > 0).length,
+      srcs: [...document.querySelectorAll('#talk-board .talk-frame img')].map(img => img.getAttribute('src') || '')
+    }));
+    check('failed screenshots show an error and retry when the storyboard reopens', failed.missing === 2 && failed.errors.every(text => text.includes('could not load')) && failed.disabled && retried.missing === 0 && retried.loaded === 2 && retried.srcs.every(src => src.includes('&v=') && !failed.srcs.includes(src)), JSON.stringify({ failed, retried }));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('talk-board').hidden);
+    const unexpectedStoryErrors = errors.filter(item => !item.includes('net::ERR_FAILED'));
+    check('storyboard checks have no errors', unexpectedStoryErrors.length === 0, JSON.stringify(unexpectedStoryErrors));
     await context.close();
   }
 
@@ -341,13 +561,15 @@ try {
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 12);
     check('archive focus stays on Load older after a second Enter', await page.evaluate(() => document.activeElement?.id === 'talk-more'));
-    await page.evaluate(() => { window.RoundTable.state.visibleCount = 127; window.RoundTable.renderFeed('keep'); });
-    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 127);
+    const talkTotal = await page.evaluate(() => window.RoundTable.state.messages.length);
+    const archiveStart = Math.max(4, talkTotal - 4);
+    await page.evaluate(count => { window.RoundTable.state.visibleCount = count; window.RoundTable.renderFeed('keep'); }, archiveStart);
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, archiveStart);
     await page.evaluate(() => document.getElementById('talk-more').focus({ preventScroll: true }));
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 131 && !document.getElementById('talk-more'));
+    await page.waitForFunction(total => document.querySelectorAll('.talk-item').length === total && !document.getElementById('talk-more'), talkTotal);
     const archiveEndFocus = await page.evaluate(() => ({ index: document.activeElement?.dataset?.index || '', cls: document.activeElement?.className || '' }));
-    check('archive focus moves to first newly loaded note at archive end', archiveEndFocus.index === '127' && archiveEndFocus.cls.includes('talk-item'), JSON.stringify(archiveEndFocus));
+    check('archive focus moves to first newly loaded note at archive end', archiveEndFocus.index === String(archiveStart) && archiveEndFocus.cls.includes('talk-item'), JSON.stringify({ archiveStart, archiveEndFocus }));
     check('talk archive focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -389,7 +611,7 @@ try {
     trackerPayload.tracker = combineTrackers(trackerPayload.apps.map(app => ({ id: app.id, name: app.name, tracker: app.tracker })));
     let trackerPollPayload = trackerPayload;
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(trackerPollPayload) }));
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="checks"] .kpi-value')?.textContent === '814', null, { timeout: 6000 });
+    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="checks"] .kpi-value')?.textContent === '1,089', null, { timeout: 6000 });
     const trackerFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
@@ -446,7 +668,7 @@ try {
     await dayAction.click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
     await page.locator('#day-save').click();
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '38' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '38' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
+    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '47' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '47' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
     const saveFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
@@ -454,13 +676,13 @@ try {
       work: document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent || '',
       statsTotal: document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent || ''
     }));
-    check('stubbed browser save raises totals to 38 and restores day-action focus', saveFocus.cls.includes('day-action') && saveFocus.date === '2026-12-11' && saveFocus.app === 'act-managers' && saveFocus.work === '38' && saveFocus.statsTotal === '38', JSON.stringify(saveFocus));
+    check('stubbed browser save raises totals to 47 and restores day-action focus', saveFocus.cls.includes('day-action') && saveFocus.date === '2026-12-11' && saveFocus.app === 'act-managers' && saveFocus.work === '47' && saveFocus.statsTotal === '47', JSON.stringify(saveFocus));
     await dayAction.click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
     await page.evaluate(() => { window.confirm = () => true; });
     trackerResponse = restoredResponse;
     await page.locator('#day-clear').click();
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '37' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '37' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
+    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '46' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '46' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
     const clearFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
@@ -468,7 +690,7 @@ try {
       work: document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent || '',
       statsTotal: document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent || ''
     }));
-    check('stubbed browser clear restores totals to 37 and day-action focus', clearFocus.cls.includes('day-action') && clearFocus.date === '2026-12-11' && clearFocus.app === 'act-managers' && clearFocus.work === '37' && clearFocus.statsTotal === '37', JSON.stringify(clearFocus));
+    check('stubbed browser clear restores totals to 46 and day-action focus', clearFocus.cls.includes('day-action') && clearFocus.date === '2026-12-11' && clearFocus.app === 'act-managers' && clearFocus.work === '46' && clearFocus.statsTotal === '46', JSON.stringify(clearFocus));
     check('browser save and clear focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }

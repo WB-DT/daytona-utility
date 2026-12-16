@@ -4,6 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCREENSHOT_SLOTS, isSafeAppId, normalizeScreenshots, screenshotRuleText } from './roundtable-media.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SPEAKERS = new Set(['newbie', 'power', 'chaos', 'a11y', 'mobile', 'debug', 'table', 'runner', 'buffy']);
@@ -21,6 +22,11 @@ Options:
   --agent <id>     runner (default), buffy, table, newbie, power, chaos, a11y, mobile or debug
   --kind <kind>    update (default), progress or talk
   --path <path>    Optional local file path attached to the log line
+  --before <path>  Optional before screenshot under roundtable/screenshots/ (e.g. screenshots/name-before.png)
+  --before-alt <text>  Optional alt text for the before screenshot
+  --after <path>   Optional after screenshot under roundtable/screenshots/ (e.g. screenshots/name-after.png)
+  --after-alt <text>   Optional alt text for the after screenshot
+  (screenshot rules live in tools/roundtable-media.mjs; validate one with --check)
   --id <id>        Optional fixed log id
 
 Example:
@@ -63,7 +69,7 @@ async function main() {
     console.error('--app is required.');
     usage(1);
   }
-  if (app.length > 80 || !/^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])*$/.test(app)) {
+  if (!isSafeAppId(app)) {
     console.error('App id must start with a letter or number and may only contain letters, numbers, single dots, underscores and hyphens.');
     process.exit(1);
   }
@@ -108,6 +114,19 @@ async function main() {
 
   const roundtableDir = join(appDir, 'roundtable');
   mkdirSync(roundtableDir, { recursive: true });
+  const screenshots = {};
+  for (const slot of SCREENSHOT_SLOTS) {
+    if (!args[slot]) continue;
+    const normalized = normalizeScreenshots({ dir: appDir }, {
+      [slot]: { src: args[slot], alt: args[`${slot}-alt`] }
+    });
+    if (!normalized || !normalized[slot]) {
+      console.error(`--${slot} must be ${screenshotRuleText()}.`);
+      process.exit(1);
+    }
+    screenshots[slot] = normalized[slot];
+  }
+  if (Object.keys(screenshots).length) entry.screenshots = screenshots;
   appendFileSync(join(roundtableDir, LOG_FILE), `${JSON.stringify(entry)}\n`, 'utf8');
   console.log(JSON.stringify(entry));
 }

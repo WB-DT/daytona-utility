@@ -3,9 +3,13 @@
   'use strict';
 
   const {
-    AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentInitial, agentName, clockTime,
-    dateKeyLocal, el, reducedMotion, state
+    API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentInitial, agentName, clockTime,
+    dateKeyLocal, el, reducedMotion, setText, state
   } = RT;
+  let storyId = '';
+  let storyScope = '';
+  let storyOpenSeq = 0;
+  let shotTrigger = null;
 
   function sortNewestFirst(list) {
     const seen = new Set();
@@ -57,6 +61,189 @@
     return agentName(targetAgent);
   }
 
+  function screenshotUrl(message, src) {
+    const appId = message.projectId || state.appId;
+    if (!appId || appId === 'all' || !src) return '';
+    return `${API_BASE}/api/media?app=${encodeURIComponent(appId)}&path=${encodeURIComponent(src)}&v=${storyOpenSeq}`;
+  }
+
+  function showStoryFrame(slot, message, shots) {
+    const frame = el.talkBoard.querySelector(`.talk-frame[data-shot="${slot}"]`);
+    if (!frame) return;
+    const shot = shots && shots[slot];
+    const img = frame.querySelector('[data-shot-img]');
+    const caption = frame.querySelector('[data-shot-caption]');
+    const error = frame.querySelector('[data-shot-error]');
+    const openButton = frame.querySelector('[data-shot-open]');
+    const zoom = frame.querySelector('.talk-frame-zoom');
+    const label = slot === 'before' ? 'Before' : 'After';
+    const text = shot && shot.alt ? shot.alt : `${label} the update`;
+    setText(caption, text);
+    const url = shot ? screenshotUrl(message, shot.src) : '';
+    if (url) {
+      const current = img.getAttribute('src') || '';
+      if (current !== url) {
+        frame.classList.remove('is-missing');
+        error.hidden = true;
+        error.textContent = '';
+        img.setAttribute('src', url);
+      } else if (frame.classList.contains('is-missing')) {
+        img.hidden = true;
+        openButton.disabled = true;
+        zoom.hidden = true;
+        return;
+      }
+      img.alt = text;
+      img.hidden = false;
+      openButton.disabled = false;
+      openButton.setAttribute('aria-label', `Open full size: ${text}`);
+      zoom.hidden = false;
+      return;
+    }
+    frame.classList.remove('is-missing');
+    img.removeAttribute('src');
+    img.alt = '';
+    img.hidden = true;
+    openButton.disabled = true;
+    openButton.removeAttribute('aria-label');
+    zoom.hidden = true;
+    error.hidden = false;
+    error.textContent = shot ? `${label} screenshot is not available.` : `No ${slot} screenshot is attached.`;
+  }
+
+  function closeShotDialog() {
+    if (el.shotDialog && el.shotDialog.open) el.shotDialog.close();
+  }
+
+  function openShotDialog(trigger) {
+    const frame = trigger && trigger.closest ? trigger.closest('.talk-frame') : null;
+    if (!frame || !el.shotDialog || frame.classList.contains('is-missing')) return;
+    const img = frame.querySelector('[data-shot-img]');
+    const src = img.getAttribute('src');
+    if (!src || img.hidden || !img.naturalWidth) return;
+    const label = frame.dataset.shot === 'before' ? 'Before' : 'After';
+    shotTrigger = trigger;
+    setText(el.shotDialogTitle, `${label} screenshot`);
+    el.shotDialogImg.setAttribute('src', src);
+    el.shotDialogImg.alt = img.alt || `${label} screenshot`;
+    const caption = frame.querySelector('[data-shot-caption]').textContent || '';
+    setText(el.shotDialogCaption, caption);
+    el.shotDialogCaption.hidden = !caption;
+    el.shotDialog.showModal();
+  }
+
+  function renderStoryboard(message, resetScroll = false) {
+    if (!message) return;
+    const shots = message.screenshots || {};
+    setText(el.talkBoardAvatar, agentInitial(message.agent));
+    if (el.talkBoardAvatar.dataset.agent !== message.agent) el.talkBoardAvatar.dataset.agent = message.agent;
+    setText(el.talkBoardBy, agentName(message.agent));
+    setText(el.talkBoardProject, message.projectName || '');
+    el.talkBoardProject.hidden = !message.projectName;
+    setText(el.talkBoardTime, message.ts ? clockTime(message.ts) : '');
+    if (message.ts) el.talkBoardTime.title = new Date(message.ts).toLocaleString();
+    setText(el.talkBoardText, message.text);
+    showStoryFrame('before', message, shots);
+    showStoryFrame('after', message, shots);
+    el.talkBoardEmpty.hidden = Boolean(shots.before || shots.after);
+    if (resetScroll) el.talkBoard.scrollTop = 0;
+  }
+
+  function openStoryboard(messageId) {
+    const message = state.messages.find(item => item.id === messageId);
+    if (!message) return;
+    storyId = message.id;
+    storyScope = state.appId || '';
+    storyOpenSeq += 1;
+    el.talkBoard.querySelectorAll('.talk-frame').forEach(frame => {
+      frame.classList.remove('is-missing');
+      const img = frame.querySelector('[data-shot-img]');
+      if (img) img.removeAttribute('src');
+    });
+    renderStoryboard(message, true);
+    el.talkPanel.hidden = true;
+    el.talkBoard.hidden = false;
+    el.talkCard.classList.add('is-storyboard');
+    el.talkCard.setAttribute('aria-labelledby', 'talk-board-title');
+    el.liveRegion.textContent = `Storyboard for ${agentName(message.agent)}. ${message.text}`;
+    if (el.talkBoardBack) el.talkBoardBack.focus({ preventScroll: true });
+  }
+
+  function closeStoryboard(returnFocus = true) {
+    if (!el.talkBoard || el.talkBoard.hidden) {
+      storyId = '';
+      storyScope = '';
+      return;
+    }
+    const hadFocus = el.talkBoard.contains(document.activeElement) || Boolean(el.shotDialog && el.shotDialog.open);
+    const targetId = storyId;
+    storyId = '';
+    storyScope = '';
+    if (el.shotDialog && el.shotDialog.open) {
+      shotTrigger = null;
+      el.shotDialog.close();
+    }
+    el.talkBoard.hidden = true;
+    el.talkPanel.hidden = false;
+    el.talkCard.classList.remove('is-storyboard');
+    el.talkCard.setAttribute('aria-labelledby', 'talk-title');
+    if (!returnFocus && !hadFocus) return;
+    const items = [...el.talkList.querySelectorAll('.talk-item')];
+    const target = items.find(item => item.dataset.messageId === targetId) || items[0] || el.liveToggle;
+    if (target) target.focus({ preventScroll: false });
+  }
+
+  function syncStoryboard() {
+    if (!storyId) return;
+    const message = state.messages.find(item => item.id === storyId);
+    const scopeChanged = (state.appId || '') !== storyScope;
+    if (!message || scopeChanged || el.talkBoard.hidden) {
+      closeStoryboard(false);
+      return;
+    }
+    renderStoryboard(message, false);
+  }
+
+  function initTalkBoard() {
+    if (!el.talkBoard || !el.talkBoardBack) return;
+    el.talkBoardBack.addEventListener('click', () => closeStoryboard(true));
+    el.talkBoard.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || el.talkBoard.hidden) return;
+      event.preventDefault();
+      closeStoryboard(true);
+    });
+    el.talkBoard.querySelectorAll('[data-shot-open]').forEach(button => {
+      button.addEventListener('click', () => openShotDialog(button));
+    });
+    if (el.shotDialog) {
+      el.shotDialogClose.addEventListener('click', closeShotDialog);
+      el.shotDialog.addEventListener('click', event => { if (event.target === el.shotDialog) closeShotDialog(); });
+      el.shotDialog.addEventListener('close', () => {
+        const trigger = shotTrigger;
+        shotTrigger = null;
+        if (trigger && !trigger.disabled && trigger.isConnected) trigger.focus({ preventScroll: false });
+        else if (!el.talkBoard.hidden && el.talkBoardBack) el.talkBoardBack.focus({ preventScroll: true });
+      });
+    }
+    el.talkBoard.querySelectorAll('.talk-frame').forEach(frame => {
+      const img = frame.querySelector('[data-shot-img]');
+      img.addEventListener('error', () => {
+        if (!img.getAttribute('src')) return;
+        img.hidden = true;
+        frame.classList.add('is-missing');
+        const openButton = frame.querySelector('[data-shot-open]');
+        if (openButton) openButton.disabled = true;
+        const zoom = frame.querySelector('.talk-frame-zoom');
+        if (zoom) zoom.hidden = true;
+        const error = frame.querySelector('[data-shot-error]');
+        if (error) {
+          error.hidden = false;
+          error.textContent = `${frame.dataset.shot === 'before' ? 'Before' : 'After'} screenshot could not load. Close and reopen to try again.`;
+        }
+      });
+    });
+  }
+
   function renderFeed(mode = 'top') {
     const messages = state.messages;
     const active = document.activeElement;
@@ -83,6 +270,7 @@
       el.talkEmpty.textContent = state.app
         ? 'No updates yet. New feed notes and live updates will appear here, newest first.'
         : 'Start the local folder server to load the team notes.';
+      syncStoryboard();
       if (focusedMessageId || focusedMore) el.liveToggle.focus({ preventScroll: true });
       return;
     }
@@ -114,6 +302,8 @@
       if (state.newIds.has(message.id)) button.classList.add('is-new');
       if (index > 0 && messages[index - 1].agent === message.agent) button.classList.add('is-followup');
       const timeLabel = message.ts ? clockTime(message.ts) : '';
+      const shots = message.screenshots || {};
+      const shotCount = (shots.before ? 1 : 0) + (shots.after ? 1 : 0);
 
       const avatar = document.createElement('span');
       avatar.className = 'talk-avatar';
@@ -138,6 +328,14 @@
       } else {
         meta.append(name, time);
       }
+      if (shotCount) {
+        const badge = document.createElement('span');
+        badge.className = 'talk-shots';
+        badge.textContent = shotCount === 2 ? 'Before + after' : (shots.before ? 'Before' : 'After');
+        meta.append(badge);
+      }
+      button.title = shotCount ? 'Open the before and after storyboard' : 'Open storyboard';
+      button.setAttribute('aria-controls', 'talk-board');
 
       const text = document.createElement('span');
       text.className = 'talk-text';
@@ -152,7 +350,10 @@
         body.append(meta, text);
       }
       button.append(avatar, body);
-      button.addEventListener('click', () => RT.selectMessage(index));
+      button.addEventListener('click', () => {
+        RT.selectMessage(index);
+        RT.openStoryboard(message.id);
+      });
       li.appendChild(button);
       fragment.appendChild(li);
     });
@@ -215,6 +416,7 @@
   }
 
   function updateActiveTalkItem(scroll) {
+    syncStoryboard();
     const items = [...el.talkList.querySelectorAll('.talk-item')];
     items.forEach(item => {
       const index = Number(item.dataset.index);
@@ -240,5 +442,5 @@
   }
 
 
-  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem });
+  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard });
 })(window.RoundTable);

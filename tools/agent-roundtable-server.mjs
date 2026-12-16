@@ -5,13 +5,14 @@
 
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildAllProjectsWorkbook, buildTrackerWorkbook } from './xlsx-export.mjs';
 import {
   MAX_TRACKER_DAYS, isValidDateKey, normalizeTrackerEntry, entryHasData,
   combineTrackers, summarizeHistory
 } from './roundtable-tracker.mjs';
+import { isSafeAppId, normalizeScreenshots, resolveScreenshot, screenshotRuleText } from './roundtable-media.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROUNDTABLE_ASSET_DIR = join(ROOT, 'tools', 'roundtable');
@@ -251,10 +252,6 @@ function normalizeDialogue(text) {
     .trim();
 }
 
-function isSafeAppId(appId) {
-  return typeof appId === 'string' && appId.length <= 80 && /^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])*$/.test(appId);
-}
-
 function resolveAppIdDir(appId) {
   if (!isSafeAppId(appId)) return null;
   const resultsDir = join(ROOT, 'test-results');
@@ -390,6 +387,7 @@ function readLiveLog(app) {
   entries.forEach((entry, index) => {
     const kind = String(entry.kind || '').toLowerCase();
     if (!TALK_KINDS.has(kind) || typeof entry.text !== 'string' || !stripMarkdown(entry.text)) return;
+    const screenshots = normalizeScreenshots(app, entry.screenshots);
     messages.push({
       id: String(entry.id || `live-${index + 1}`),
       ts: entry.ts || null,
@@ -397,7 +395,8 @@ function readLiveLog(app) {
       kind,
       text: entry.text,
       source: 'live',
-      ...(typeof entry.replyTo === 'string' && entry.replyTo.trim() ? { replyTo: entry.replyTo.trim().slice(0, 120) } : {})
+      ...(typeof entry.replyTo === 'string' && entry.replyTo.trim() ? { replyTo: entry.replyTo.trim().slice(0, 120) } : {}),
+      ...(screenshots ? { screenshots } : {})
     });
   });
   return { path: rel, entries, messages, count: entries.length };
@@ -470,15 +469,19 @@ function readFeedMessages(app) {
     const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.messages) ? parsed.messages : []);
     return list
       .filter(item => item && typeof item.text === 'string')
-      .map((item, index) => ({
-        id: String(item.id || `message-${index + 1}`),
-        ts: item.ts || null,
-        agent: validSpeaker(item.agent),
-        kind: item.kind || 'talk',
-        text: stripMarkdown(item.text),
-        source: 'feed',
-        ...(typeof item.replyTo === 'string' && item.replyTo.trim() ? { replyTo: item.replyTo.trim().slice(0, 120) } : {})
-      }));
+      .map((item, index) => {
+        const screenshots = normalizeScreenshots(app, item.screenshots);
+        return {
+          id: String(item.id || `message-${index + 1}`),
+          ts: item.ts || null,
+          agent: validSpeaker(item.agent),
+          kind: item.kind || 'talk',
+          text: stripMarkdown(item.text),
+          source: 'feed',
+          ...(typeof item.replyTo === 'string' && item.replyTo.trim() ? { replyTo: item.replyTo.trim().slice(0, 120) } : {}),
+          ...(screenshots ? { screenshots } : {})
+        };
+      });
   } catch {
     return [];
   }
@@ -487,27 +490,34 @@ function readFeedMessages(app) {
 function readFeed(app, agents, fallbackWhenEmpty = true, feedMessages = null) {
   const feedList = Array.isArray(feedMessages) ? feedMessages : readFeedMessages(app);
   const live = readLiveLog(app);
-  const seenText = new Set();
+  const seenText = new Map();
   const seenId = new Set();
   const combined = [];
   const add = item => {
     if (!item || typeof item.text !== 'string') return;
     const text = stripMarkdown(item.text);
     const key = normalizeDialogue(text);
-    if (!key || seenText.has(key)) return;
+    if (!key) return;
+    const duplicate = seenText.get(key);
+    if (duplicate) {
+      if (item.screenshots && !duplicate.screenshots) duplicate.screenshots = item.screenshots;
+      return;
+    }
     const id = String(item.id || `message-${combined.length + 1}`);
     if (seenId.has(id)) return;
-    seenText.add(key);
     seenId.add(id);
-    combined.push({
+    const entry = {
       id,
       ts: item.ts || null,
       agent: validSpeaker(item.agent),
       kind: item.kind || 'talk',
       text,
       source: item.source || 'feed',
-      ...(typeof item.replyTo === 'string' && item.replyTo.trim() ? { replyTo: item.replyTo.trim().slice(0, 120) } : {})
-    });
+      ...(typeof item.replyTo === 'string' && item.replyTo.trim() ? { replyTo: item.replyTo.trim().slice(0, 120) } : {}),
+      ...(item.screenshots ? { screenshots: item.screenshots } : {})
+    };
+    seenText.set(key, entry);
+    combined.push(entry);
   };
   feedList.forEach(add);
   live.messages.forEach(add);
@@ -548,7 +558,7 @@ function scanApp(app) {
   const feedFileMessages = readFeedMessages(app);
   const feedSnapshot = new Map(feedFileMessages.map(message => [
     message.id,
-    `${message.ts || ''}|${normalizeDialogue(message.text)}`
+    `${message.ts || ''}|${normalizeDialogue(message.text)}|${message.screenshots ? JSON.stringify(message.screenshots) : ''}`
   ]));
   if (!startedApps.has(appId)) {
     startedApps.add(appId);
@@ -823,6 +833,14 @@ const server = createServer(async (request, response) => {
         return;
       }
       const kind = TALK_KINDS.has(String(body.kind || '').toLowerCase()) ? String(body.kind).toLowerCase() : 'update';
+      let screenshots = null;
+      if (body.screenshots !== undefined) {
+        screenshots = normalizeScreenshots({ id: appId, dir: appDir }, body.screenshots);
+        if (!screenshots) {
+          sendJson(response, 400, { error: `Screenshots must be ${screenshotRuleText()}.` });
+          return;
+        }
+      }
       const entry = {
         id: body.id ? String(body.id).slice(0, 120) : makeLogId('live'),
         ts: new Date().toISOString(),
@@ -830,7 +848,8 @@ const server = createServer(async (request, response) => {
         kind,
         text,
         source: 'live',
-        ...(body.path ? { path: String(body.path).slice(0, 300) } : {})
+        ...(body.path ? { path: String(body.path).slice(0, 300) } : {}),
+        ...(screenshots ? { screenshots } : {})
       };
       appendLogEntries({ id: appId, dir: appDir }, [entry]);
       sendJson(response, 201, { ok: true, entry: { app: appId, ...entry } });
@@ -952,6 +971,31 @@ const server = createServer(async (request, response) => {
   }
   if (request.method !== 'GET') {
     sendJson(response, 405, { error: 'method not allowed' });
+    return;
+  }
+  if (pathname === '/api/media') {
+    const appId = parsedUrl?.searchParams?.get('app') || '';
+    const appDir = resolveAppIdDir(appId);
+    if (!appDir) {
+      sendJson(response, 400, { error: 'A safe app id is required.' });
+      return;
+    }
+    if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
+      sendJson(response, 404, { error: 'App folder not found under test-results.' });
+      return;
+    }
+    const shot = resolveScreenshot({ id: appId, dir: appDir }, parsedUrl?.searchParams?.get('path') || '');
+    if (!shot) {
+      sendJson(response, 404, { error: 'Screenshot not found.' });
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': shot.type,
+      'content-length': shot.bytes,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff'
+    });
+    response.end(readFileSync(shot.filePath));
     return;
   }
   if (pathname === '/api/export.xlsx') {
