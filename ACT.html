@@ -6690,13 +6690,38 @@ window.preloadTemplateImages = async function() {
                     console.info(`Optimized ${label} query adapted to this Dataverse schema.`,removedProperties);
                     try{sessionStorage.setItem(`act.dv.validSelect.v1:${label}`,new URL(requestUrl).searchParams.get('$select')||'')}catch(_){}
                 }
+                let finalResponse=response;
+                if(response.ok){
+                    try{
+                        const firstPage=await response.clone().json();
+                        const allValues=Array.isArray(firstPage.value)?[...firstPage.value]:[];
+                        let nextLink=String(firstPage['@odata.nextLink']||'').trim();
+                        const visitedLinks=new Set([requestUrl]);
+                        let pagesFetched=1;
+                        while(nextLink&&!visitedLinks.has(nextLink)&&pagesFetched<200){
+                            if(loadSignal.aborted)throw new DOMException('Dataset request superseded','AbortError');
+                            visitedLinks.add(nextLink);
+                            const nextRes=await networkDataset(nextLink);
+                            if(!nextRes.ok)break;
+                            const nextPage=await nextRes.json();
+                            if(Array.isArray(nextPage.value))allValues.push(...nextPage.value);
+                            nextLink=String(nextPage['@odata.nextLink']||'').trim();
+                            pagesFetched++;
+                        }
+                        if(pagesFetched>1){
+                            const mergedPayload={...firstPage,value:allValues};
+                            delete mergedPayload['@odata.nextLink'];
+                            finalResponse=cloneJsonResponse(mergedPayload);
+                        }
+                    }catch(_){}
+                }
                 const duration=performance.now()-started;
-                actDatasetTimings.push({label,durationMs:+duration.toFixed(1),status:response.status,optimized});
+                actDatasetTimings.push({label,durationMs:+duration.toFixed(1),status:finalResponse.status,optimized});
                 window.__actDatasetTimings=actDatasetTimings.slice();
-                window.markActDiagnosticAction?.('dataverse-dataset-request',{label,durationMs:+duration.toFixed(1),status:response.status,optimized});
+                window.markActDiagnosticAction?.('dataverse-dataset-request',{label,durationMs:+duration.toFixed(1),status:finalResponse.status,optimized});
                 if(duration>8000)console.warn(`${label} Dataverse request took ${(duration/1000).toFixed(1)} seconds.`);
-                if(response.ok&&useCache){try{const data=await response.clone().json();writeDatasetCache(optimized?url:fallbackUrl,data)}catch(_){}}
-                return response;
+                if(finalResponse.ok&&useCache){try{const data=await finalResponse.clone().json();writeDatasetCache(optimized?url:fallbackUrl,data)}catch(_){}}
+                return finalResponse;
             };
             // Exact columns verified from live Dataverse Connector exports supplied on 2026-11-17.
             const exportVerifiedFields={"am":["cr714_accountmanagementdatasetid","cr714_accountnum","cr714_accountname","cr714_action","cr714_actionmessage","cr714_address","cr714_emaillatest","cr714_emailmost","cr714_followup","cr714_managernotes","cr714_namelatest","cr714_namemost","cr714_phone","cr714_rep","cr714_importantaccountinformation","cr714_accountmanagementnotes","cr714_actionemailsent"],"cadence":["cr714_cadencedatasetid","cr714_accountnum","cr714_action","cr714_actionmessage","cr714_billingaddress","cr714_company","cr714_emaillatest","cr714_emailmost","cr714_managernotes","cr714_namelatest","cr714_namemost","cr714_primaryphone","cr714_qbnotes","cr714_retentionrep","cr714_followup"],"prospecting":["cr714_prospectingdatasetid","modifiedon","statecode","cr714_accountnum","cr714_accountrep","cr714_acctname","cr714_action","cr714_actionmessage","cr714_email_latest","cr714_emailsentstatus","cr714_emailsenttimestamp","cr714_importantaccountinfo","cr714_managernotes","cr714_namelatest","cr714_phone","cr714_prospectingnotes","cr714_repassigned","cr714_followup","cr714_address","cr714_intro"],"lead":["cr714_leads_2id","modifiedon","statecode","cr714_accountnum","cr714_accountname","cr714_address","cr714_assignedrep","cr714_emailmost","cr714_leadnotes","cr714_namemost","cr714_phone","cr714_quote","cr714_largeopp","cr714_convertedtoaccount","cr714_action","cr714_actionmessage","cr714_followup"],"lb":["cr714_louisebrowndatasetid","cr714_accountname","cr714_accountnum","cr714_accountrep","cr714_action","cr714_actionemailsent","cr714_actionmessage","cr714_address","cr714_assignedrep","cr714_emaillatest","cr714_emailmost","cr714_namelatest","cr714_namemost","cr714_phone","cr714_notesfr","cr714_intro","cr714_managernotes","cr714_followup"]};
@@ -6712,7 +6737,7 @@ window.preloadTemplateImages = async function() {
                 window.__actResolvedFieldMappings=window.__actResolvedFieldMappings||{};window.__actResolvedFieldMappings[label]={entity:entityLogicalNames[key],source,selected:fields.length,fields:[...fields]};
                 return `${baseUrl}${baseUrl.includes('?')?'&':'?'}$select=${fields.join(',')}${fields.includes('modifiedon')?'&$orderby=modifiedon desc':''}`;
             };
-            const datasetRequest=async(baseUrl,key,label)=>fetchActRecordPage(await optimizedUrl(baseUrl,key,label),{fallbackUrl:baseUrl,label});
+            const datasetRequest=async(baseUrl,key,label)=>fetchActRecordPage(await optimizedUrl(baseUrl,key,label),{fallbackUrl:baseUrl,label,useCache:false});
             let targetRep = currentUserRepName;
 
             const requests = await Promise.all([
@@ -6741,8 +6766,8 @@ window.preloadTemplateImages = async function() {
             window.updateSpecialEmailTemplatesLabel?.();
 
             let allRaw = [];
-            if(amData.value) amData.value.forEach(r => allRaw.push({ ...r, _dsType: 'AM', _priority: 1 }));
-            if(cadenceData.value) cadenceData.value.forEach(r => allRaw.push({ ...r, _dsType: 'Cadence', _priority: 2 }));
+            if(cadenceData.value) cadenceData.value.forEach(r => allRaw.push({ ...r, _dsType: 'Cadence', _priority: 1 }));
+            if(amData.value) amData.value.forEach(r => allRaw.push({ ...r, _dsType: 'AM', _priority: 2 }));
             if(prosData.value) prosData.value.forEach(r => allRaw.push({ ...r, _dsType: 'Prospecting', _priority: 3 }));
             if(lbData.value) lbData.value.forEach(r => allRaw.push({ ...r, _dsType: 'LB', _priority: 4 }));
             if(leadData.value) leadData.value.forEach(r => allRaw.push({ ...r, _dsType: 'Lead', _priority: 5 }));
