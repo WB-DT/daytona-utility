@@ -2479,7 +2479,7 @@ function calendarRecordWinnerCompare(a,b){
 }
 function calendarRecords(records){
   return (records||[])
-    .filter(r=>validCalendarIso(String(r?.date||"")))
+    .filter(r=>validCalendarIso(String(r?.date||""))&&isRecordVisibleOnCalendar(r))
     .map(r=>({...r,type:mapLeaveType(r.rawLeaveType||r.type)}))
     .filter(r=>!r.cancelled&&r.type!=="Cancellation"&&r.type!=="Present")
     .sort((a,b)=>String(a.date).localeCompare(String(b.date)) || getRecordTimestamp(a)-getRecordTimestamp(b));
@@ -2514,9 +2514,14 @@ function renderCalendar(){
   const totalEmps = filteredEmployees().length || 0;
   const empIds = new Set(filteredEmployees().map(e => e.id));
 
-  const mus = uniqueMakeups((S.makeups||[]).filter(m =>
-    empIds.has(m.empId) && m.status !== "Cancelled"
-  ));
+  const mus = uniqueMakeups((S.makeups||[]).filter(m => {
+    if(!empIds.has(m.empId)||m.status==="Cancelled")return false;
+    const e=emp(m.empId);
+    if(!isEmployeeTermed(e))return true;
+    const schedDate=m.activeSegment?m.activeSegment.date:m.dateMissed;
+    const cutoff=employeeTermCutoff(m.empId)||today();
+    return !schedDate||schedDate<=cutoff;
+  }));
 
   const muByDate = {};
   mus.forEach(m => {
@@ -3138,6 +3143,30 @@ function filteredRecords(from,to){
 }
 
 function emp(id){ return S.employees?.find(e=>e.id===id); }
+function isEmployeeTermed(e){
+  if(!e)return false;
+  const st=String(e.status||"").toLowerCase();
+  return st.includes("term")||st.includes("inact")||st.includes("resign")||st.includes("former")||st.includes("depart");
+}
+function employeeTermCutoff(empId){
+  const e=emp(empId);
+  const explicitLastDay=appDateOnly(e?.lastDay||e?.lastday||"");
+  const termDates=(S.records||[])
+    .filter(r=>r.empId===empId&&!r.cancelled&&canonicalRecordType(r)==="Term"&&validCalendarIso(r.date))
+    .map(r=>r.date)
+    .sort();
+  if(termDates.length)return termDates[termDates.length-1];
+  return explicitLastDay||"";
+}
+function isRecordVisibleOnCalendar(r){
+  if(!r||!validCalendarIso(String(r.date||"")))return false;
+  if(canonicalRecordType(r)==="Global Event")return true;
+  const e=emp(r.empId);
+  if(!isEmployeeTermed(e))return true;
+  const cutoff=employeeTermCutoff(r.empId);
+  if(cutoff)return r.date<=cutoff;
+  return r.date<=today();
+}
 function isOcc(r){ return !r.cancelled && !r.waived && occurrenceNumber(r.occurrence) > 0; }
 
 function recordOverlapsRange(r,from,to){const start=r.requestStartDate||r.date,end=r.requestEndDate||start;return !!start&&!!end&&start<=to&&end>=from;}
