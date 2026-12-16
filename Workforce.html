@@ -1670,7 +1670,7 @@ async function pullFromDataverse(silent = false, options = {}) {
     };
     const api = `${DATAVERSE_URL}/api/data/v9.2`;
     const timeSelect = ["cr714_timeoff_2id","createdon","modifiedon","cr714_starttime","cr714_completiontime","cr714_startdate","cr714_enddate","cr714_requestdates","cr714_id","cr714_name","cr714_email","cr714_department","cr714_leavetype","cr714_requestnotes","cr714_approvalnotes","cr714_managerapproval","cr714_occurrence","cr714_completed","cr714_cancelledrequest","cr714_ptohoursrequested","cr714_hoursofpartialshift","cr714_makeuptime","cr714_autoid","cr714_lunch","cr714_voicemail","cr714_fmla","cr714_oss","cr714_voucher","cr714_wfnotes","cr714_shifttrade","cr714_csrattendancetracker","cr714_makeupdisposition","cr714_headofdepartment"].join(",");
-    const empUrl = `${api}/${TABLE_EMPLOYEES}?$filter=statecode eq 0`;
+    const empUrl = `${api}/${TABLE_EMPLOYEES}`;
     const operationalIdFilter = `(cr714_id eq null or startswith(cr714_id,'M') or startswith(cr714_id,'A'))`;
     const lookbackIso = addDays(todayIso, -7);
     const todayModifiedFilter = `modifiedon ge ${odataDateTimeStart(lookbackIso)}`;
@@ -1719,15 +1719,17 @@ async function pullFromDataverse(silent = false, options = {}) {
       return Object.keys(row || {}).some(k => /supervisor.*flag|flag.*supervisor/i.test(k) && hasRoleFlag(row, k));
     };
 
-    const activeEmps = (allEmps || []).filter(e => {
-      const status = String(e["cr714_status@OData.Community.Display.V1.FormattedValue"] || e.cr714_status || "").toLowerCase().trim();
-      return !(status && (status.includes("term") || status.includes("inact") || status.includes("resign") || status.includes("former") || status.includes("depart")));
-    });
-    const locationFiltered = activeEmps.filter(e => {
+    const isRowInactive = e => {
+      if (Number(e?.statecode) !== 0) return true;
+      const status = String(e?.["cr714_status@OData.Community.Display.V1.FormattedValue"] || e?.cr714_status || "").toLowerCase().trim();
+      return !!(status && (status.includes("term") || status.includes("inact") || status.includes("resign") || status.includes("former") || status.includes("depart")));
+    };
+    const activeEmps = (allEmps || []).filter(e => !isRowInactive(e));
+    const locationFiltered = (allEmps || []).filter(e => {
       const loc = String(e["cr714_location@OData.Community.Display.V1.FormattedValue"] || e.cr714_location || "").toLowerCase().trim();
       return loc.includes("daytona") || loc.includes("jacksonville") || loc.includes("jax");
     });
-    const targetEmpsRaw = locationFiltered.length ? locationFiltered : activeEmps;
+    const targetEmpsRaw = locationFiltered.length ? locationFiltered : (allEmps || []);
     const targetEmps = uniqueBy(targetEmpsRaw, e => {
       const email = String(e.cr714_emailaddress || "").trim().toLowerCase();
       const name = String(e.cr714_employeename || "").trim().toLowerCase();
@@ -1847,7 +1849,8 @@ async function pullFromDataverse(silent = false, options = {}) {
           isManager: hasRoleFlag(e, "cr714_managerflag"),
           isSupervisor: hasAnySupervisorFlag(e),
           location: cleanOrgVal(e, "cr714_location") || "Daytona",
-          status: cleanOrgVal(e, "cr714_status") || "Active",
+          status: isRowInactive(e) ? "Inactive" : (cleanOrgVal(e, "cr714_status") || "Active"),
+          lastDay: appDateOnly(e.cr714_lastdayofemployment || e.cr714_lastday || ""),
           loopNumber: e.cr714_loopnumber || "",
           shift: cleanOrgVal(e, "cr714_shiftselection"),
           breakTime: cleanOrgVal(e, "cr714_breakselection"),
@@ -2512,7 +2515,7 @@ function renderCalendar(){
   recs.forEach(r=>{(byDate[r.date]=byDate[r.date]||[]).push(r);});
   
   const totalEmps = filteredEmployees().length || 0;
-  const empIds = new Set(filteredEmployees().map(e => e.id));
+  const empIds = calendarEligibleEmployeeIds();
 
   const mus = uniqueMakeups((S.makeups||[]).filter(m => {
     if(!empIds.has(m.empId)||m.status==="Cancelled")return false;
@@ -3118,10 +3121,13 @@ function bindCalendarDragAndDrop(root){
 
 const hasFilterVal = (arr, ...vals) => !arr || arr.length === 0 || vals.some(v => v && arr.includes(v));
 
+function activeEmployees(){
+  return (S.employees || []).filter(e => !isEmployeeTermed(e));
+}
+
 function filteredEmployees(){
-  if (!S.employees) return [];
   const q = UI.q.trim().toLowerCase();
-  return S.employees.filter(e =>
+  return activeEmployees().filter(e =>
     hasFilterVal(UI.dept, e.dept) && 
     hasFilterVal(UI.repName, e.name) && 
     hasFilterVal(UI.title, e.title) && 
@@ -3130,13 +3136,24 @@ function filteredEmployees(){
     (!q || e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q))
   );
 }
+function calendarEligibleEmployeeIds(){
+  const q = UI.q.trim().toLowerCase();
+  return new Set((S.employees || []).filter(e =>
+    hasFilterVal(UI.dept, e.dept) && 
+    hasFilterVal(UI.repName, e.name) && 
+    hasFilterVal(UI.title, e.title) && 
+    hasFilterVal(UI.supervisor, e.supervisor) && 
+    hasFilterVal(UI.manager, e.manager, e.srManager) && 
+    (!q || e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q))
+  ).map(e => e.id));
+}
 
 function filteredRecords(from,to){
   if (!S.records) return [];
-  const ids = new Set(filteredEmployees().map(e=>e.id));
+  const poolIds = UI.tab === "calendar" ? calendarEligibleEmployeeIds() : new Set(filteredEmployees().map(e=>e.id));
   const [f,t] = from?[from,to]:range();
   return consolidatedDisplayRecords(S.records.filter(r => 
-    (ids.has(r.empId) || canonicalRecordType(r) === "Global Event") && 
+    (poolIds.has(r.empId) || canonicalRecordType(r) === "Global Event") && 
     r.date>=f && r.date<=t && 
     hasFilterVal(UI.type, canonicalRecordType(r))
   ));
@@ -3412,12 +3429,13 @@ function multiSelectDropdown(field, label, list, selectedArr) {
 
 function renderFilters(){
   const bar=$("#filterBar");
-  const depts = [...new Set((S.employees||[]).map(e=>e.dept).filter(Boolean))].sort();
-  const reps = [...new Set((S.employees||[]).map(e=>e.name).filter(Boolean))].sort();
-  const sups = [...new Set((S.employees||[]).map(e=>e.supervisor).filter(Boolean))].sort();
+  const activePool = activeEmployees();
+  const depts = [...new Set(activePool.map(e=>e.dept).filter(Boolean))].sort();
+  const reps = [...new Set(activePool.map(e=>e.name).filter(Boolean))].sort();
+  const sups = [...new Set(activePool.map(e=>e.supervisor).filter(Boolean))].sort();
   const mgrs = [...new Set([
-    ...(S.employees||[]).map(e=>e.manager),
-    ...(S.employees||[]).filter(e=>e.isManager || e.isSrManager || /\bmanager\b/i.test(e.title||"")).map(e=>e.name)
+    ...activePool.map(e=>e.manager),
+    ...activePool.filter(e=>e.isManager || e.isSrManager || /\bmanager\b/i.test(e.title||"")).map(e=>e.name)
   ].filter(Boolean))].sort();
   const [f,t]=range();
 
