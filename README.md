@@ -136,7 +136,7 @@ Run the repeatable round-table checks with:
 node tools/check-roundtable.mjs
 ```
 
-The script copies the page, tools, and project `roundtable/` folders to a temporary directory, starts its own server, runs 87 checks across rules, API, server, workbook, browser focus, layout, and axe-core, and removes the temporary directory.
+The script copies the page, tools, and project `roundtable/` folders to a temporary directory, starts its own server, runs 109 checks across rules, API, server, workbook, browser focus, layout, and axe-core, and removes the temporary directory.
 
 - **All projects** is the default scope. The page monitors every discovered project folder (currently `act-managers`, `workforce`, and `performance-review`); adding a project folder under `test-results/` with a `roundtable/` or agent report folder makes it appear without a restart. The project buttons switch to one project; the primary `test-results/act-managers/roundtable/app.json` card stays first in the list.
 - **Full horde:** the Full horde card shows every reviewer seat in the current scope. In All projects it shows all 18 seats (six reviewers for each of the three projects); in one project it shows that project's six seats. Each seat shows the reviewer name, report status, and open or fixed count. Select any seat to switch to that project and open that reviewer's report at the table.

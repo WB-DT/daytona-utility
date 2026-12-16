@@ -20,10 +20,15 @@ const SAFE_APP_ID = /^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])*$/;
 export function isSafeAppId(appId) {
   return typeof appId === 'string' && appId.length > 0 && appId.length <= 80 && SAFE_APP_ID.test(appId);
 }
+const formatLabel = extension => {
+  const base = extension.slice(1);
+  return base === 'webp' ? 'WebP' : base.toUpperCase();
+};
+const SCREENSHOT_FORMATS = Object.freeze(Object.keys(SCREENSHOT_TYPES).map(formatLabel));
 export const SCREENSHOT_RULES = Object.freeze({
   directory: `test-results/<app>/roundtable/${SCREENSHOT_DIR}/`,
   slots: SCREENSHOT_SLOTS,
-  formats: ['PNG', 'JPG', 'JPEG', 'WebP', 'GIF'],
+  formats: SCREENSHOT_FORMATS,
   extensions: Object.keys(SCREENSHOT_TYPES),
   maxBytes: MAX_SCREENSHOT_BYTES,
   maxAlt: MAX_SCREENSHOT_ALT,
@@ -33,7 +38,18 @@ export const SCREENSHOT_RULES = Object.freeze({
 
 export function screenshotRuleText() {
   const megabytes = MAX_SCREENSHOT_BYTES / (1024 * 1024);
-  return `an existing PNG, JPG/JPEG, WebP or GIF file under test-results/<app>/roundtable/screenshots/ (${megabytes} MB max)`;
+  const labels = [];
+  for (let i = 0; i < SCREENSHOT_FORMATS.length; i += 1) {
+    const label = SCREENSHOT_FORMATS[i];
+    if (label === 'JPG' && SCREENSHOT_FORMATS[i + 1] === 'JPEG') {
+      labels.push('JPG/JPEG');
+      i += 1;
+    } else {
+      labels.push(label);
+    }
+  }
+  const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}` : (labels[0] || 'image');
+  return `an existing ${list} file under test-results/<app>/roundtable/screenshots/ (${megabytes} MB max)`;
 }
 
 export function cleanScreenshotRel(raw) {
