@@ -11,6 +11,31 @@
     json: '/demo-review-october-2026.json'
   };
   var DOCX_NAME = 'Jordan_Avery_October_2026_Demo_Review.docx';
+  var KPI_ALIASES = {
+    'outbound calls': 'Outbound',
+    'average talk time': 'ACW',
+    '% call notes': '% Call Notes',
+    'availability per shift': 'Availability',
+    'auxiliary accuracy': 'AUX Accuracy',
+    'auxiliary accuracy average': 'AUX Accuracy',
+    'average break 30 minutes': 'Average Break',
+    'average break': 'Average Break',
+    'inbound': 'Inbound',
+    '% call linking': '% Call Linking',
+    'optional-kpi-1': 'Inbound',
+    'optional-kpi-2': '% Call Linking'
+  };
+  var QUALITATIVE_FIELDS = {
+    'eom-opportunities-last-month': 'opportunitiesLastMonth',
+    'eom-opportunities-month': 'opportunitiesThisMonth',
+    'eom-opportunities-year': 'ongoingOpportunities',
+    'eom-smart-plan': 'smartActionPlan',
+    'eom-best-practices': 'bestPractices',
+    'eom-employee-voice': ['employeeVoice'],
+    'ext-reviewer-comments': ['statement'],
+    'ext-action-plan': 'smartActionPlan',
+    'ext-employee-voice': ['employeeVoice']
+  };
   var state = {
     active: false,
     surface: null,
@@ -24,7 +49,10 @@
     installed: false,
     ready: false,
     hidden: [],
-    addedOptions: []
+    addedOptions: [],
+    userEdits: {},
+    fieldEdits: {},
+    originalLabels: {}
   };
   var $ = function (selector, root) { return (root || document).querySelector(selector); };
   var wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
@@ -73,7 +101,6 @@
       '#panel-3.demo-review-active #page3-print-required,',
       '#panel-3.demo-review-active .report-card-v224,',
       '#panel-3.demo-review-active .page3-data-section{display:none!important}',
-      'body.demo-review-readonly #panel-1 input,body.demo-review-readonly #panel-1 select,body.demo-review-readonly #panel-1 textarea,body.demo-review-readonly #panel-2 input,body.demo-review-readonly #panel-2 select,body.demo-review-readonly #panel-2 textarea,body.demo-review-readonly #page2-sbs-grid input,body.demo-review-readonly #page2-sbs-grid select,body.demo-review-readonly #page2-sbs-grid textarea{pointer-events:none!important}',
       '@media(max-width:760px){#demo-review-surface .demo-review-head{display:block}#demo-review-surface .demo-review-actions{justify-content:flex-start;margin-top:12px}#demo-review-frame{height:620px}#demo-review-surface .demo-review-head p{font-size:12px}}'
     ].join('');
     document.head.appendChild(style);
@@ -84,23 +111,50 @@
     el.dispatchEvent(new Event(type, { bubbles: true }));
   }
 
+  function editRole(node) {
+    if (!node || !node.matches) return '';
+    if (node.matches('.sbs-kpi-label-input')) return 'label';
+    if (node.matches('.sbs-parsed-value-input')) return 'previous';
+    if (node.matches('.sbs-parsed-rating')) return 'previousRating';
+    if (node.matches('.sbs-current-value')) return 'current';
+    if (node.matches('.sbs-current-rating')) return 'currentRating';
+    var field = String(node.getAttribute('data-kpi-field') || '').toLowerCase();
+    if (field === 'label') return 'label';
+    if (/previous.*value|last.*value/.test(field)) return 'previous';
+    if (/previous.*rating|last.*rating/.test(field)) return 'previousRating';
+    if (/current.*value|this.*value/.test(field)) return 'current';
+    if (/current.*rating|this.*rating/.test(field)) return 'currentRating';
+    return '';
+  }
+
+  function rowLabel(row) {
+    if (!row) return '';
+    var labelNode = row.querySelector('.sbs-kpi-label-input') || row.querySelector('.sbs-kpi-label') || (row.cells && row.cells[0]);
+    var label = labelNode ? (('value' in labelNode ? labelNode.value : '') || labelNode.textContent || '') : '';
+    return String(label).trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function rowIdentity(row) {
+    if (!row || !row.getAttribute) return '';
+    var key = String(row.getAttribute('data-column-key') || '').trim().toLowerCase();
+    if (key) return key;
+    var label = rowLabel(row);
+    if (label) return 'label:' + label;
+    var parent = row.parentElement;
+    return parent ? 'row:' + Array.prototype.indexOf.call(parent.children, row) : '';
+  }
+
+  function kpiRows() {
+    return Array.prototype.slice.call(document.querySelectorAll('#panel-2 #page2-sbs-grid tbody tr:not(.sbs-loading-row), #page3-connected-kpi-host tr')).filter(function (row) {
+      return row.closest('#panel-2') || row.hasAttribute('data-column-key') || row.querySelector('.sbs-current-value');
+    });
+  }
+
   function setText(id, value) {
     var el = document.getElementById(id);
     if (!el) return false;
     el.value = value == null ? '' : String(value);
     dispatch(el, 'input');
-    dispatch(el, 'change');
-    return true;
-  }
-
-  function setSelect(id, wanted) {
-    var el = document.getElementById(id);
-    if (!el) return false;
-    var option = Array.prototype.slice.call(el.options).find(function (candidate) {
-      return candidate.value === wanted || candidate.textContent.trim() === wanted;
-    });
-    if (!option) return false;
-    el.value = option.value;
     dispatch(el, 'change');
     return true;
   }
@@ -380,66 +434,53 @@
     state.hidden = [];
   }
 
-  function setReadOnly() {
-    if (!state.active) return;
-    state.readOnly = state.readOnly || [];
-    var seen = new Set(state.readOnly.map(function (item) { return item[0]; }));
-    document.querySelectorAll('#panel-1 input, #panel-1 select, #panel-1 textarea, #panel-2 input, #panel-2 select, #panel-2 textarea, #page2-sbs-grid input, #page2-sbs-grid select, #page2-sbs-grid textarea, #page3-connected-kpi-host input, #page3-connected-kpi-host select, #page3-connected-kpi-host textarea').forEach(function (node) {
-      if (node.type === 'button' || node.type === 'submit') return;
-      if (!seen.has(node)) {
-        seen.add(node);
-        state.readOnly.push([node, node.disabled, node.readOnly, node.style.pointerEvents]);
-      }
-      node.disabled = true;
-      if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') node.readOnly = true;
-      node.style.pointerEvents = 'none';
-    });
-    document.body.classList.add('demo-review-readonly');
-  }
-
-  function restoreReadOnly() {
-    (state.readOnly || []).forEach(function (item) {
-      if (item[0] && item[0].isConnected) {
-        item[0].disabled = item[1];
-        item[0].readOnly = item[2];
-        item[0].style.pointerEvents = item[3];
-      }
-    });
-    document.body.classList.remove('demo-review-readonly');
-    state.readOnly = [];
-  }
-
   function fillKpis(data) {
+    if (!data || !data.kpis) return false;
     var thisMonth = {};
     var lastMonth = {};
-    data.kpis.thisMonth.values.forEach(function (item) { thisMonth[item.name] = item; });
-    data.kpis.lastMonth.values.forEach(function (item) { lastMonth[item.name] = item; });
-    var aliases = {
-      'outbound calls': 'Outbound',
-      'average talk time': 'ACW',
-      '% call notes': '% Call Notes',
-      'availability per shift': 'Availability',
-      'auxiliary accuracy': 'AUX Accuracy',
-      'average break 30 minutes': 'Average Break',
-      'average break': 'Average Break',
-      'inbound': 'Inbound',
-      '% call linking': '% Call Linking',
-      'optional-kpi-1': 'Inbound',
-      'optional-kpi-2': '% Call Linking'
-    };
+    (data.kpis.thisMonth.values || []).forEach(function (item) { thisMonth[item.name] = item; });
+    (data.kpis.lastMonth.values || []).forEach(function (item) { lastMonth[item.name] = item; });
     var seen = {};
-    document.querySelectorAll('#panel-2 tr[data-column-key], #page3-connected-kpi-host tr[data-column-key]').forEach(function (row) {
-      var key = row.getAttribute('data-column-key') || '';
-      if (seen[key]) return;
+    function userEdited(node) { return !!(node && node.dataset && node.dataset.demoUserEdited === '1'); }
+    function applySavedEdits(row, key) {
+      var label = rowLabel(row);
+      var saved = state.userEdits[key]
+        || (label && state.userEdits['label:' + label])
+        || (key.indexOf('label:') === 0 ? state.userEdits[key.slice(6)] : null);
+      if (!saved) return;
+      row.querySelectorAll('input,select,textarea').forEach(function (node) {
+        var role = editRole(node);
+        if (!role || !Object.prototype.hasOwnProperty.call(saved, role)) return;
+        node.dataset.demoUserEdited = '1';
+        if (node.value !== saved[role]) {
+          node.value = saved[role];
+          dispatch(node, 'input');
+          dispatch(node, 'change');
+        }
+      });
+    }
+    function setFieldValue(node, value) {
+      if (!node || userEdited(node)) return;
+      var next = value == null ? '' : String(value);
+      if (node.value === next) return;
+      node.value = next;
+      dispatch(node, 'input');
+      dispatch(node, 'change');
+    }
+    kpiRows().forEach(function (row) {
+      var key = rowIdentity(row);
+      if (!key || seen[key]) return;
       seen[key] = true;
-      var label = (row.querySelector('.sbs-kpi-label-input')?.value || row.querySelector('.sbs-kpi-label')?.innerText || '').trim().toLowerCase();
-      var name = aliases[key] || aliases[label];
+      var labelInput = row.querySelector('.sbs-kpi-label-input');
+      var label = rowLabel(row);
+      if (labelInput && state.originalLabels[key] == null) state.originalLabels[key] = labelInput.value;
+      applySavedEdits(row, key);
+      var name = KPI_ALIASES[key] || KPI_ALIASES[key.replace(/^label:/, '')] || KPI_ALIASES[label];
       if (!name) return;
       var current = thisMonth[name];
       var previous = lastMonth[name];
       if (!current || !previous) return;
-      var labelInput = row.querySelector('.sbs-kpi-label-input');
-      if (labelInput && (key === 'optional-kpi-1' || key === 'optional-kpi-2')) {
+      if (labelInput && !userEdited(labelInput) && /^optional-kpi-\d+$/i.test(key) && (labelInput.value === '' || /^optional\s+kpi\s+\d+$/i.test(String(labelInput.value).trim()))) {
         labelInput.value = name;
         dispatch(labelInput, 'input');
         dispatch(labelInput, 'change');
@@ -448,47 +489,169 @@
       var currentInput = row.querySelector('.sbs-current-value');
       var lastRating = row.querySelector('.sbs-parsed-rating');
       var currentRating = row.querySelector('.sbs-current-rating') || row.querySelector('select[data-kpi-field="This Month Rating"]');
-      if (lastInput) {
-        if (lastInput.classList.contains('sbs-kpi-label-input')) {}
-        lastInput.value = previous.value;
-        dispatch(lastInput, 'input');
-        dispatch(lastInput, 'change');
-      }
-      if (currentInput) {
-        currentInput.value = current.value;
-        dispatch(currentInput, 'input');
-        dispatch(currentInput, 'change');
-      }
-      if (lastRating) {
+      setFieldValue(lastInput, previous.value);
+      setFieldValue(currentInput, current.value);
+      if (lastRating && !userEdited(lastRating) && previous.rating && lastRating.value !== previous.rating) {
         lastRating.value = previous.rating;
         dispatch(lastRating, 'change');
       }
-      if (currentRating) {
+      if (currentRating && !userEdited(currentRating) && current.rating && currentRating.value !== current.rating) {
         currentRating.value = current.rating;
         dispatch(currentRating, 'change');
       }
     });
   }
 
-  function fillQualitative(data) {
-    var fields = {
-      'eom-opportunities-last-month': data.opportunitiesLastMonth,
-      'eom-opportunities-month': data.opportunitiesThisMonth,
-      'eom-opportunities-year': data.ongoingOpportunities,
-      'eom-smart-plan': data.smartActionPlan,
-      'eom-best-practices': data.bestPractices,
-      'eom-employee-voice': [data.employeeVoice],
-      'ext-reviewer-comments': [data.statement],
-      'ext-action-plan': data.smartActionPlan,
-      'ext-employee-voice': [data.employeeVoice]
-    };
-    Object.keys(fields).forEach(function (id) {
+  var refreshTimer = 0;
+
+  function resetDemoEdits() {
+    state.userEdits = {};
+    state.fieldEdits = {};
+    document.querySelectorAll('[data-demo-user-edited]').forEach(function (node) {
+      delete node.dataset.demoUserEdited;
+    });
+    Object.keys(QUALITATIVE_FIELDS).forEach(function (id) {
       var node = document.getElementById(id);
-      if (!node) return;
-      var text = Array.isArray(fields[id]) ? fields[id].join('\n') : String(fields[id] || '');
-      node.value = text;
+      if (node) delete node.dataset.userEdited;
+    });
+    kpiRows().forEach(function (row) {
+      var key = rowIdentity(row);
+      var original = state.originalLabels[key];
+      var input = row.querySelector('.sbs-kpi-label-input');
+      if (!input || original == null || input.value === original) return;
+      input.value = original;
+      dispatch(input, 'input');
+      dispatch(input, 'change');
+    });
+    ['__sideBySideValueEdits', '__sideBySidePreviousValueEdits', '__sideBySideLabelEdits', '__sideBySideRatingEdits'].forEach(function (name) {
+      var map = window[name];
+      if (map && typeof map.clear === 'function') map.clear();
+      else if (map && typeof map === 'object') Object.keys(map).forEach(function (key) { delete map[key]; });
+    });
+  }
+
+  function applyFieldEdits() {
+    Object.keys(state.fieldEdits).forEach(function (id) {
+      var node = document.getElementById(id);
+      if (!node || node.value === state.fieldEdits[id]) return;
+      node.value = state.fieldEdits[id];
       dispatch(node, 'input');
       dispatch(node, 'change');
+    });
+  }
+
+  function ensureEmployeeFields() {
+    if (!state.active || !state.data || !state.data.employee) return;
+    var employee = state.data.employee;
+    [
+      ['job-title', employee.jobTitle],
+      ['department', employee.department],
+      ['manager-name', employee.manager],
+      ['sr-manager-name', employee.seniorManager],
+      ['reviewer-name', employee.reviewer],
+      ['review-date', employee.reviewDate]
+    ].forEach(function (pair) {
+      var node = document.getElementById(pair[0]);
+      if (node && !node.value && pair[1]) {
+        node.value = pair[1];
+        dispatch(node, 'input');
+        dispatch(node, 'change');
+      }
+    });
+  }
+
+  function refreshDemoFields() {
+    if (!state.active || !state.data) return;
+    ensureEmployeeFields();
+    applyFieldEdits();
+    fillKpis(state.data);
+  }
+
+  // Demo mode owns KPI values while it is active, so one event-driven refresh
+  // is enough when the app emits a KPI or panel event.
+  function scheduleDemoRefresh() {
+    if (!state.active || !state.data || refreshTimer) return;
+    refreshTimer = setTimeout(function () {
+      refreshTimer = 0;
+      refreshDemoFields();
+    }, 80);
+  }
+
+  function qualitativeValue(data, id) {
+    var keys = Array.isArray(QUALITATIVE_FIELDS[id]) ? QUALITATIVE_FIELDS[id] : [QUALITATIVE_FIELDS[id]];
+    return keys.map(function (key) {
+      var value = data ? data[key] : '';
+      return Array.isArray(value) ? value.join('\n') : String(value || '');
+    }).join('\n');
+  }
+
+  function isolatedEditorText(id) {
+    var frame = document.getElementById(id + '-isolated-editor');
+    try {
+      return frame?.contentDocument?.body?.textContent || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncIsolatedEditor(id) {
+    var source = document.getElementById(id);
+    var frame = document.getElementById(id + '-isolated-editor');
+    if (!source || !frame) return;
+    var write = function () {
+      try {
+        var body = frame.contentDocument?.body;
+        if (body && body.textContent !== source.value) body.innerText = source.value;
+      } catch (_) {}
+    };
+    write();
+    if (frame.dataset.demoRestoreBound === '1') return;
+    frame.dataset.demoRestoreBound = '1';
+    frame.addEventListener('load', function () {
+      try {
+        var body = frame.contentDocument?.body;
+        if (body && !body.textContent.trim() && source.value) body.innerText = source.value;
+      } catch (_) {}
+    });
+  }
+
+  function fillQualitative(data) {
+    Object.keys(QUALITATIVE_FIELDS).forEach(function (id) {
+      var node = document.getElementById(id);
+      if (!node || node.dataset.demoUserEdited === '1' || node.dataset.userEdited === 'true') return;
+      var text = qualitativeValue(data, id);
+      if (node.value !== text) {
+        node.value = text;
+        dispatch(node, 'input');
+        dispatch(node, 'change');
+      }
+      syncIsolatedEditor(id);
+    });
+  }
+
+  function restoreQualitative(data) {
+    var compact = function (value) { return String(value || '').replace(/\s+/g, ''); };
+    Object.keys(QUALITATIVE_FIELDS).forEach(function (id) {
+      var node = document.getElementById(id);
+      if (!node || node.dataset.demoUserEdited === '1' || node.dataset.userEdited === 'true') return;
+      var sample = qualitativeValue(data, id);
+      if (!sample) return;
+      var sourceText = String(node.value || '');
+      var editorText = String(isolatedEditorText(id) || '');
+      var sampleKey = compact(sample);
+      var editorCustom = editorText.trim() && compact(editorText) !== sampleKey;
+      if (editorCustom) return;
+      var sourceCustom = sourceText.trim() && compact(sourceText) !== sampleKey;
+      if (sourceCustom) {
+        if (!editorText.trim()) syncIsolatedEditor(id);
+        return;
+      }
+      if (node.value !== sample) {
+        node.value = sample;
+        dispatch(node, 'input');
+        dispatch(node, 'change');
+      }
+      syncIsolatedEditor(id);
     });
   }
 
@@ -499,14 +662,10 @@
       return;
     }
     injectStyles();
-    launcher();
     state.active = true;
-    state.surface = surface;
-    state.frame = document.getElementById('demo-review-frame');
     var panel = document.getElementById('panel-3');
     if (panel) panel.classList.add('demo-review-active');
     hideOld();
-    setReadOnly();
     surface.classList.add('is-open');
     surface.hidden = false;
     if (state.frame && !state.frame.getAttribute('src')) {
@@ -522,6 +681,10 @@
 
   function close() {
     state.active = false;
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = 0;
+    }
     removePrint();
     removeExport();
     var panel = document.getElementById('panel-3');
@@ -540,7 +703,6 @@
     });
     state.addedOptions = [];
     restoreOld();
-    restoreReadOnly();
     window.__demoReviewActive = false;
     launcher();
   }
@@ -559,6 +721,8 @@
     setText('sr-manager-name', employee.seniorManager);
     setText('reviewer-name', employee.reviewer);
     setText('review-date', employee.reviewDate);
+    var periodSelect = document.getElementById('review-period');
+    if (periodSelect) periodSelect.dataset.userSelected = 'true';
     setSelectByText('review-period', function (text) { return text === data.document.reviewPeriod; });
     if (document.getElementById('employee-id')) setText('employee-id', '');
     if (document.getElementById('hire-date')) setText('hire-date', '');
@@ -567,9 +731,12 @@
   }
 
   async function load() {
+    resetDemoEdits();
     if (state.active && state.ready) {
+      await fillSetup(state.data);
+      fillQualitative(state.data);
+      refreshDemoFields();
       show();
-      goToPage(state.page || 1);
       return;
     }
     var button = document.getElementById('btn-load-demo-review');
@@ -582,22 +749,12 @@
       }
       window.__demoReviewData = state.data;
       await fillSetup(state.data);
+      // Keep this early pass: the app's first row render depends on it.
       fillKpis(state.data);
       fillQualitative(state.data);
       await wait(350);
       fillKpis(state.data);
       show();
-      setTimeout(setReadOnly, 900);
-      setTimeout(setReadOnly, 1800);
-      if (!state.ready) {
-        var frame = state.frame;
-        if (frame) {
-          frame.addEventListener('load', function once() {
-            frame.removeEventListener('load', once);
-            setTimeout(function () { goToPage(1); }, 250);
-          });
-        }
-      }
       toast('Demo review loaded.');
     } catch (err) {
       console.error('[Demo review]', err);
@@ -607,6 +764,38 @@
       launcher();
     }
   }
+
+  function rememberUserEdit(target) {
+    if (!target || !target.closest) return;
+    var row = target.closest('#panel-2 tr, #page3-connected-kpi-host tr');
+    if (row) {
+      var role = editRole(target);
+      var key = rowIdentity(row);
+      if (!key || !role) return;
+      var saved = state.userEdits[key] || (key.indexOf('label:') === 0 ? state.userEdits[key.slice(6)] : null) || {};
+      state.userEdits[key] = saved;
+      var label = rowLabel(row);
+      if (label) state.userEdits['label:' + label] = saved;
+      saved[role] = target.value;
+      return;
+    }
+    if (target.id && target.matches && target.matches('input:not([type="file"]), select, textarea') && target.closest('#panel-1, #panel-2, #panel-3')) {
+      state.fieldEdits[target.id] = target.value;
+    }
+  }
+
+  function markUserEdit(event) {
+    if (!event.isTrusted) return;
+    var target = event.target;
+    if (!target || !target.closest) return;
+    if (target.closest('#panel-1, #panel-2, #page2-sbs-grid, #page3-connected-kpi-host')) {
+      target.dataset.demoUserEdited = '1';
+      rememberUserEdit(target);
+      scheduleDemoRefresh();
+    }
+  }
+  document.addEventListener('input', markUserEdit, true);
+  document.addEventListener('change', markUserEdit, true);
 
   document.addEventListener('click', function (event) {
     var target = event.target;
@@ -638,6 +827,19 @@
     }
   });
 
+  ['kpi-table-ready', 'workflow-panel-changed', 'page2-opened'].forEach(function (name) {
+    window.addEventListener(name, function () {
+      scheduleDemoRefresh();
+    }, true);
+  });
+  window.addEventListener('saved-review-restored', function () {
+    if (state.active) restoreQualitative(state.data);
+  }, true);
+  window.addEventListener('load', function () {
+    if (state.active) restoreQualitative(state.data);
+    scheduleDemoRefresh();
+  }, { once: true });
+
   function settle() {
     injectStyles();
     launcher();
@@ -649,15 +851,22 @@
   } else {
     settle();
   }
-  setTimeout(settle, 1200);
-  setTimeout(settle, 3500);
   var pending = 0;
-  new MutationObserver(function () {
+  new MutationObserver(function (mutations) {
     if (pending) return;
     pending = requestAnimationFrame(function () {
       pending = 0;
-      if (state.active) show();
-      else launcher();
+      if (!state.active) {
+        launcher();
+        return;
+      }
+      var kpiChanged = mutations.some(function (mutation) {
+        return Array.prototype.some.call(mutation.addedNodes || [], function (node) {
+          return node.nodeType === 1 && ((node.matches && node.matches('#page2-sbs-grid tr, .sbs-current-value, .sbs-parsed-value-input')) || (node.querySelector && node.querySelector('#page2-sbs-grid tr, .sbs-current-value, .sbs-parsed-value-input')));
+        });
+      });
+      show();
+      if (kpiChanged) scheduleDemoRefresh();
     });
   }).observe(document.body, { childList: true, subtree: true });
 

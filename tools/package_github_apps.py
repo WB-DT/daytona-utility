@@ -44,6 +44,7 @@ APPS = {
             "demo-review-october-2026-review.html",
             "demo-review-october-2026-review-final.docx",
             "demo-review-october-2026.json",
+            "demo-review-jordan-avery-september-2026-prior.pdf",
         ],
     },
     "ACTPrerelease": {

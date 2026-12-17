@@ -124,7 +124,8 @@ function rowValue(row, index) {
   const cell = row?.cells?.[index];
   if (!cell) return '';
   const control = cell.querySelector('input,textarea,select');
-  return clean(control ? control.value : cell.textContent);
+  const displayed = clean(control ? control.value : '');
+  return displayed || clean(cell.textContent).replace(/^[—–-]$/, '');
 }
 function captureKpis() {
   return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row => ({
@@ -347,7 +348,16 @@ function saveDraft(silent) {
     return null;
   }
   window.__prLocalSaveAt = Date.now();
-  if (!silent) toast('Review saved in this browser until ' + monthEndLabel() + '.');
+  try {
+    document.body.classList.remove('behavior-has-unsaved');
+    const saveState = document.getElementById('ux-save-state');
+    if (saveState) {
+      saveState.classList.add('saved');
+      const label = saveState.querySelector('span:last-child');
+      if (label) label.textContent = 'Changes held for this browser session';
+    }
+  } catch (_) {}
+  if (!silent && !(window.__demoReviewActive === true && window.__demoSavingDraft !== true)) toast('Review saved in this browser until ' + monthEndLabel() + '.');
   renderDraftList();
   return { ...store.drafts[key], overwrote: !!previous };
 }
@@ -625,6 +635,11 @@ function restoreBaseline() {
       if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
       const original = baseline.get(kpiRowKey(row));
       if (!original) return;
+      const labelInput = row.querySelector('.sbs-kpi-label-input');
+      if (labelInput && original.label && labelInput.value !== original.label) {
+        labelInput.value = original.label;
+        labelInput.dataset.kpiNameChanged = 'false';
+      }
       for (const [index, value] of [[1, original.previous], [3, original.current]]) {
         const cell = row.cells?.[index];
         if (!cell) continue;
@@ -1437,6 +1452,14 @@ function boot() {
     }, true);
   }
   window.addEventListener('beforeunload', () => {
+    if (window.__prFreshStartV530) {
+      try {
+        const store = readStore();
+        const key = draftKey(employeeName(), reviewType());
+        if (key && store.drafts[key]) { delete store.drafts[key]; writeStore(store); }
+      } catch (_) {}
+      return;
+    }
     if (employeeName() && !document.getElementById('main-app')?.classList.contains('docx-finalized')) saveDraft(true);
   });
   waitForApp();

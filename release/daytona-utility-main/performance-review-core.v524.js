@@ -1466,7 +1466,7 @@ if(!window.KPIObserverHub){
     const hire = new Date(hireVal);
     const today = new Date();
     const diffDays = Math.floor((today - hire) / 86400000);
-    if (diffDays < 0) { document.getElementById('tenure').value = 'Invalid date'; return; }
+    if (diffDays < 0) { document.getElementById('tenure').value = 'Future hire date'; return; }
     const years  = Math.floor(diffDays / 365);
     const months = Math.floor((diffDays % 365) / 30);
     const days   = diffDays % 30;
@@ -2177,7 +2177,7 @@ if(!window.KPIObserverHub){
               const fileYearMatch = String(name).match(/(?:^|\D)(20\d{2})(?:\D|$)/);
               const year = parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate.getFullYear() : (fileYearMatch ? Number(fileYearMatch[1]) : null);
               const fileReviewType = inferArchiveReviewType(name);
-              return isFolder !== true && isFolder !== 'true' && /\.docx$/i.test(name) && year === HISTORY_YEAR && (!selectedReviewType || fileReviewType === selectedReviewType);
+              return isFolder !== true && isFolder !== 'true' && /\.(?:docx|pdf)$/i.test(name) && year === HISTORY_YEAR && (!selectedReviewType || fileReviewType === selectedReviewType);
           });
 
           if (reviewFiles.length > 0) {
@@ -2380,6 +2380,11 @@ if(!window.KPIObserverHub){
                       const color = name.toLowerCase().endsWith('.pdf') ? '#dc2626' : '#2563a8';
                       return `<a href="${link}" target="_blank" rel="noopener" class="archive-file-link"><i class="fas ${icon} archive-file-icon" style="color:${color};"></i><div class="archive-file-meta"><span class="archive-file-name">${name}</span><span class="archive-file-date">Created: ${fileDate}</span></div><i class="fas fa-external-link-alt archive-file-open"></i></a>`;
                   }).join('');
+              }
+              const histTextEl = document.getElementById('sp-history-summary-text');
+              if (histTextEl) histTextEl.innerText = `Prior review found: ${fileName}`;
+              if (historyRequestId === window.__historyRequestSequence && !historyController.signal.aborted) {
+                  setLastReviewStatus('ready', '');
               }
           } else {
               if (linksBox) linksBox.innerHTML = '<div style="padding:10px; font-size:0.85rem; color:var(--text-muted);">No archived reviews found for this name.</div>';
@@ -5406,9 +5411,9 @@ restoreAll();render();
       const reviewType=document.getElementById('review-type')?.value||'';
       const eom=document.getElementById('eom-panel');
       const extended=document.getElementById('extended-panel');
-      const usesEom=/end of month|eom/i.test(reviewType);
-      if(eom)eom.style.display=usesEom?'block':'none';
-      if(extended)extended.style.display=usesEom?'none':'block';
+      const usesEom=reviewType==='eom'||reviewType==='eoq'||/end of month|eom/i.test(reviewType);
+      if(eom){eom.style.display=usesEom?'block':'none';eom.classList.toggle('active',usesEom);}
+      if(extended){extended.style.display=usesEom?'none':'block';extended.classList.toggle('active',!usesEom);}
     }
   }
   document.addEventListener('DOMContentLoaded',()=>{recover();setTimeout(recover,900)});
@@ -5690,12 +5695,12 @@ restoreAll();render();
  const oldGo=window.__legacyV439GoToPanel3;window.__legacyV439GoToPanel3=function(){const r=oldGo?.apply(this,arguments);setTimeout(repair,0);return r};try{__legacyV439GoToPanel3=window.__legacyV439GoToPanel3}catch(_){}
  window.__page3Printed=false;
  const oldPrint=window.legacyPreparePrintPreviewRemoved;window.legacyPreparePrintPreviewRemoved=function(conf='DRAFT'){window.__legacyV439BuildSummaryPreview?.();repair();window.__page3Printed=true;window.syncPage3Completion?.();document.body.classList.add('page3-printing');const done=()=>document.body.classList.remove('page3-printing');window.addEventListener('afterprint',done,{once:true});setTimeout(()=>window.print(),40);return true};try{legacyPreparePrintPreviewRemoved=window.legacyPreparePrintPreviewRemoved}catch(_){}
- const oldSubmit=window.__legacyV439SubmitReview;window.__legacyV439SubmitReview=async function(){if(!document.getElementById('ack-checkbox')?.checked){showError?.('Complete the acknowledgment before submitting the review.');return false}return await oldSubmit?.apply(this,arguments)};try{__legacyV439SubmitReview=window.__legacyV439SubmitReview}catch(_){}
+ const oldSubmit=window.__legacyV439SubmitReview;window.__legacyV439SubmitReview=async function(){if(!document.getElementById('ack-checkbox')?.checked){showError?.('Complete the acknowledgment before submitting the review.');return false}const rating=document.getElementById('eom-overall-rating'),type=document.getElementById('review-type')?.value||'';if(/^(eom|eoq)$/i.test(type)&&rating&&!String(rating.value||'').trim()){showError?.('Choose the Performance Rating before submitting the review.');rating.focus();return false}return await oldSubmit?.apply(this,arguments)};try{__legacyV439SubmitReview=window.__legacyV439SubmitReview}catch(_){}
  document.addEventListener('DOMContentLoaded',()=>setTimeout(repair,0));
  ['previous-review-parsed','previous-review-file-processed'].forEach(n=>window.addEventListener(n,()=>queueMicrotask(repair)));
  document.addEventListener('change',e=>{if(e.target.closest('#panel-2'))queueMicrotask(ensureComparison)},true);
- window.syncPage3Completion=function(){const ack=document.getElementById('ack-checkbox'),submit=document.getElementById('btn-submit-final'),status=document.getElementById('page3-completion-status');const acknowledged=!!ack?.checked;if(submit){submit.disabled=!acknowledged;submit.setAttribute('aria-disabled',String(!acknowledged));}if(status){status.classList.toggle('is-ready',acknowledged);status.innerHTML=acknowledged?'<i class="fas fa-circle-check"></i><span>Ready to complete and submit the review.</span>':'<i class="fas fa-square-check"></i><span>Check the acknowledgment to enable submission.</span>';}};
- document.addEventListener('change',e=>{if(e.target?.id==='ack-checkbox')window.syncPage3Completion?.()},true);
+ window.syncPage3Completion=function(){const ack=document.getElementById('ack-checkbox'),submit=document.getElementById('btn-submit-final'),status=document.getElementById('page3-completion-status'),rating=document.getElementById('eom-overall-rating'),type=document.getElementById('review-type')?.value||'';const acknowledged=!!ack?.checked;const needsRating=!!rating&&/^(eom|eoq)$/i.test(type);const ratingOk=!needsRating||!!String(rating.value||'').trim();const ready=acknowledged&&ratingOk;if(submit){submit.disabled=!ready;submit.setAttribute('aria-disabled',String(!ready));}if(status){status.classList.toggle('is-ready',ready);status.innerHTML=ready?'<i class="fas fa-circle-check"></i><span>Ready to complete and submit the review.</span>':!acknowledged?'<i class="fas fa-square-check"></i><span>Check the acknowledgment to enable submission.</span>':'<i class="fas fa-triangle-exclamation"></i><span>Choose the Performance Rating before submitting the review.</span>';}};
+ document.addEventListener('change',e=>{if(e.target?.id==='ack-checkbox'||e.target?.id==='eom-overall-rating'||e.target?.id==='review-type')window.syncPage3Completion?.()},true);
  document.addEventListener('click',e=>{if(e.target.closest('#legacy-print-preview-removed,#legacy-print-preview-top-removed'))setTimeout(()=>window.syncPage3Completion?.(),0)},true);
 })();
 
@@ -7077,7 +7082,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
  function panelNumber(){if(q('#panel-3')?.style.display!=='none'&&isVisible(q('#panel-3')))return 3;if(q('#panel-2')?.style.display!=='none'&&isVisible(q('#panel-2')))return 2;return 1}
  function isVisible(el){return !!el&&getComputedStyle(el).display!=='none'&&el.getClientRects().length>0}
  function value(el){return String(el?.value??'').trim()}
- function setupComplete(){return ['review-type','employee-name','review-date','review-period','reviewer-name'].every(id=>{const el=document.getElementById(id);return !!el&&!!value(el)&&el.checkValidity()})}
+ function setupComplete(){return ['review-type','employee-name','review-date','review-period','reviewer-name','manager-name'].every(id=>{const el=document.getElementById(id);return !!el&&!!value(el)&&el.checkValidity()})}
  function contentComplete(){
   const panel=q('#panel-2');if(!panel)return false;
   const visibleRequired=qa('select[required],textarea[required],input[required]',panel).filter(isVisible);
@@ -7098,10 +7103,10 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
  }
  function ensureValidation(panel){if(!panel)return null;const existing=q(':scope .ux-validation-summary',panel);if(existing)return existing;const box=document.createElement('div');box.className='ux-validation-summary';box.setAttribute('role','alert');box.setAttribute('aria-live','assertive');const intro=q('.ux-panel-intro',panel);if(intro)intro.after(box);else panel.prepend(box);return box}
  function labelFor(el){const explicit=q(`label[for="${CSS.escape(el.id)}"]`);if(explicit)return explicit.textContent.replace('*','').trim();const field=el.closest('.field,.metric-item');return q('label',field)?.textContent.replace('*','').trim()||el.getAttribute('aria-label')||el.name||'Required field'}
- function clearErrors(panel){qa('.ux-field-error',panel).forEach(x=>x.classList.remove('ux-field-error'));qa('.ux-field-invalid',panel).forEach(x=>x.classList.remove('ux-field-invalid'));qa('[aria-describedby^="ux-hint-"]',panel).forEach(x=>x.removeAttribute('aria-describedby'));qa('.ux-required-hint',panel).forEach(x=>x.remove());const b=q('.ux-validation-summary',panel);if(b){b.classList.remove('show');b.innerHTML=''}}
+ function clearErrors(panel){qa('.ux-field-error',panel).forEach(x=>{x.classList.remove('ux-field-error');x.removeAttribute('aria-invalid')});qa('.ux-field-invalid',panel).forEach(x=>x.classList.remove('ux-field-invalid'));qa('[aria-describedby^="ux-hint-"]',panel).forEach(x=>x.removeAttribute('aria-describedby'));qa('.ux-required-hint',panel).forEach(x=>x.remove());const b=q('.ux-validation-summary',panel);if(b){b.classList.remove('show');b.innerHTML=''}}
  function validateStep1(show=true){
-  const p=q('#panel-1');if(!p)return true;clearErrors(p);const ids=['review-type','employee-name','review-date','review-period','reviewer-name'];const missing=ids.map(id=>document.getElementById(id)).filter(el=>el&&(!value(el)||!el.checkValidity()));
-  if(missing.length&&show){const box=ensureValidation(p);if(!box)return false;box.innerHTML=`<strong>Complete ${missing.length} item${missing.length===1?'':'s'} before continuing</strong><ul>${missing.map(el=>`<li><button type="button" data-focus-id="${el.id}">${labelFor(el)}</button></li>`).join('')}</ul>`;box.classList.add('show');missing.forEach(el=>{el.classList.add('ux-field-error');const f=el.closest('.field,.metric-item');f?.classList.add('ux-field-invalid');if(f&&!q('.ux-required-hint',f)){const h=document.createElement('span');h.className='ux-required-hint';h.id='ux-hint-'+el.id;h.textContent=!value(el)?'Required to continue':(el.validationMessage||'Enter a valid value');el.setAttribute('aria-describedby',h.id);el.after(h)}});box.onclick=e=>{const b=e.target.closest('[data-focus-id]');if(b){const el=document.getElementById(b.dataset.focusId);el?.focus();el?.scrollIntoView({behavior:'smooth',block:'center'})}};box.scrollIntoView({behavior:'smooth',block:'center'});missing[0]?.focus()}
+  const p=q('#panel-1');if(!p)return true;clearErrors(p);const ids=['review-type','employee-name','review-date','review-period','reviewer-name','manager-name'];const missing=ids.map(id=>document.getElementById(id)).filter(el=>el&&(!value(el)||!el.checkValidity()));
+  if(missing.length&&show){const box=ensureValidation(p);if(!box)return false;box.innerHTML=`<strong>Complete ${missing.length} item${missing.length===1?'':'s'} before continuing</strong><ul>${missing.map(el=>`<li><button type="button" data-focus-id="${el.id}">${labelFor(el)}</button></li>`).join('')}</ul>`;box.classList.add('show');missing.forEach(el=>{el.classList.add('ux-field-error');el.setAttribute('aria-invalid','true');const f=el.closest('.field,.metric-item');f?.classList.add('ux-field-invalid');if(f&&!q('.ux-required-hint',f)){const h=document.createElement('span');h.className='ux-required-hint';h.id='ux-hint-'+el.id;h.textContent=!value(el)?'Required to continue':(el.validationMessage||'Enter a valid value');el.setAttribute('aria-describedby',h.id);el.after(h)}});box.onclick=e=>{const b=e.target.closest('[data-focus-id]');if(b){const el=document.getElementById(b.dataset.focusId);el?.focus();el?.scrollIntoView({behavior:'smooth',block:'center'})}};missing[0]?.focus({preventScroll:true});missing[0]?.scrollIntoView({behavior:'smooth',block:'center'})}
   return missing.length===0
  }
  function actionBars(){
@@ -7117,7 +7122,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
   ensureMap();ensureSkip();ensureIntros();actionBars();ensureSaveState();ensureShortcuts();
   const n=panelNumber(),s1=setupComplete(),s2=contentComplete();qa('[data-ux-stage]').forEach(b=>{const x=Number(b.dataset.uxStage);b.classList.toggle('current',x===n);b.classList.toggle('complete',x<n||(x===1&&s1)||(x===2&&s2));const locked=(x===2&&!s1)||(x===3&&(!s1||!s2));b.classList.toggle('locked',locked);b.disabled=locked;b.setAttribute('aria-current',x===n?'step':'false')});
   qa('[data-ux-panel-status]').forEach(e=>{const x=Number(e.dataset.uxPanelStatus);const done=x===1?s1:x===2?s2:false;e.textContent=x===n?`Current step · ${x} of 3`:done?'Complete':`Step ${x} of 3`});
-  const next=q('#btn-next-panel1');if(next){next.disabled=!s1;next.setAttribute('aria-disabled',String(!s1));next.title=s1?'Continue to review content':'Complete review setup fields to continue'}
+  const next=q('#btn-next-panel1');if(next){next.disabled=false;next.setAttribute('aria-disabled','false');next.title='Continue to review content'}
  }
  function installGuards(){
   const old=window.goToPanel2;if(typeof old==='function'&&!old.__ux68){const w=function(){if(panelNumber()===1&&!validateStep1(true))return false;const r=old.apply(this,arguments);setTimeout(()=>{update();focusPanel(2)},40);return r};w.__ux68=true;window.goToPanel2=w;try{goToPanel2=w}catch(_){}}
@@ -8466,13 +8471,13 @@ function key(el){var row=el.closest('tr,.exact-kpi-row'),id=el.getAttribute('dat
 function load(){try{var x=JSON.parse(sessionStorage.getItem(STORE)||'{}');if(x&&typeof x==='object')Object.keys(x).forEach(function(k){values[k]=clean(x[k]);});}catch(_){}}
 function save(){try{sessionStorage.setItem(STORE,JSON.stringify(values));}catch(_){} }
 function ensureBlankOption(el){var first=Array.prototype.find.call(el.options,function(o){return !clean(o.value);});if(!first){first=document.createElement('option');first.value='';first.textContent='Select rating';el.insertBefore(first,el.firstChild);}else if(/^[—-]$/.test(first.textContent.trim()))first.textContent='Select rating';}
-function applyOne(el){if(!el||!el.matches(SELECTOR))return;ensureBlankOption(el);var v=values[key(el)]||'';if(clean(el.value)!==v){el.value=v;}el.dataset.manualRatingOnly='true';el.setAttribute('aria-label','Manual KPI rating selection');}
+function applyOne(el){if(!el||!el.matches(SELECTOR))return;ensureBlankOption(el);var v=values[key(el)]||'';if(clean(el.value)!==v){el.value=v;}var row=el.closest('tr,.exact-kpi-row'),rl='';try{rl=(row&&(row.querySelector('.sbs-kpi-label-input')?.value||row.cells?.[0]?.textContent||row.querySelector('.current-kpi-title-editor')?.value))||'';}catch(_){}rl=String(rl||'').replace(/\s+/g,' ').trim().slice(0,60);el.dataset.manualRatingOnly='true';el.setAttribute('aria-label',(role(el)==='previousRating'?'Previous':'Current')+' rating'+(rl?' for '+rl:''));}
 function apply(root){if(applying)return;applying=true;try{var scope=root&&root.querySelectorAll?root:document,items=[];if(scope.matches&&scope.matches(SELECTOR))items.push(scope);Array.prototype.push.apply(items,scope.querySelectorAll?scope.querySelectorAll(SELECTOR):[]);items.forEach(applyOne);}finally{applying=false;}}
 function schedule(root){if(pending)return;pending=true;requestAnimationFrame(function(){pending=false;apply(root||document);});}
 load();
 /* Only trusted user changes become authoritative. Programmatic comparison results are rejected. */
-document.addEventListener('change',function(e){var el=e.target&&e.target.closest?e.target.closest(SELECTOR):null;if(!el)return;if(e.isTrusted){values[key(el)]=clean(el.value);el.dataset.manualRatingSelected='true';save();window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;}else{applyOne(el);}},true);
-document.addEventListener('input',function(e){var el=e.target&&e.target.closest?e.target.closest(SELECTOR):null;if(el&&!e.isTrusted)applyOne(el);},true);
+document.addEventListener('change',function(e){var el=e.target&&e.target.closest?e.target.closest(SELECTOR):null;if(!el)return;if(e.isTrusted||window.__sbsRatingCommitInProgress){values[key(el)]=clean(el.value);el.dataset.manualRatingSelected='true';save();window.__reviewDocxBlob=null;window.__reviewDocxAttachment=null;}else{applyOne(el);}},true);
+document.addEventListener('input',function(e){var el=e.target&&e.target.closest?e.target.closest(SELECTOR):null;if(el&&!e.isTrusted&&window.__sbsRatingCommitInProgress)applyOne(el);},true);
 window.KPIObserverHub?.subscribe('legacy-kpi-rating-audit',function(records){var relevant=false;records.forEach(function(r){if(r.type==='event')relevant=true;if(r.type==='childList'&&r.addedNodes.length)relevant=true;if(r.type==='attributes'&&r.target&&r.target.matches&&r.target.matches(SELECTOR)&&['value','data-rating','data-status-code'].includes(r.attributeName))relevant=true;});if(relevant)schedule(document);},function(records){return records.some(function(r){return r.type==='event'||(r.type==='childList'&&r.addedNodes.length)||(r.type==='attributes'&&['value','data-rating','data-status-code'].includes(r.attributeName))})});
 ['pbi-flow-data-loaded','current-month-data-loaded','review-data-loaded','review-type-changed'].forEach(function(name){window.addEventListener(name,function(){setTimeout(function(){apply(document);},0);});});
 document.addEventListener('DOMContentLoaded',function(){apply(document);},{once:true});
@@ -8698,7 +8703,8 @@ function create(source){
  source.dataset.v101IsolatedSource='true';
  var entry={source:source,frame:f};editors.set(source.id,entry);
  var bind=function(){var d=doc(entry),b=d&&d.body;if(!b||b.dataset.v343Sync==='true')return;b.dataset.v343Sync='true';b.addEventListener('input',function(){source.value=read(entry);source.dataset.userEdited='true';source.dispatchEvent(new Event('input',{bubbles:true}));});};
- if(f.contentDocument?.body)bind();else f.addEventListener('load',bind,{once:true});
+ f.addEventListener('load',bind);
+ bind();
 }
 function doc(entry){try{return entry.frame.contentDocument;}catch(_){return null;}}
 function read(entry){var d=doc(entry),b=d&&d.body;return b?b.innerText.replace(/\r\n?/g,'\n').trimEnd():entry.source.value;}
@@ -9020,7 +9026,7 @@ function calculated(){var login=rows('login'),avaya=rows('avaya');if(!login.leng
   personal:mins(avg(avaya,['cr714_timeinpersonalmisc','Time In Personal Misc','Personal']))
  };}
 function assign(el,v){if(!el||blank(v))return false;el.value=clean(v);el.setAttribute('value',clean(v));el.dataset.dataverseCurrentMonth='true';el.dataset.userEdited='false';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return true;}
-function apply(){var vals=calculated(),filled=0;document.querySelectorAll('#page2-sbs-grid tbody tr').forEach(function(r){var k=key(r.querySelector('.sbs-kpi-label')?.textContent);if(k&&assign(r.querySelector('.sbs-current-value'),vals[k]))filled++;});window.__dataverseCurrentMonthKpiValues=vals;window.dispatchEvent(new CustomEvent('dataverse-current-month-kpis-applied',{detail:{values:vals,filled:filled}}));}
+function apply(){if(window.__demoReviewActive===true)return;var vals=calculated(),filled=0;document.querySelectorAll('#page2-sbs-grid tbody tr').forEach(function(r){var k=key(r.querySelector('.sbs-kpi-label')?.textContent);if(k&&assign(r.querySelector('.sbs-current-value'),vals[k]))filled++;});window.__dataverseCurrentMonthKpiValues=vals;window.dispatchEvent(new CustomEvent('dataverse-current-month-kpis-applied',{detail:{values:vals,filled:filled}}));}
 function queue(){if(queued)return;queued=true;requestAnimationFrame(function(){queued=false;apply();});}
 window.addEventListener('dataverse-daily-data-loaded',function(e){latest=e.detail||{};window.__latestDataverseDailyData=latest;queue();},true);
 ['attendance-averages-ready','availability-kpi-ready','page3-rendered','local-review-workspace-restored'].forEach(function(n){window.addEventListener(n,queue,true);});
@@ -9115,6 +9121,7 @@ function mirrorPage3(m,period){
 }
 let token=0;
 function apply(detail,reason='event'){
+ if(window.__demoReviewActive===true)return;
  const mine=++token,m=detailMetrics(detail),period=periodOf(detail);let tries=0,last={rows:0,available:0,filled:0,missing:[]};
  const run=()=>{if(mine!==token)return;tries++;const table=document.getElementById('page2-sbs-grid');if(table)last=populateTable(table,m,period);mirrorPage3(m,period);
   const ready=last.rows>0&&last.filled===last.available;if(!ready&&tries<20){requestAnimationFrame(run);return;}
@@ -9342,7 +9349,7 @@ document.addEventListener('click',e=>{if(e.target.closest('header'))setTimeout(c
  function apply(){
   const assist=document.getElementById('ux-assist-shell');
   if(assist){assist.setAttribute('aria-label','Review status and next action');assist.dataset.compactWorkflow='true'}
-  document.querySelectorAll('.ux-flow-map,.steps,.ux-panel-intro').forEach(el=>el.setAttribute('aria-hidden','true'));
+  document.querySelectorAll('.steps').forEach(el=>el.setAttribute('aria-hidden','true'));
  }
  document.addEventListener('DOMContentLoaded',apply);window.addEventListener('pageshow',apply);setTimeout(apply,80);
 })();
@@ -10253,10 +10260,17 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
   let canonicalPage2ViewerHeight = 0;
 
   const MIN_VIEWER_HEIGHT = 320;
+  const ARCHIVE_OVERLAY_MIN_HEIGHT = 520;
 
-  function applyViewerHeight(viewer, height) {
+  function viewerMinHeight(viewer) {
+    const activePage = document.documentElement.dataset.activeWorkflowPage || '1';
+    if (activePage === '1' || viewer?.getAttribute?.('aria-modal') === 'true') return ARCHIVE_OVERLAY_MIN_HEIGHT;
+    return MIN_VIEWER_HEIGHT;
+  }
+
+  function applyViewerHeight(viewer, height, minHeight) {
     if (window.innerWidth <= 700) return false;
-    if (!viewer || !Number.isFinite(height) || height < MIN_VIEWER_HEIGHT) return false;
+    if (!viewer || !Number.isFinite(height) || height < minHeight) return false;
     const pixels = `${Math.round(height)}px`;
     viewer.style.removeProperty('--comparison-matched-height');
     viewer.style.setProperty('--comparison-half-height', pixels);
@@ -10273,19 +10287,20 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
     if (!content || !viewer) return;
     const page = shell.closest('#panel-2') ? 2 : shell.closest('#panel-3') ? 3 : 0;
     const measured = Math.max(content.getBoundingClientRect().height, content.scrollHeight || 0);
+    const minHeight = viewerMinHeight(viewer);
 
     // Page 2 is the sizing authority. Its exact applied height survives the move to Page 3.
     // v524.108: the old 640px gate left Page 3 sizing itself from its own (taller) content whenever
     // Page 2's form measured shorter, so the two pages opened at different heights.
     if (page === 2 && measured > 0) {
-      canonicalPage2ViewerHeight = Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
+      canonicalPage2ViewerHeight = Math.max(minHeight, Math.round(measured / 2));
       viewer.dataset.page2ViewerHeight = String(canonicalPage2ViewerHeight);
     }
     if (!canonicalPage2ViewerHeight) canonicalPage2ViewerHeight = Number(viewer.dataset.page2ViewerHeight || 0);
     const height = page === 3 && canonicalPage2ViewerHeight
       ? canonicalPage2ViewerHeight
-      : Math.max(MIN_VIEWER_HEIGHT, Math.round(measured / 2));
-    if (!applyViewerHeight(viewer, height)) return;
+      : Math.max(minHeight, Math.round(measured / 2));
+    if (!applyViewerHeight(viewer, height, minHeight)) return;
     console.info('[ViewerSize v524.88]', { page, formHeight: measured, viewerHeight: height, authority: page === 3 ? 'page-2' : 'measured-page-2' });
   }
 
