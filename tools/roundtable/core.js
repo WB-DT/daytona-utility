@@ -186,6 +186,16 @@
     return agentName(id).slice(0, 1);
   }
 
+  function messageAuthor(message) {
+    const author = String(message?.author || '').trim();
+    return author || agentName(message?.agent);
+  }
+
+  function messageInitial(message) {
+    const author = String(message?.author || '').trim();
+    return author ? author.charAt(0).toUpperCase() : agentInitial(message?.agent);
+  }
+
   function pad2(value) { return String(value).padStart(2, '0'); }
   function dateKeyLocal(date = new Date()) {
     return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
@@ -280,7 +290,7 @@
   Object.assign(RT, {
     AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
-    clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
+    clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
     setText, setAttr, setClass
   });
 })(window.RoundTable = window.RoundTable || {});

@@ -551,6 +551,41 @@ try {
     check('idle polls keep the same DOM nodes', idle.same);
     check('idle polls make no structural DOM mutations', idle.structural.length === 0, JSON.stringify(idle.structural));
 
+    // Folder watch: a file change shows live in the default All projects scope.
+    const watchNoteBefore = await page.evaluate(() => document.getElementById('event-note')?.textContent || '');
+    const watchFile = join(tempRoot, 'test-results', 'workforce', 'roundtable', 'folder-watch-check.txt');
+    writeFileSync(watchFile, 'folder watch check\n');
+    await page.waitForFunction(() => (document.getElementById('event-note')?.textContent || '').includes('Workforce Project: Folder changed: folder-watch-check.txt'), null, { timeout: 8000 }).catch(() => {});
+    const watchNote = await page.evaluate(() => {
+      const events = window.RoundTable.state.app?.events || [];
+      const note = document.getElementById('event-note');
+      return {
+        text: note?.textContent || '',
+        title: note?.getAttribute('title') || '',
+        idle: note?.classList.contains('is-idle'),
+        events: events.length,
+        chronological: events.every((event, index, list) => index === 0 || (Date.parse(list[index - 1].ts) || 0) <= (Date.parse(event.ts) || 0))
+      };
+    });
+    check('All projects folder watch shows the latest file change live', !watchNote.idle && watchNote.text.includes('Workforce Project: Folder changed: folder-watch-check.txt') && watchNote.text !== watchNoteBefore && watchNote.title === 'roundtable/folder-watch-check.txt' && watchNote.events >= 1 && watchNote.chronological, JSON.stringify({ watchNoteBefore, watchNote }));
+    rmSync(watchFile, { force: true });
+    const watchCap = await page.evaluate(() => {
+      const input = Array.from({ length: 20 }, (_, index) => ({
+        ts: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+        text: `Event ${index}`,
+        path: `file-${index}.txt`,
+        kind: 'changed'
+      })).reverse();
+      const app = window.RoundTable.buildAllProjectsApp([{ id: 'cap', name: 'Cap App', agents: [], feed: [], events: input, updatedAt: input[0].ts }], null);
+      return {
+        count: app.events.length,
+        first: app.events[0]?.text || '',
+        last: app.events[app.events.length - 1]?.text || '',
+        chronological: app.events.every((event, index, list) => index === 0 || list[index - 1].ts <= event.ts)
+      };
+    });
+    check('All projects events keep the newest 12 in time order', watchCap.count === 12 && watchCap.first === 'Cap App: Event 8' && watchCap.last === 'Cap App: Event 19' && watchCap.chronological, JSON.stringify(watchCap));
+
     // Archive and day filter.
     const expectedTalk = await page.evaluate(() => {
       const { state, AGENT_BY_ID, SPEAKER_NAMES, dateKeyLocal } = window.RoundTable;
@@ -663,6 +698,24 @@ try {
     const livePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Runner', role: 'Live', text: 'Browser live hub check <script>window.__hubXss=1</script>', session: 'chat-live' }) });
     check('team hub live API post accepts a sanitized note', livePost.status === 201 && livePost.body.entry?.text === 'Browser live hub check', JSON.stringify(livePost.body.entry));
     await page.waitForFunction(() => document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent === 'Browser live hub check', null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent === 'Browser live hub check', null, { timeout: 8000 });
+    const liveTalk = await page.evaluate(() => {
+      const first = document.querySelector('.talk-item');
+      return {
+        id: first?.dataset.messageId || '',
+        name: first?.querySelector('.talk-name')?.textContent || '',
+        project: first?.querySelector('.talk-project')?.textContent || '',
+        text: first?.querySelector('.talk-text')?.textContent || '',
+        agent: first?.dataset.agent || '',
+        role: first?.querySelector('.talk-role')?.textContent || '',
+        sessionTitle: first?.querySelector('.talk-name')?.getAttribute('title') || '',
+        pill: document.getElementById('poll-meta')?.textContent || '',
+        isNew: first?.classList.contains('is-new'),
+        hubItems: document.querySelectorAll('.talk-item[data-agent="team-hub"]').length,
+        index: (window.RoundTable.state.messages || []).findIndex(item => item.author === 'Runner' && item.text === 'Browser live hub check')
+      };
+    });
+    check('Team Hub chat note appears live as the newest Table talk update', liveTalk.name === 'Runner' && liveTalk.project === 'Team Hub' && liveTalk.text === 'Browser live hub check' && liveTalk.agent === 'team-hub' && liveTalk.role === 'Live' && liveTalk.sessionTitle === 'Session chat-live' && liveTalk.pill === 'updated just now' && liveTalk.isNew && liveTalk.hubItems >= 1 && liveTalk.index >= 0, JSON.stringify(liveTalk));
     const hubNodes = await page.evaluate(() => {
       const session = document.querySelector('#team-hub-sessions .team-hub-session.is-active');
       return {
@@ -820,6 +873,13 @@ try {
     const { context, page, errors } = await openPage();
     await waitReady(page);
     const picked = await page.evaluate(() => {
+      let guard = 0;
+      while (!document.querySelector('.talk-item .talk-shots') && guard < 100) {
+        const more = document.getElementById('talk-more');
+        if (!more) break;
+        more.click();
+        guard += 1;
+      }
       const notes = [...document.querySelectorAll('.talk-item')];
       const withShot = notes.find(item => item.querySelector('.talk-shots'));
       const plain = notes.find(item => !item.querySelector('.talk-shots'));
@@ -1042,12 +1102,16 @@ try {
   {
     const { context, page, errors } = await openPage();
     await waitReady(page);
-    const feedCount = await page.evaluate(() => ({
-      client: window.RoundTable.state.messages.length,
-      server: window.RoundTable.state.apps.reduce((sum, app) => sum + (app.feed || []).length, 0),
-      archive: document.getElementById('talk-archive-note')?.textContent || ''
-    }));
-    check('talk feed and archive counts match the server feed', feedCount.client === feedCount.server && feedCount.archive.startsWith(`${feedCount.server - 4} older update`), JSON.stringify(feedCount));
+    const feedCount = await page.evaluate(() => {
+      const hub = (window.RoundTable.state.lastPayload?.teamHub?.notes || []).filter(note => note && note.id && note.text).length;
+      return {
+        client: window.RoundTable.state.messages.length,
+        server: window.RoundTable.state.apps.reduce((sum, app) => sum + (app.feed || []).length, 0),
+        hub,
+        archive: document.getElementById('talk-archive-note')?.textContent || ''
+      };
+    });
+    check('talk feed and archive counts match the server feed', feedCount.client === feedCount.server + feedCount.hub && feedCount.hub > 0 && feedCount.archive.startsWith(`${feedCount.server + feedCount.hub - 4} older update`), JSON.stringify(feedCount));
     const sortCheck = await page.evaluate(() => {
       const sorted = window.RoundTable.sortNewestFirst([
         { id: 'same-1', ts: '2026-12-16T10:00:00.000Z', text: 'Repeated update text.' },
@@ -1083,14 +1147,15 @@ try {
     await waitReady(page);
     const focusedId = await page.locator('.talk-item').nth(2).getAttribute('data-message-id');
     await page.locator('.talk-item').nth(2).focus();
-    let livePayload = JSON.parse(JSON.stringify(state));
+    let livePayload = (await getJson(`${base}/api/state`)).body;
     livePayload.apps[0].feed.unshift({ id: 'check-live-001', ts: new Date().toISOString(), agent: 'buffy', kind: 'talk', text: 'Focus check live update.', source: 'feed' });
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(livePayload) }));
     await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent.includes('Focus check live update.'), null, { timeout: 6000 });
     const liveFocus = await page.evaluate(() => ({ id: document.activeElement?.dataset?.messageId || '', isNewFirst: document.querySelector('.talk-item')?.classList.contains('is-new'), live: document.getElementById('live-region')?.textContent || '' }));
     check('live update keeps focus on the same talk note', liveFocus.id === focusedId && liveFocus.isNewFirst && liveFocus.live.includes('shared a new update'), JSON.stringify({ focusedId, liveFocus }));
-    livePayload = JSON.parse(JSON.stringify(state));
+    livePayload = (await getJson(`${base}/api/state`)).body;
     livePayload.apps.forEach(app => { app.feed = (app.feed || []).filter(item => `${app.id}:${item.id}` !== focusedId); });
+    livePayload.teamHub.notes = (livePayload.teamHub.notes || []).filter(note => `hub:${note.id}` !== focusedId);
     await page.waitForFunction(id => ![...document.querySelectorAll('.talk-item')].some(item => item.dataset.messageId === id) && document.activeElement?.classList.contains('talk-item'), focusedId, { timeout: 6000 });
     const talkFallback = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
@@ -1214,6 +1279,8 @@ try {
     const emptyAppsState = { ...fastState, appCount: 0, apps: [], tracker: { schema: 1, currency: 'USD', days: {} } };
     const emptyFeedState = JSON.parse(JSON.stringify(fastState));
     emptyFeedState.apps.forEach(app => { app.feed = []; });
+    emptyFeedState.teamHub.notes = [];
+    emptyFeedState.teamHub.noteCount = 0;
     let emptyPollPayload = fastState;
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(emptyPollPayload) }));
     await page.waitForFunction(() => window.RoundTable.state.pollMs === 200, null, { timeout: 6000 });
@@ -1301,6 +1368,13 @@ try {
     const { context, page, errors } = await openPage();
     await page.goto(`${base}/agent-roundtable.html?app=workforce`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.bot-card[data-bot-id="qa-bot"]', { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelectorAll('#talk-list .talk-item').length >= 4 && document.querySelector('.talk-item[data-agent="team-hub"]'), null, { timeout: 8000 });
+    const scopedTalk = await page.evaluate(() => ({
+      total: document.querySelectorAll('#talk-list .talk-item').length,
+      hub: document.querySelectorAll('.talk-item[data-agent="team-hub"]').length,
+      footnote: document.getElementById('talk-footnote')?.textContent || ''
+    }));
+    check('selected project Table talk also shows Team Hub chat notes', scopedTalk.total >= 4 && scopedTalk.hub >= 1 && scopedTalk.footnote.includes('test-results/team-hub/roundtable/feed.json'), JSON.stringify(scopedTalk));
     const card = page.locator('.bot-card[data-bot-id="qa-bot"]');
     check('bot crew panel shows the bot name, role and latest response', (await card.locator('.bot-name').textContent()) === 'QA Bot' && (await card.locator('.bot-role').textContent()) === 'Automation reviewer' && (await card.locator('.bot-latest').textContent()).includes('bot crew panel'));
     await card.locator('summary').click();

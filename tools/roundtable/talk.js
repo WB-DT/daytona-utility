@@ -3,8 +3,8 @@
   'use strict';
 
   const {
-    API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentInitial, agentName, clockTime,
-    dateKeyLocal, el, reducedMotion, setText, state
+    API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
+    dateKeyLocal, el, messageAuthor, messageInitial, reducedMotion, setText, state
   } = RT;
   let storyId = '';
   let storyScope = '';
@@ -139,11 +139,13 @@
   function renderStoryboard(message, resetScroll = false) {
     if (!message) return;
     const shots = message.screenshots || {};
-    setText(el.talkBoardAvatar, agentInitial(message.agent));
+    setText(el.talkBoardAvatar, messageInitial(message));
     if (el.talkBoardAvatar.dataset.agent !== message.agent) el.talkBoardAvatar.dataset.agent = message.agent;
-    setText(el.talkBoardBy, agentName(message.agent));
-    setText(el.talkBoardProject, message.projectName || '');
-    el.talkBoardProject.hidden = !message.projectName;
+    setText(el.talkBoardBy, messageAuthor(message));
+    if (el.talkBoardBy) el.talkBoardBy.title = message.session ? `Session ${message.session}` : '';
+    const projectLabel = [message.projectName, message.role].filter(Boolean).join(' · ');
+    setText(el.talkBoardProject, projectLabel);
+    el.talkBoardProject.hidden = !projectLabel;
     setText(el.talkBoardTime, message.ts ? clockTime(message.ts) : '');
     if (message.ts) el.talkBoardTime.title = new Date(message.ts).toLocaleString();
     setText(el.talkBoardText, message.text);
@@ -169,7 +171,7 @@
     el.talkBoard.hidden = false;
     el.talkCard.classList.add('is-storyboard');
     el.talkCard.setAttribute('aria-labelledby', 'talk-board-title');
-    el.liveRegion.textContent = `Storyboard for ${agentName(message.agent)}. ${message.text}`;
+    el.liveRegion.textContent = `Storyboard for ${messageAuthor(message)}. ${message.text}`;
     if (el.talkBoardBack) el.talkBoardBack.focus({ preventScroll: true });
   }
 
@@ -304,7 +306,7 @@
       button.dataset.agent = message.agent;
       if (message.projectId) button.dataset.app = message.projectId;
       if (state.newIds.has(message.id)) button.classList.add('is-new');
-      if (index > 0 && messages[index - 1].agent === message.agent) button.classList.add('is-followup');
+      if (index > 0 && messages[index - 1].agent === message.agent && (messages[index - 1].author || '') === (message.author || '') && (messages[index - 1].session || '') === (message.session || '')) button.classList.add('is-followup');
       const timeLabel = message.ts ? clockTime(message.ts) : '';
       const shots = message.screenshots || {};
       const shotCount = (shots.before ? 1 : 0) + (shots.after ? 1 : 0);
@@ -312,26 +314,33 @@
       const avatar = document.createElement('span');
       avatar.className = 'talk-avatar';
       avatar.setAttribute('aria-hidden', 'true');
-      avatar.textContent = agentInitial(message.agent);
+      avatar.textContent = messageInitial(message);
 
       const body = document.createElement('span');
       const meta = document.createElement('span');
       meta.className = 'talk-meta';
       const name = document.createElement('span');
       name.className = 'talk-name';
-      name.textContent = agentName(message.agent);
+      name.textContent = messageAuthor(message);
+      if (message.session) name.title = `Session ${message.session}`;
       const time = document.createElement('span');
       time.className = 'talk-time';
       time.textContent = timeLabel;
       if (message.ts) time.title = new Date(message.ts).toLocaleString();
+      meta.append(name);
+      if (message.role) {
+        const role = document.createElement('span');
+        role.className = 'talk-role';
+        role.textContent = message.role;
+        meta.append(role);
+      }
       if (message.projectName) {
         const project = document.createElement('span');
         project.className = 'talk-project';
         project.textContent = message.projectName;
-        meta.append(name, project, time);
-      } else {
-        meta.append(name, time);
+        meta.append(project);
       }
+      meta.append(time);
       if (shotCount) {
         const badge = document.createElement('span');
         badge.className = 'talk-shots';

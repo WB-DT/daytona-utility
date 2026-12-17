@@ -170,7 +170,40 @@
     }
   }
 
-  function buildAllProjectsApp(apps, combinedTracker = null) {
+  const TEAM_HUB_FEED = 'test-results/team-hub/roundtable/feed.json';
+
+  function latestTs(values) {
+    return values.filter(Boolean).sort().pop() || '';
+  }
+
+  function hubTalkMessages(hubNotes) {
+    const clean = value => (typeof value === 'string' ? value.trim() : '');
+    return (Array.isArray(hubNotes) ? hubNotes : [])
+      .filter(note => note && note.id && note.text)
+      .map(note => ({
+        id: `hub:${note.id}`,
+        ts: note.ts || null,
+        agent: 'team-hub',
+        author: clean(note.from) || 'Chat',
+        role: clean(note.role),
+        session: clean(note.session),
+        text: note.text,
+        projectId: 'team-hub',
+        projectName: 'Team Hub'
+      }));
+  }
+
+  function withHubTalk(app, hubNotes) {
+    const hubMessages = hubTalkMessages(hubNotes);
+    return {
+      ...app,
+      feed: [...(Array.isArray(app.feed) ? app.feed : []), ...hubMessages],
+      updatedAt: latestTs([app.updatedAt, ...hubMessages.map(message => message.ts)]) || app.updatedAt,
+      logPath: `${app.logPath || 'roundtable/live-log.jsonl'} and ${TEAM_HUB_FEED}`
+    };
+  }
+
+  function buildAllProjectsApp(apps, combinedTracker = null, hubNotes = []) {
     const agents = AGENTS.map(def => {
       const rows = apps.map(app => (app.agents || []).find(agent => agent.id === def.id)).filter(Boolean);
       const counts = { fixed: 0, open: 0, partial: 0, live: 0, highOpen: 0, mediumOpen: 0, lowOpen: 0, openTotal: 0 };
@@ -219,8 +252,12 @@
       });
       (app.events || []).forEach(event => events.push({ ...event, text: `${app.name}: ${event.text}` }));
     });
-    events.sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
-    const updatedAt = apps.map(app => app.updatedAt).filter(Boolean).sort().pop() || new Date().toISOString();
+    // Shared Team Hub notes are chat progress, so show them in Table talk in every scope.
+    const hubMessages = hubTalkMessages(hubNotes);
+    feed.push(...hubMessages);
+    // Keep the newest events in time order, the same way single-project events arrive.
+    events.sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0));
+    const updatedAt = latestTs([...apps.map(app => app.updatedAt), ...hubMessages.map(message => message.ts)]) || new Date().toISOString();
     return {
       id: 'all',
       scope: 'all',
@@ -237,13 +274,13 @@
       updatedAt,
       agents,
       feed,
-      logPath: 'test-results/*/roundtable/live-log.jsonl',
+      logPath: `test-results/*/roundtable/live-log.jsonl and ${TEAM_HUB_FEED}`,
       logCount,
       tracker: combinedTracker && typeof combinedTracker === 'object' ? combinedTracker : emptyTracker(),
-      events: events.slice(12)
+      events: events.slice(-12)
     };
   }
 
 
-  Object.assign(RT, { renderHordeRoster, buildAllProjectsApp });
+  Object.assign(RT, { renderHordeRoster, buildAllProjectsApp, withHubTalk });
 })(window.RoundTable);

@@ -4,7 +4,7 @@
 
   const {
     AGENTS, API_BASE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime,
-    emptyTracker, formatCount, monthKeyLocal, reducedMotion, relativeTime, renderHordeRoster,
+    emptyTracker, formatCount, messageAuthor, monthKeyLocal, reducedMotion, relativeTime, renderHordeRoster, withHubTalk,
     setAttr, setClass, setText, state, el, trackerFor
   } = RT;
 
@@ -121,14 +121,15 @@
     return `${clean.slice(0, 84).replace(/\s+\S*$/, '')}…`;
   }
 
-  function showBubble(agentId, text, meta = '', { full = false } = {}) {
+  function showBubble(agentId, text, meta = '', { full = false, name = '' } = {}) {
     const display = full ? String(text || '').replace(/\s+/g, ' ').trim() : shortBubbleText(text);
     const metaText = String(meta || '').trim();
-    const changed = state.bubbleAgent !== agentId || el.bubbleText.textContent !== display || el.bubbleMeta.textContent !== metaText;
+    const shownName = String(name || '').trim() || agentName(agentId);
+    const changed = state.bubbleAgent !== agentId || el.bubbleName.textContent !== shownName || el.bubbleText.textContent !== display || el.bubbleMeta.textContent !== metaText;
     state.bubbleAgent = agentId;
     const agentKey = agentId || 'table';
     if (el.bubble.dataset.agent !== agentKey) el.bubble.dataset.agent = agentKey;
-    setText(el.bubbleName, agentName(agentId));
+    setText(el.bubbleName, shownName);
     setText(el.bubbleText, display);
     setText(el.bubbleMeta, metaText);
     if (el.bubbleMeta.hidden !== !metaText) el.bubbleMeta.hidden = !metaText;
@@ -190,7 +191,7 @@
     }
     const seat = el.seats.querySelector(`.seat[data-agent="${message.agent}"]`);
     if (seat) seat.classList.add('is-speaking');
-    showBubble(message.agent, message.text, message.projectName || '');
+    showBubble(message.agent, message.text, [message.projectName, message.role].filter(Boolean).join(' · '), { name: message.author || '' });
     RT.updateActiveTalkItem(scrollActive);
   }
 
@@ -199,7 +200,7 @@
     const message = state.messages[index];
     state.override = null;
     state.activeIndex = index;
-    el.liveRegion.textContent = `${agentName(message.agent)} note: ${shortBubbleText(message.text)}`;
+    el.liveRegion.textContent = `${messageAuthor(message)} note: ${shortBubbleText(message.text)}`;
     updateActive();
   }
 
@@ -327,7 +328,10 @@
       state.appId = preferredAppId(state.apps);
     }
     const allScope = state.appId === 'all';
-    const app = allScope ? buildAllProjectsApp(state.apps, payload.tracker) : (state.apps.find(item => item.id === state.appId) || state.apps[0]);
+    const hubNotes = Array.isArray(payload.teamHub?.notes) ? payload.teamHub.notes : [];
+    const app = allScope
+      ? buildAllProjectsApp(state.apps, payload.tracker, hubNotes)
+      : withHubTalk(state.apps.find(item => item.id === state.appId) || state.apps[0], hubNotes);
     const appChanged = state.app !== null && state.app.id !== app.id;
     state.app = app;
     state.tracker = trackerFor(app);
@@ -370,7 +374,8 @@
     setText(el.watchDetail, allScope
       ? `${app.projectCount} projects · ${app.fileCount} files under test-results`
       : `${app.fileCount} files in test-results/${app.id}`);
-    const lastEvent = app.events?.[app.events.length - 1];
+    const lastEvent = (Array.isArray(app.events) ? app.events : [])
+      .reduce((newest, event) => (!newest || (Date.parse(event.ts) || 0) >= (Date.parse(newest.ts) || 0) ? event : newest), null);
     if (lastEvent) {
       setText(el.eventNote, `${lastEvent.text}${lastEvent.ts ? ` · ${relativeTime(lastEvent.ts)}` : ''}`);
       setClass(el.eventNote, 'event-note');
@@ -389,7 +394,7 @@
 
     const messages = RT.sortNewestFirst(Array.isArray(app.feed) ? app.feed : []);
     const nextSignature = messages.map(message => [
-      message.id, message.agent, message.ts || '', message.projectName || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
+      message.id, message.agent, message.author || '', message.role || '', message.session || '', message.ts || '', message.projectName || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
     ].join(':')).join('|');
     const previousIds = new Set(state.messages.map(message => message.id));
     const changedFeed = nextSignature !== state.feedSignature || appChanged;
@@ -410,7 +415,7 @@
         state.override = null;
         state.activeIndex = 0;
         const latest = messages[0] || newMessages[newMessages.length - 1];
-        el.liveRegion.textContent = `${agentName(latest.agent)} shared a new update.`;
+        el.liveRegion.textContent = `${messageAuthor(latest)} shared a new update.`;
       } else if (state.activeIndex >= messages.length) {
         state.activeIndex = messages.length - 1;
       }
