@@ -80,6 +80,8 @@
     talkCard: document.getElementById('table-talk'),
     talkPanel: document.getElementById('talk-panel'),
     talkList: document.getElementById('talk-list'),
+    talkNew: document.getElementById('talk-new'),
+    talkNewBoard: document.getElementById('talk-new-board'),
     talkEmpty: document.getElementById('talk-empty'),
     talkFootnote: document.getElementById('talk-footnote'),
     talkBoard: document.getElementById('talk-board'),

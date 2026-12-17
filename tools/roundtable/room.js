@@ -195,11 +195,57 @@
     RT.updateActiveTalkItem(scrollActive);
   }
 
+  function newUpdatesLabel(count) {
+    return count === 1 ? 'Show 1 new update' : `Show ${count} new updates`;
+  }
+
+  function syncNewUpdates() {
+    const count = state.newIds.size;
+    const hide = count === 0;
+    [el.talkNew, el.talkNewBoard].forEach(button => {
+      if (!button) return;
+      if (!hide) setText(button, newUpdatesLabel(count));
+      if (button.hidden !== hide) button.hidden = hide;
+    });
+  }
+
+  function unmarkNewItem(id) {
+    const item = [...el.talkList.querySelectorAll('.talk-item.is-new')].find(node => node.dataset.messageId === id);
+    if (item) item.classList.remove('is-new');
+  }
+
+  function acknowledgeUpdate(id) {
+    if (!state.newIds.has(id)) return;
+    const next = new Set(state.newIds);
+    next.delete(id);
+    state.newIds = next;
+    syncNewUpdates();
+    unmarkNewItem(id);
+  }
+
+  function clearNewUpdates() {
+    state.newIds = new Set();
+    syncNewUpdates();
+    el.talkList.querySelectorAll('.talk-item.is-new').forEach(item => item.classList.remove('is-new'));
+  }
+
+  function showNewestUpdate() {
+    clearNewUpdates();
+    state.override = null;
+    state.activeIndex = 0;
+    if (!el.talkBoard.hidden) RT.closeStoryboard(false);
+    RT.renderFeed('top');
+    RT.selectMessage(0);
+    const first = el.talkList.querySelector('.talk-item');
+    if (first) first.focus({ preventScroll: true });
+  }
+
   function selectMessage(index) {
     if (index < 0 || index >= state.messages.length) return;
     const message = state.messages[index];
     state.override = null;
     state.activeIndex = index;
+    acknowledgeUpdate(message.id);
     el.liveRegion.textContent = `${messageAuthor(message)} note: ${shortBubbleText(message.text)}`;
     updateActive();
   }
@@ -317,6 +363,7 @@
       if (el.bubble.classList.contains('is-visible')) el.bubble.classList.remove('is-visible');
       renderHordeRoster();
       RT.renderFeed('top');
+      syncNewUpdates();
       RT.renderTracker();
       RT.renderAppStats();
       if (typeof RT.updateBotCrew === 'function') RT.updateBotCrew(payload);
@@ -396,13 +443,19 @@
     const nextSignature = messages.map(message => [
       message.id, message.agent, message.author || '', message.role || '', message.session || '', message.ts || '', message.projectName || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
     ].join(':')).join('|');
-    const previousIds = new Set(state.messages.map(message => message.id));
+    const previousMessages = state.messages;
+    const previousIds = new Set(previousMessages.map(message => message.id));
+    const previousActiveId = previousMessages[state.activeIndex]?.id || '';
     const changedFeed = nextSignature !== state.feedSignature || appChanged;
     const newMessages = changedFeed && state.feedSignature && !appChanged
       ? messages.filter(message => !previousIds.has(message.id))
       : [];
-    const wasScrolledDown = el.talkList.scrollTop > 4;
-    state.newIds = new Set(newMessages.map(message => message.id));
+    if (appChanged) {
+      state.newIds = new Set();
+    } else if (changedFeed) {
+      const loadedIds = new Set(messages.map(message => message.id));
+      state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id)].filter(id => loadedIds.has(id)));
+    }
     state.messages = messages;
     state.feedSignature = nextSignature;
 
@@ -411,25 +464,29 @@
         state.override = null;
         state.visibleCount = INITIAL_WINDOW;
         state.activeIndex = messages.length ? 0 : -1;
-      } else if (newMessages.length) {
-        state.override = null;
-        state.activeIndex = 0;
-        const latest = messages[0] || newMessages[newMessages.length - 1];
-        el.liveRegion.textContent = `${messageAuthor(latest)} shared a new update.`;
-      } else if (state.activeIndex >= messages.length) {
-        state.activeIndex = messages.length - 1;
+      } else {
+        const activeIndexById = previousActiveId ? messages.findIndex(message => message.id === previousActiveId) : -1;
+        if (activeIndexById >= 0) state.activeIndex = activeIndexById;
+        else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
+        if (state.activeIndex >= 0) state.visibleCount = Math.min(messages.length, Math.max(state.visibleCount + newMessages.length, state.activeIndex + 1));
+        if (newMessages.length) {
+          const latest = messages[0] || newMessages[newMessages.length - 1];
+          const count = state.newIds.size;
+          el.liveRegion.textContent = `${messageAuthor(latest)} shared a new update. Use the ${newUpdatesLabel(count)} button to open ${count === 1 ? 'it' : 'them'}.`;
+        }
       }
-      const mode = appChanged ? 'top' : (wasScrolledDown ? 'anchor' : 'top');
+      const mode = appChanged || !previousMessages.length ? 'top' : 'anchor';
       RT.renderFeed(mode);
       if (!messages.length) state.activeIndex = -1;
       else if (state.activeIndex < 0) state.activeIndex = 0;
-      updateActive(mode !== 'anchor');
+      updateActive(appChanged);
     }
 
     if (!changedFeed) {
       if (state.override) updateActive(false);
       else RT.updateActiveTalkItem(false);
     }
+    syncNewUpdates();
     setText(el.pollMeta, `updated ${relativeTime(app.updatedAt) || 'just now'}`);
     if (el.bubble.classList.contains('is-visible')) requestAnimationFrame(positionBubble);
   }
@@ -506,6 +563,9 @@
       } else {
         startPolling();
       }
+    });
+    [el.talkNew, el.talkNewBoard].forEach(button => {
+      if (button) button.addEventListener('click', showNewestUpdate);
     });
     el.talkList.addEventListener('scroll', () => {
       if (state.visibleCount >= state.messages.length) return;

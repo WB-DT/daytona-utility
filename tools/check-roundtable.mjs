@@ -1166,6 +1166,137 @@ try {
     check('live update focus check has no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
+
+  // New updates keep the selected note or reviewer report in place.
+  {
+    const { context, page, errors } = await openPage();
+    await waitReady(page);
+    const baseState = (await getJson(`${base}/api/state`)).body;
+    const selectedId = await page.locator('.talk-item').nth(1).getAttribute('data-message-id');
+    await page.locator('.talk-item').nth(1).click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden);
+    const beforeNote = await page.evaluate(() => ({
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      boardText: document.getElementById('talk-board-text')?.textContent || ''
+    }));
+    const payloadOne = JSON.parse(JSON.stringify(baseState));
+    payloadOne.apps[0].feed.unshift({ id: 'check-keep-001', ts: new Date(Date.now() + 1000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place first live update.', source: 'feed' });
+    let keptPayload = payloadOne;
+    await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(keptPayload) }));
+    await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent.includes('Keep place first live update.'), null, { timeout: 6000 });
+    const keptNote = await page.evaluate(id => ({
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '',
+      activeDomId: document.querySelector('.talk-item.is-active')?.dataset.messageId || '',
+      boardOpen: !document.getElementById('talk-board')?.hidden,
+      boardText: document.getElementById('talk-board-text')?.textContent || '',
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      firstNew: document.querySelector('.talk-item')?.classList.contains('is-new'),
+      boardNewHidden: document.getElementById('talk-new-board')?.hidden,
+      boardNewText: document.getElementById('talk-new-board')?.textContent || '',
+      live: document.getElementById('live-region')?.textContent || ''
+    }), selectedId);
+    check('new Table talk update keeps the selected note and its storyboard open', keptNote.activeId === selectedId && keptNote.activeDomId === selectedId && keptNote.boardOpen && keptNote.boardText === beforeNote.boardText && keptNote.bubble === beforeNote.bubble && keptNote.firstNew && keptNote.boardNewHidden === false && keptNote.boardNewText === 'Show 1 new update' && keptNote.live.includes('Use the Show 1 new update button'), JSON.stringify({ selectedId, beforeNote, keptNote }));
+    await page.locator('#talk-new-board').click();
+    await page.waitForFunction(() => document.getElementById('talk-board')?.hidden && document.querySelector('.talk-item')?.classList.contains('is-active'));
+    const jumped = await page.evaluate(() => ({
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '',
+      firstId: document.querySelector('.talk-item')?.dataset?.messageId || '',
+      firstText: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      firstActive: document.querySelector('.talk-item')?.classList.contains('is-active'),
+      firstCurrent: document.querySelector('.talk-item')?.getAttribute('aria-current') || '',
+      firstNew: document.querySelector('.talk-item')?.classList.contains('is-new'),
+      panelHidden: document.getElementById('talk-panel')?.hidden,
+      panelNewHidden: document.getElementById('talk-new')?.hidden,
+      boardNewHidden: document.getElementById('talk-new-board')?.hidden,
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      scrollTop: document.getElementById('talk-list')?.scrollTop ?? -1,
+      focusFirst: document.activeElement === document.querySelector('.talk-item')
+    }));
+    check('new-updates button opens the newest note, clears the marker and returns focus', jumped.activeId === jumped.firstId && jumped.firstText.includes('Keep place first live update.') && jumped.firstActive && jumped.firstCurrent === 'true' && !jumped.firstNew && !jumped.panelHidden && jumped.panelNewHidden && jumped.boardNewHidden && jumped.bubble.includes('Keep place first live update') && jumped.scrollTop === 0 && jumped.focusFirst, JSON.stringify(jumped));
+    await page.locator('.seat[data-agent="debug"]').click();
+    await page.waitForFunction(() => document.getElementById('bubble-name')?.textContent === 'Debug' && document.querySelector('.seat[data-agent="debug"]')?.classList.contains('is-speaking'));
+    const payloadTwo = JSON.parse(JSON.stringify(payloadOne));
+    payloadTwo.apps[0].feed.unshift({ id: 'check-keep-002', ts: new Date(Date.now() + 2000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place report update one.', source: 'feed' });
+    keptPayload = payloadTwo;
+    await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent.includes('Keep place report update one.'), null, { timeout: 6000 });
+    const reportBefore = await page.evaluate(() => ({
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      name: document.getElementById('bubble-name')?.textContent || '',
+      meta: document.getElementById('bubble-meta')?.textContent || '',
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || ''
+    }));
+    const payloadThree = JSON.parse(JSON.stringify(payloadTwo));
+    payloadThree.apps[0].feed.unshift({ id: 'check-keep-003', ts: new Date(Date.now() + 3000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place report update two.', source: 'feed' });
+    keptPayload = payloadThree;
+    await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent.includes('Keep place report update two.'), null, { timeout: 6000 });
+    const keptReport = await page.evaluate(() => ({
+      override: window.RoundTable.state.override?.mode || '',
+      name: document.getElementById('bubble-name')?.textContent || '',
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      meta: document.getElementById('bubble-meta')?.textContent || '',
+      speaking: document.querySelector('.seat[data-agent="debug"]')?.classList.contains('is-speaking') || false,
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '',
+      newItems: document.querySelectorAll('.talk-item.is-new').length,
+      newLabel: document.getElementById('talk-new')?.textContent || '',
+      newHidden: document.getElementById('talk-new')?.hidden,
+      panelHidden: document.getElementById('talk-panel')?.hidden
+    }));
+    check('new updates keep a selected reviewer report and bubble in place', keptReport.override === 'report' && keptReport.name === reportBefore.name && keptReport.bubble === reportBefore.bubble && keptReport.meta === reportBefore.meta && keptReport.speaking && keptReport.activeId === reportBefore.activeId && keptReport.newItems === 2 && keptReport.newLabel === 'Show 2 new updates' && !keptReport.newHidden && !keptReport.panelHidden, JSON.stringify({ reportBefore, keptReport }));
+    await page.locator('#talk-new').click();
+    await page.waitForFunction(() => document.getElementById('talk-new')?.hidden && !window.RoundTable.state.override);
+    const afterReport = await page.evaluate(() => ({
+      override: window.RoundTable.state.override,
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '',
+      firstId: document.querySelector('.talk-item')?.dataset?.messageId || '',
+      firstText: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      bubble: document.getElementById('bubble-text')?.textContent || '',
+      newItems: document.querySelectorAll('.talk-item.is-new').length,
+      newHidden: document.getElementById('talk-new')?.hidden,
+      focusFirst: document.activeElement === document.querySelector('.talk-item')
+    }));
+    check('new-updates button clears the report, selects the newest note and hides the button', afterReport.override === null && afterReport.activeId === afterReport.firstId && afterReport.firstText.includes('Keep place report update two.') && afterReport.bubble.includes('Keep place report update two') && afterReport.newItems === 0 && afterReport.newHidden && afterReport.focusFirst, JSON.stringify(afterReport));
+    await page.evaluate(() => { const rt = window.RoundTable; rt.state.visibleCount = Math.min(rt.state.messages.length, 12); rt.renderFeed('keep'); });
+    const scrolled = await page.evaluate(() => {
+      const list = document.getElementById('talk-list');
+      list.scrollTop = Math.min(140, Math.max(0, list.scrollHeight - list.clientHeight));
+      const listRect = list.getBoundingClientRect();
+      const first = [...list.querySelectorAll('.talk-item')].find(item => item.getBoundingClientRect().bottom > listRect.top + 6);
+      return { scrollTop: Math.round(list.scrollTop), firstId: first?.dataset.messageId || '', offset: first ? Math.round(first.getBoundingClientRect().top - listRect.top) : 0, scrollable: list.scrollHeight > list.clientHeight };
+    });
+    const payloadFour = JSON.parse(JSON.stringify(payloadThree));
+    payloadFour.apps[0].feed.unshift({ id: 'check-keep-004', ts: new Date(Date.now() + 4000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place scroll update.', source: 'feed' });
+    keptPayload = payloadFour;
+    await page.waitForFunction(() => document.querySelector('.talk-item .talk-text')?.textContent.includes('Keep place scroll update.') && !document.getElementById('talk-new')?.hidden, null, { timeout: 6000 });
+    const anchored = await page.evaluate(() => {
+      const list = document.getElementById('talk-list');
+      const listRect = list.getBoundingClientRect();
+      const first = [...list.querySelectorAll('.talk-item')].find(item => item.getBoundingClientRect().bottom > listRect.top + 6);
+      return { scrollTop: Math.round(list.scrollTop), firstId: first?.dataset.messageId || '', offset: first ? Math.round(first.getBoundingClientRect().top - listRect.top) : 0, activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '', newLabel: document.getElementById('talk-new')?.textContent || '', newHidden: document.getElementById('talk-new')?.hidden };
+    });
+    check('new updates keep the scroll position on the same visible note', scrolled.scrollable && anchored.firstId === scrolled.firstId && Math.abs(anchored.offset - scrolled.offset) <= 2 && anchored.activeId === afterReport.activeId && anchored.newLabel === 'Show 1 new update' && !anchored.newHidden, JSON.stringify({ scrolled, anchored }));
+    keptPayload = payloadThree;
+    await page.waitForFunction(() => document.getElementById('talk-new')?.hidden && document.querySelectorAll('.talk-item.is-new').length === 0, null, { timeout: 6000 });
+    const pruned = await page.evaluate(() => ({ pending: window.RoundTable.state.newIds.size, activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '', newHidden: document.getElementById('talk-new')?.hidden, boardNewHidden: document.getElementById('talk-new-board')?.hidden }));
+    check('removing a pending update hides the button and keeps the selected note', pruned.pending === 0 && pruned.activeId === afterReport.activeId && pruned.newHidden && pruned.boardNewHidden, JSON.stringify(pruned));
+    const payloadSix = JSON.parse(JSON.stringify(payloadThree));
+    payloadSix.apps[0].feed.unshift({ id: 'check-keep-006', ts: new Date(Date.now() + 6000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place newest pending.', source: 'feed' });
+    payloadSix.apps[0].feed.unshift({ id: 'check-keep-005', ts: new Date(Date.now() + 5000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Keep place older pending.', source: 'feed' });
+    keptPayload = payloadSix;
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item.is-new').length === 2 && document.getElementById('talk-new')?.textContent === 'Show 2 new updates', null, { timeout: 6000 });
+    const olderId = await page.locator('.talk-item').nth(1).getAttribute('data-message-id');
+    await page.locator('.talk-item').nth(1).click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden);
+    const openedOlder = await page.evaluate(id => ({
+      activeId: window.RoundTable.state.messages[window.RoundTable.state.activeIndex]?.id || '',
+      openedNew: document.querySelector(`.talk-item[data-message-id="${CSS.escape(id)}"]`)?.classList.contains('is-new') || false,
+      remainingNew: document.querySelectorAll('.talk-item.is-new').length,
+      pending: window.RoundTable.state.newIds.size,
+      boardLabel: document.getElementById('talk-new-board')?.textContent || ''
+    }), olderId);
+    check('opening one pending note clears its marker and lowers the pending count', openedOlder.activeId === olderId && !openedOlder.openedNew && openedOlder.remainingNew === 1 && openedOlder.pending === 1 && openedOlder.boardLabel === 'Show 1 new update', JSON.stringify({ olderId, openedOlder }));
+    check('kept place live-update checks have no errors', errors.length === 0, JSON.stringify(errors));
+    await context.close();
+  }
   {
     const { context, page, errors } = await openPage();
     await waitReady(page);
