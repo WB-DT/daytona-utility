@@ -1,0 +1,739 @@
+expression fnGetDataversePages =
+		let
+		    Source = (
+		    OrgUrl as text,
+		    ApiPath as text,
+		    EntitySet as text,
+		    QueryOptions as record,
+		    ExpectedColumns as list
+		) as table =>
+		let
+		    EnsureColumns = (InputTable as table, RequiredColumns as list) as table =>
+		        List.Accumulate(
+		            RequiredColumns,
+		            InputTable,
+		            (CurrentTable as table, ColumnName as text) =>
+		                if Table.HasColumns(CurrentTable, ColumnName) then
+		                    CurrentTable
+		                else
+		                    Table.AddColumn(
+		                        CurrentTable,
+		                        ColumnName,
+		                        each null,
+		                        type any
+		                    )
+		        ),
+
+		    ReadResponse = (ResponseBinary as binary) as record =>
+		        let
+		            Response = Json.Document(ResponseBinary),
+		            Rows = try Response[value] otherwise {},
+		            NextLink = try Response[#"@odata.nextLink"] otherwise null
+		        in
+		            [
+		                Rows = Rows,
+		                NextLink = NextLink
+		            ],
+
+		    ReadInitialPage = () as record =>
+		        ReadResponse(
+		            Web.Contents(
+		                OrgUrl,
+		                [
+		                    RelativePath = ApiPath & EntitySet,
+		                    Query = QueryOptions,
+		                    Headers = [
+		                        Accept = "application/json",
+		                        Prefer = "odata.include-annotations=*,odata.maxpagesize=5000"
+		                    ],
+		                    Timeout = #duration(0, 0, 10, 0)
+		                ]
+		            )
+		        ),
+
+		    ReadNextPage = (NextLink as text) as record =>
+		        let
+		            RelativeNextLink =
+		                if Text.StartsWith(
+		                    Text.Lower(NextLink),
+		                    Text.Lower(OrgUrl & "/")
+		                ) then
+		                    Text.Range(NextLink, Text.Length(OrgUrl) + 1)
+		                else
+		                    Text.TrimStart(NextLink, "/")
+		        in
+		            ReadResponse(
+		                Web.Contents(
+		                    OrgUrl,
+		                    [
+		                        RelativePath = RelativeNextLink,
+		                        Headers = [
+		                            Accept = "application/json",
+		                            Prefer = "odata.include-annotations=*,odata.maxpagesize=5000"
+		                        ],
+		                        Timeout = #duration(0, 0, 10, 0)
+		                    ]
+		                )
+		            ),
+
+		    InitialPage = ReadInitialPage(),
+
+		    Pages =
+		        List.Generate(
+		            () => [
+		                Page = InitialPage,
+		                Continue = true
+		            ],
+		            each [Continue],
+		            each
+		                if [Page][NextLink] = null then
+		                    [
+		                        Page = [Rows = {}, NextLink = null],
+		                        Continue = false
+		                    ]
+		                else
+		                    [
+		                        Page = ReadNextPage([Page][NextLink]),
+		                        Continue = true
+		                    ],
+		            each [Page][Rows]
+		        ),
+
+		    CombinedRows =
+		        if List.IsEmpty(Pages) then
+		            {}
+		        else
+		            List.Combine(Pages),
+
+		    Output =
+		        if List.IsEmpty(CombinedRows) then
+		            #table(ExpectedColumns, {})
+		        else
+		            Table.FromRecords(
+		                CombinedRows,
+		                ExpectedColumns,
+		                MissingField.UseNull
+		            ),
+
+		    ProtectedOutput = EnsureColumns(Output, ExpectedColumns)
+		in
+		    ProtectedOutput
+		in
+		    Source
+	lineageTag: c3b23f32-c97a-4dbc-853e-cd7122d823e1
+
+expression ACT_Facts_Raw =
+		let
+		    // =========================================================
+		    // RAW ACT FACT EXTRACTION
+		    // Server-side OData filtering begins January 1, 2025 UTC.
+		    // =========================================================
+
+		    OrgUrl =
+		        "https://org23279050.crm.dynamics.com",
+
+		    ApiPath =
+		        "api/data/v9.2/",
+
+		    EntitySet =
+		        "cr714_dt_act_fctbls",
+
+		    FactPrimaryKey =
+		        "cr714_dt_act_fctblid",
+
+		    RangeStartUtc =
+		        #datetimezone(
+		            2025,
+		            1,
+		            1,
+		            0,
+		            0,
+		            0,
+		            0,
+		            0
+		        ),
+
+		    RangeEndUtc =
+		        DateTimeZone.UtcNow(),
+
+		    RangeStartOData =
+		        DateTimeZone.ToText(
+		            RangeStartUtc,
+		            "yyyy-MM-ddTHH:mm:ss.fffZ",
+		            "en-US"
+		        ),
+
+		    RangeEndOData =
+		        DateTimeZone.ToText(
+		            RangeEndUtc,
+		            "yyyy-MM-ddTHH:mm:ss.fffZ",
+		            "en-US"
+		        ),
+
+		    SelectColumns = {
+		        FactPrimaryKey,
+		        "createdon",
+		        "_createdby_value",
+		        "cr714_activitynaturalkey",
+		        "cr714_accountnumber",
+		        "cr714_accountrep",
+		        "cr714_repfromnote",
+		        "cr714_action",
+		        "cr714_actionfromnotetag",
+		        "cr714_effectiveaction",
+		        "cr714_activitydate",
+		        "cr714_activitytype",
+		        "cr714_isemailactivity",
+		        "cr714_emailstatus",
+		        "cr714_sourcerecordid",
+		        "cr714_sourcetable",
+		        "cr714_sourcetype",
+		        "cr714_notetext",
+		        "cr714_recordstatus"
+		    },
+
+		    CreatedByFormattedColumn =
+		        "_createdby_value@OData.Community.Display.V1.FormattedValue",
+
+		    ExpectedColumns =
+		        List.Combine(
+		            {
+		                SelectColumns,
+		                {
+		                    CreatedByFormattedColumn
+		                }
+		            }
+		        ),
+
+		    ODataFilter =
+		        "createdon ge " & RangeStartOData &
+		        " and createdon lt " & RangeEndOData,
+
+		    QueryOptions = [
+		        #"$select" =
+		            Text.Combine(
+		                SelectColumns,
+		                ","
+		            ),
+
+		        #"$filter" =
+		            ODataFilter
+		    ],
+
+		    Source =
+		        fnGetDataversePages(
+		            OrgUrl,
+		            ApiPath,
+		            EntitySet,
+		            QueryOptions,
+		            ExpectedColumns
+		        ),
+
+		    AddedFactRecordID =
+		        Table.AddColumn(
+		            Source,
+		            "FactRecordID",
+		            each
+		                Text.Lower(
+		                    Text.Trim(
+		                        try Text.From(
+		                            Record.FieldOrDefault(
+		                                _,
+		                                FactPrimaryKey,
+		                                ""
+		                            )
+		                        )
+		                        otherwise ""
+		                    )
+		                ),
+		            type text
+		        ),
+
+		    AddedFactCreatedBy =
+		        Table.AddColumn(
+		            AddedFactRecordID,
+		            "FactCreatedBy",
+		            each
+		                let
+		                    FormattedName =
+		                        Text.Trim(
+		                            try Text.From(
+		                                Record.FieldOrDefault(
+		                                    _,
+		                                    CreatedByFormattedColumn,
+		                                    ""
+		                                )
+		                            )
+		                            otherwise ""
+		                        ),
+
+		                    RawUserID =
+		                        Text.Trim(
+		                            try Text.From(
+		                                Record.FieldOrDefault(
+		                                    _,
+		                                    "_createdby_value",
+		                                    ""
+		                                )
+		                            )
+		                            otherwise ""
+		                        )
+		                in
+		                    if FormattedName <> "" then
+		                        FormattedName
+		                    else
+		                        RawUserID,
+		            type text
+		        ),
+
+		    TypedDates =
+		        Table.TransformColumns(
+		            AddedFactCreatedBy,
+		            {
+		                {
+		                    "createdon",
+		                    each
+		                        try DateTimeZone.From(_)
+		                        otherwise null,
+		                    type nullable datetimezone
+		                },
+		                {
+		                    "cr714_activitydate",
+		                    each
+		                        try DateTimeZone.From(_)
+		                        otherwise null,
+		                    type nullable datetimezone
+		                }
+		            },
+		            null,
+		            MissingField.UseNull
+		        ),
+
+		    RenamedColumns =
+		        Table.RenameColumns(
+		            TypedDates,
+		            {
+		                {
+		                    "createdon",
+		                    "FactCreatedOn"
+		                },
+		                {
+		                    "cr714_activitynaturalkey",
+		                    "ActivityNaturalKey"
+		                },
+		                {
+		                    "cr714_accountnumber",
+		                    "AccountNumber"
+		                },
+		                {
+		                    "cr714_accountrep",
+		                    "AccountRep"
+		                },
+		                {
+		                    "cr714_repfromnote",
+		                    "RepFromNote"
+		                },
+		                {
+		                    "cr714_action",
+		                    "FactAction"
+		                },
+		                {
+		                    "cr714_actionfromnotetag",
+		                    "FactActionFromNoteTag"
+		                },
+		                {
+		                    "cr714_effectiveaction",
+		                    "FactEffectiveAction"
+		                },
+		                {
+		                    "cr714_activitydate",
+		                    "FactActivityDate"
+		                },
+		                {
+		                    "cr714_activitytype",
+		                    "ActivityType"
+		                },
+		                {
+		                    "cr714_isemailactivity",
+		                    "IsEmailActivityRaw"
+		                },
+		                {
+		                    "cr714_emailstatus",
+		                    "EmailStatus"
+		                },
+		                {
+		                    "cr714_sourcerecordid",
+		                    "SourceRecordID"
+		                },
+		                {
+		                    "cr714_sourcetable",
+		                    "SourceTable"
+		                },
+		                {
+		                    "cr714_sourcetype",
+		                    "SourceType"
+		                },
+		                {
+		                    "cr714_recordstatus",
+		                    "RecordStatus"
+		                }
+		            },
+		            MissingField.Ignore
+		        ),
+
+		    SelectedColumns =
+		        Table.SelectColumns(
+		            RenamedColumns,
+		            {
+		                "FactRecordID",
+		                "FactCreatedOn",
+		                "FactCreatedBy",
+		                "ActivityNaturalKey",
+		                "AccountNumber",
+		                "AccountRep",
+		                "RepFromNote",
+		                "FactAction",
+		                "FactActionFromNoteTag",
+		                "FactEffectiveAction",
+		                "FactActivityDate",
+		                "ActivityType",
+		                "IsEmailActivityRaw",
+		                "EmailStatus",
+		                "SourceRecordID",
+		                "SourceTable",
+		                "SourceType",
+		                "RecordStatus"
+		            },
+		            MissingField.UseNull
+		        ),
+
+		    RemovedBlankIDs =
+		        Table.SelectRows(
+		            SelectedColumns,
+		            each [FactRecordID] <> ""
+		        )
+		in
+		    RemovedBlankIDs
+	lineageTag: b021cad7-7e92-40fa-b486-2f9185869ee9
+
+	annotation PBI_ResultType = Table
+
+expression ACT_Audits_Raw =
+		let
+		    // =========================================================
+		    // RAW DATAVERSE AUDIT EXTRACTION
+		    // Server-side OData filtering begins January 1, 2025 UTC.
+		    // =========================================================
+
+		    OrgUrl =
+		        "https://org23279050.crm.dynamics.com",
+
+		    ApiPath =
+		        "api/data/v9.2/",
+
+		    EntitySet =
+		        "audits",
+
+		    FactLogicalName =
+		        "cr714_dt_act_fctbl",
+
+		    RangeStartUtc =
+		        #datetimezone(
+		            2025,
+		            1,
+		            1,
+		            0,
+		            0,
+		            0,
+		            0,
+		            0
+		        ),
+
+		    RangeEndUtc =
+		        DateTimeZone.UtcNow(),
+
+		    RangeStartOData =
+		        DateTimeZone.ToText(
+		            RangeStartUtc,
+		            "yyyy-MM-ddTHH:mm:ss.fffZ",
+		            "en-US"
+		        ),
+
+		    RangeEndOData =
+		        DateTimeZone.ToText(
+		            RangeEndUtc,
+		            "yyyy-MM-ddTHH:mm:ss.fffZ",
+		            "en-US"
+		        ),
+
+		    SelectColumns = {
+		        "auditid",
+		        "createdon",
+		        "action",
+		        "operation",
+		        "objecttypecode",
+		        "_objectid_value",
+		        "_userid_value",
+		        "changedata"
+		    },
+
+		    AuditUserFormattedColumn =
+		        "_userid_value@OData.Community.Display.V1.FormattedValue",
+
+		    ExpectedColumns =
+		        List.Combine(
+		            {
+		                SelectColumns,
+		                {
+		                    AuditUserFormattedColumn
+		                }
+		            }
+		        ),
+
+		    ODataFilter =
+		        "createdon ge " & RangeStartOData &
+		        " and createdon lt " & RangeEndOData &
+		        " and objecttypecode eq '" & FactLogicalName & "'" &
+		        " and (action eq 1 or action eq 2)",
+
+		    QueryOptions = [
+		        #"$select" =
+		            Text.Combine(
+		                SelectColumns,
+		                ","
+		            ),
+
+		        #"$filter" =
+		            ODataFilter,
+
+		        #"$orderby" =
+		            "createdon asc"
+		    ],
+
+		    Source =
+		        fnGetDataversePages(
+		            OrgUrl,
+		            ApiPath,
+		            EntitySet,
+		            QueryOptions,
+		            ExpectedColumns
+		        ),
+
+		    AddedFactRecordID =
+		        Table.AddColumn(
+		            Source,
+		            "FactRecordID",
+		            each
+		                Text.Lower(
+		                    Text.Trim(
+		                        try Text.From(
+		                            Record.FieldOrDefault(
+		                                _,
+		                                "_objectid_value",
+		                                ""
+		                            )
+		                        )
+		                        otherwise ""
+		                    )
+		                ),
+		            type text
+		        ),
+
+		    AddedAuditUser =
+		        Table.AddColumn(
+		            AddedFactRecordID,
+		            "AuditUser",
+		            each
+		                let
+		                    FormattedName =
+		                        Text.Trim(
+		                            try Text.From(
+		                                Record.FieldOrDefault(
+		                                    _,
+		                                    AuditUserFormattedColumn,
+		                                    ""
+		                                )
+		                            )
+		                            otherwise ""
+		                        ),
+
+		                    RawUserID =
+		                        Text.Trim(
+		                            try Text.From(
+		                                Record.FieldOrDefault(
+		                                    _,
+		                                    "_userid_value",
+		                                    ""
+		                                )
+		                            )
+		                            otherwise ""
+		                        )
+		                in
+		                    if FormattedName <> "" then
+		                        FormattedName
+		                    else if RawUserID <> "" then
+		                        RawUserID
+		                    else
+		                        "Unknown",
+		            type text
+		        ),
+
+		    TypedColumns =
+		        Table.TransformColumns(
+		            AddedAuditUser,
+		            {
+		                {
+		                    "createdon",
+		                    each
+		                        try DateTimeZone.From(_)
+		                        otherwise null,
+		                    type nullable datetimezone
+		                },
+		                {
+		                    "action",
+		                    each
+		                        try Int64.From(_)
+		                        otherwise null,
+		                    Int64.Type
+		                },
+		                {
+		                    "operation",
+		                    each
+		                        try Int64.From(_)
+		                        otherwise null,
+		                    Int64.Type
+		                }
+		            },
+		            null,
+		            MissingField.UseNull
+		        ),
+
+		    SelectedColumns =
+		        Table.SelectColumns(
+		            TypedColumns,
+		            {
+		                "auditid",
+		                "FactRecordID",
+		                "createdon",
+		                "action",
+		                "operation",
+		                "AuditUser",
+		                "changedata"
+		            },
+		            MissingField.UseNull
+		        ),
+
+		    RemovedBlankIDs =
+		        Table.SelectRows(
+		            SelectedColumns,
+		            each [FactRecordID] <> ""
+		        )
+		in
+		    RemovedBlankIDs
+	lineageTag: f3a238ca-ed18-4a29-8818-84d3b9e349c2
+
+	annotation PBI_ResultType = Table
+
+expression ACT_Facts_3Month_Raw =
+		let
+		    // Upcoming three calendar months (current month plus next two),
+		    // derived from the ACT fact source so the schema always matches.
+		    Source = ACT_Facts_Raw,
+
+		    TodayUtc = Date.From(DateTimeZone.UtcNow()),
+
+		    WindowStart = #date(Date.Year(TodayUtc), Date.Month(TodayUtc), 1),
+
+		    WindowEnd = Date.AddMonths(WindowStart, 3),
+
+		    AddedActivityDate = Table.AddColumn(
+		        Source,
+		        "ActivityDateOnly",
+		        each try DateTime.Date(DateTimeZone.RemoveZone([FactActivityDate])) otherwise null,
+		        type nullable date
+		    ),
+
+		    FilteredUpcoming = Table.SelectRows(
+		        AddedActivityDate,
+		        each [ActivityDateOnly] <> null
+		            and [ActivityDateOnly] >= WindowStart
+		            and [ActivityDateOnly] < WindowEnd
+		    ),
+
+		    AddedHorizonMonth = Table.AddColumn(
+		        FilteredUpcoming,
+		        "HorizonMonth",
+		        each if [ActivityDateOnly] = null then "Unknown" else Date.ToText([ActivityDateOnly], "yyyy-MM"),
+		        type text
+		    ),
+
+		    RemovedHelper = Table.RemoveColumns(AddedHorizonMonth, {"ActivityDateOnly"})
+		in
+		    RemovedHelper
+
+	annotation PBI_ResultType = Table
+
+expression ACT_Org_Hierarchy_Raw =
+		let
+		    // Pulls the ACT employee/org source when available. Column names are
+		    // resolved from the response so a renamed lookup still maps cleanly.
+		    OrgUrl = "https://org23279050.crm.dynamics.com",
+
+		    ApiPath = "api/data/v9.2/",
+
+		    EntitySet = "cr714_employeeinformation1s",
+
+		    Source = fnGetDataversePages(OrgUrl, ApiPath, EntitySet, [], {}),
+
+		    Columns = Table.ColumnNames(Source),
+
+		    FormattedSuffix = "@OData.Community.Display.V1.FormattedValue",
+
+		    PickColumn = (Candidates as list) as nullable text =>
+		        let
+		            Found = List.First(List.Select(Candidates, each List.Contains(Columns, _)), null)
+		        in
+		            Found,
+
+		    RepColumn = PickColumn({"cr714_employeename" & FormattedSuffix, "cr714_employeename", "fullname" & FormattedSuffix, "fullname", "name"}),
+
+		    ManagerColumn = PickColumn({"cr714_managerassigned" & FormattedSuffix, "cr714_managerassigned", "cr714_manager" & FormattedSuffix, "cr714_manager", "manager" & FormattedSuffix, "manager"}),
+
+		    SrManagerColumn = PickColumn({"cr714_srmanager" & FormattedSuffix, "cr714_srmanager", "cr714_senior_manager" & FormattedSuffix, "cr714_senior_manager", "cr714_srmanagerassigned" & FormattedSuffix, "cr714_srmanagerassigned"}),
+
+		    DepartmentColumn = PickColumn({"cr714_department" & FormattedSuffix, "cr714_department", "cr714_departmentname" & FormattedSuffix, "cr714_departmentname", "department" & FormattedSuffix, "department"}),
+
+		    ValueFromColumn = (Row as record, ColumnName as nullable text) as nullable text =>
+		        if ColumnName = null then
+		            null
+		        else
+		            try Text.From(Record.FieldOrDefault(Row, ColumnName, null)) otherwise null,
+
+		    AddedRep = Table.AddColumn(Source, "NormRep", each ValueFromColumn(_, RepColumn), type nullable text),
+
+		    AddedManager = Table.AddColumn(AddedRep, "NormManager", each ValueFromColumn(_, ManagerColumn), type nullable text),
+
+		    AddedSrManager = Table.AddColumn(AddedManager, "NormSR", each ValueFromColumn(_, SrManagerColumn), type nullable text),
+
+		    AddedDepartment = Table.AddColumn(AddedSrManager, "NormDept", each ValueFromColumn(_, DepartmentColumn), type nullable text),
+
+		    Selected = Table.SelectColumns(AddedDepartment, {"NormRep", "NormManager", "NormSR", "NormDept"}),
+
+		    Renamed = Table.RenameColumns(Selected, {
+		        {"NormRep", "Rep"},
+		        {"NormManager", "Manager"},
+		        {"NormSR", "SR Manager"},
+		        {"NormDept", "Department"}
+		    }),
+
+		    CleanedRep = Table.TransformColumns(Renamed, {
+		        {"Rep", each Text.Trim(try Text.From(_) otherwise ""), type text}
+		    }),
+
+		    NonBlank = Table.SelectRows(CleanedRep, each [Rep] <> "")
+		in
+		    NonBlank
+
+	annotation PBI_ResultType = Table
+
+expression DataFolder = "test-data" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]

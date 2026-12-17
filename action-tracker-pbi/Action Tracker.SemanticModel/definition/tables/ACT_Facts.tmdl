@@ -1,0 +1,155 @@
+/// ACT fact table. Grain: one row per tracked action.
+table ACT_Facts
+
+	/// All rows in the ACT fact table. One row is one tracked action.
+	measure 'Total Actions' = COUNTROWS(ACT_Facts)
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Fact actions that have at least one matching audit log row.
+	measure 'Actions with Audit' = COUNTROWS(FILTER(ACT_Facts, CALCULATE(COUNTROWS(ACT_Audits_Prepared)) > 0))
+		formatString: #,##0
+		displayFolder: '02 Audit coverage'
+	/// Fact actions with no matching audit log row.
+	measure 'Actions without Audit' = [Total Actions] - [Actions with Audit]
+		formatString: #,##0
+		displayFolder: '02 Audit coverage'
+	/// Share of fact actions that have at least one audit row.
+	measure 'Audit Coverage %' = DIVIDE([Actions with Audit], [Total Actions])
+		formatString: 0.0%
+		displayFolder: '02 Audit coverage'
+	/// Fact actions where an effective finish action is populated.
+	measure 'Actions with Finish Value' = COUNTROWS(FILTER(ACT_Facts, NOT ISBLANK(ACT_Facts[FactEffectiveAction]) && TRIM(ACT_Facts[FactEffectiveAction]) <> ""))
+		formatString: #,##0
+		displayFolder: '03 Lifecycle'
+	/// Share of fact actions with a populated finish value.
+	measure 'Finish Coverage %' = DIVIDE([Actions with Finish Value], [Total Actions])
+		formatString: 0.0%
+		displayFolder: '03 Lifecycle'
+	/// Average days from the first audit row to the last audit row for each audited fact action.
+	measure 'Avg Start to Finish Days' = ```
+			AVERAGEX(
+			    FILTER(ACT_Facts, CALCULATE(COUNTROWS(ACT_Audits_Prepared)) > 0),
+			    VAR FirstAudit = CALCULATE(MIN(ACT_Audits_Prepared[createdon]))
+			    VAR LastAudit = CALCULATE(MAX(ACT_Audits_Prepared[createdon]))
+			    RETURN
+			        IF(NOT ISBLANK(FirstAudit) && NOT ISBLANK(LastAudit), DATEDIFF(FirstAudit, LastAudit, DAY))
+			)
+			```
+		formatString: #,##0.0
+		displayFolder: '03 Lifecycle'
+	/// Distinct reps that appear on fact actions in the current filter context.
+	measure 'Active Reps' = DISTINCTCOUNT(ACT_Facts[AccountRep])
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Average number of fact actions per active rep.
+	measure 'Avg Actions per Rep' = DIVIDE([Total Actions], [Active Reps])
+		formatString: #,##0.0
+		displayFolder: '01 Headline'
+	/// Fact primary key (lowercase GUID).
+	column FactRecordID
+		dataType: string
+		isHidden
+		summarizeBy: none
+		sourceColumn: FactRecordID
+
+	/// Date the fact action was created.
+	column FactCreatedOn
+		dataType: dateTime
+		formatString: mm/dd/yyyy
+		summarizeBy: none
+		sourceColumn: FactCreatedOn
+
+	/// User who created the fact action.
+	column FactCreatedBy
+		dataType: string
+		summarizeBy: none
+		sourceColumn: FactCreatedBy
+
+	/// Account number for the action.
+	column AccountNumber
+		dataType: string
+		summarizeBy: none
+		sourceColumn: AccountNumber
+
+	/// Rep assigned on the fact action.
+	column AccountRep
+		dataType: string
+		summarizeBy: none
+		sourceColumn: AccountRep
+
+	/// Rep parsed from the source note.
+	column RepFromNote
+		dataType: string
+		summarizeBy: none
+		sourceColumn: RepFromNote
+
+	/// Action value stored on the fact row.
+	column FactAction
+		dataType: string
+		summarizeBy: none
+		sourceColumn: FactAction
+
+	/// Action tag parsed from the note.
+	column FactActionFromNoteTag
+		dataType: string
+		summarizeBy: none
+		sourceColumn: FactActionFromNoteTag
+
+	/// Effective finish action stored on the fact row.
+	column FactEffectiveAction
+		dataType: string
+		summarizeBy: none
+		sourceColumn: FactEffectiveAction
+
+	/// Date of the activity.
+	column FactActivityDate
+		dataType: dateTime
+		formatString: mm/dd/yyyy
+		summarizeBy: none
+		sourceColumn: FactActivityDate
+
+	/// Email, Call, Meeting, Task or source activity type.
+	column ActivityType
+		dataType: string
+		summarizeBy: none
+		sourceColumn: ActivityType
+
+	/// Email status for email activities.
+	column EmailStatus
+		dataType: string
+		summarizeBy: none
+		sourceColumn: EmailStatus
+
+	/// Record status stored on the fact row.
+	column RecordStatus
+		dataType: string
+		summarizeBy: none
+		sourceColumn: RecordStatus
+
+	/// Normalized rep key used to join the org hierarchy.
+	column RepKey
+		dataType: string
+		isHidden
+		summarizeBy: none
+		sourceColumn: RepKey
+
+	partition ACT_Facts = m
+		mode: import
+		source =
+				let
+				    Source = ACT_Facts_Raw,
+				    AddedRepKey = Table.AddColumn(Source, "RepKey", each Text.Lower(Text.Trim(try Text.From([AccountRep]) otherwise "")), type text),
+				    SelectedColumns = Table.SelectColumns(
+				        AddedRepKey,
+				        {
+				            "FactRecordID", "FactCreatedOn", "FactCreatedBy", "AccountNumber",
+				            "AccountRep", "RepFromNote", "FactAction", "FactActionFromNoteTag",
+				            "FactEffectiveAction", "FactActivityDate", "ActivityType",
+				            "EmailStatus", "RecordStatus", "RepKey"
+				        },
+				        MissingField.UseNull
+				    )
+				in
+				    SelectedColumns
+
+	annotation PBI_ResultType = Table

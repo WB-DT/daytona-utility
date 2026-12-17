@@ -1,0 +1,413 @@
+table ACT_Audits_Prepared
+	lineageTag: 5102d7bf-e705-4d94-bf34-d3ba23491ceb
+
+	/// All rows in the prepared Dataverse audit log.
+	measure 'Audit Log Rows' = COUNTROWS(ACT_Audits_Prepared)
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Distinct fact record IDs seen in the audit log.
+	measure 'Audited Actions' = [Actions with Audit]
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Audit rows whose FactRecordID exists in the fact table.
+	measure 'Audit Rows Matched to Fact' = COUNTROWS(FILTER(ACT_Audits_Prepared, NOT ISBLANK(RELATED(ACT_Facts[FactRecordID]))))
+		formatString: #,##0
+		displayFolder: '02 Reconciliation'
+	/// Audit rows whose FactRecordID does not exist in the fact table.
+	measure 'Audit Rows Missing in Fact' = [Audit Log Rows] - [Audit Rows Matched to Fact]
+		formatString: #,##0
+		displayFolder: '02 Reconciliation'
+	/// Share of audit rows that join to a fact row.
+	measure 'Audit Match Rate %' = DIVIDE([Audit Rows Matched to Fact], [Audit Log Rows])
+		formatString: 0.0%
+		displayFolder: '02 Reconciliation'
+	/// Distinct users that appear in the audit log in context.
+	measure 'Distinct Audit Users' = DISTINCTCOUNT(ACT_Audits_Prepared[AuditUser])
+		formatString: #,##0
+		displayFolder: '01 Headline'
+
+	column auditid
+		dataType: string
+		lineageTag: b2f17b44-5689-430d-8896-9767e9934df5
+		summarizeBy: none
+		sourceColumn: auditid
+
+		annotation SummarizationSetBy = Automatic
+
+	column FactRecordID
+		dataType: string
+		lineageTag: 8326f67c-6535-4382-81d1-2e564d03e283
+		summarizeBy: none
+		sourceColumn: FactRecordID
+
+		annotation SummarizationSetBy = Automatic
+
+	column createdon
+		dataType: dateTime
+		formatString: General Date
+		lineageTag: 25773d28-d88d-4901-8f4c-37b4edf9fe31
+		summarizeBy: none
+		sourceColumn: createdon
+
+		variation Variation
+			isDefault
+			relationship: dad4d198-1cac-415b-acdd-f23f69aeb98c
+			defaultHierarchy: LocalDateTable_63209d6c-d4de-4568-8416-c5c4ccecd5b7.'Date Hierarchy'
+
+		annotation SummarizationSetBy = Automatic
+
+	column action
+		dataType: int64
+		formatString: 0
+		lineageTag: 07d30a7d-a4d8-4aa8-8a6d-92a50b1867de
+		summarizeBy: sum
+		sourceColumn: action
+
+		annotation SummarizationSetBy = Automatic
+
+	column operation
+		dataType: int64
+		formatString: 0
+		lineageTag: d925fe46-c0dc-4cab-b963-bac84bbc0701
+		summarizeBy: sum
+		sourceColumn: operation
+
+		annotation SummarizationSetBy = Automatic
+
+	column AuditUser
+		dataType: string
+		lineageTag: 27d1c303-33a1-4b08-9200-642d16d6e8e4
+		summarizeBy: none
+		sourceColumn: AuditUser
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ACT_Audits_Prepared = m
+		mode: import
+		source =
+				let
+				    // =========================================================
+				    // RELEVANT AUDIT PREPARATION
+				    //
+				    // Performance improvements:
+				    // 1. Keeps only required audit columns before the join.
+				    // 2. Joins against a small buffered fact-key table.
+				    // 3. Checks changedata for relevant field names before
+				    //    performing expensive JSON parsing.
+				    // 4. Preserves audit rows that have no Action changes.
+				    // 5. Removes raw changedata immediately after parsing.
+				    // 6. Does not globally sort this large staging table.
+				    //
+				    // ACT_Activity sorts each nested audit history separately.
+				    // =========================================================
+
+				    ActionFields = {
+				        "cr714_action",
+				        "cr714_actionfromnotetag",
+				        "cr714_effectiveaction"
+				    },
+
+				    // Record lookup is more direct than List.Contains for every
+				    // attribute encountered inside every changedata document.
+				    ActionFieldLookup = [
+				        cr714_action = true,
+				        cr714_actionfromnotetag = true,
+				        cr714_effectiveaction = true
+				    ],
+
+				    EmptyChanges =
+				        #table(
+				            type table [
+				                Field = text,
+				                OldValue = text,
+				                NewValue = text
+				            ],
+				            {}
+				        ),
+
+				    FxText = (
+				        Value as any
+				    ) as text =>
+				        if Value = null then
+				            ""
+				        else
+				            try Text.Trim(Text.From(Value))
+				            otherwise "",
+
+				    FxRawText = (
+				        Value as any
+				    ) as text =>
+				        if Value = null then
+				            ""
+				        else
+				            try Text.From(Value)
+				            otherwise "",
+
+				    FxChangeValue = (
+				        Attribute as record,
+				        Prefix as text
+				    ) as text =>
+				        let
+				            NameValue =
+				                Record.FieldOrDefault(
+				                    Attribute,
+				                    Prefix & "Name",
+				                    null
+				                ),
+
+				            RawValue =
+				                Record.FieldOrDefault(
+				                    Attribute,
+				                    Prefix & "Value",
+				                    null
+				                ),
+
+				            Chosen =
+				                if NameValue <> null
+				                    and FxText(NameValue) <> ""
+				                then
+				                    NameValue
+				                else
+				                    RawValue,
+
+				            Output =
+				                if Chosen = null then
+				                    ""
+				                else if Value.Is(Chosen, type record)
+				                    or Value.Is(Chosen, type list)
+				                then
+				                    Text.FromBinary(
+				                        Json.FromValue(Chosen)
+				                    )
+				                else
+				                    FxText(Chosen)
+				        in
+				            Output,
+
+				    // Fast string check before Json.Document.
+				    //
+				    // This does not remove the audit row. It only avoids parsing
+				    // JSON that cannot contain one of the required Action fields.
+				    FxMayContainActionChange = (
+				        RawText as text
+				    ) as logical =>
+				        RawText <> ""
+				            and (
+				                Text.Contains(
+				                    RawText,
+				                    "cr714_action",
+				                    Comparer.OrdinalIgnoreCase
+				                )
+				                or Text.Contains(
+				                    RawText,
+				                    "cr714_actionfromnotetag",
+				                    Comparer.OrdinalIgnoreCase
+				                )
+				                or Text.Contains(
+				                    RawText,
+				                    "cr714_effectiveaction",
+				                    Comparer.OrdinalIgnoreCase
+				                )
+				            ),
+
+				    FxParseActionChangeData = (
+				        Raw as any
+				    ) as table =>
+				        let
+				            // Do not trim or lowercase the full JSON document.
+				            // Either operation would create another large text value.
+				            RawText =
+				                FxRawText(Raw),
+
+				            MayContainActionChange =
+				                FxMayContainActionChange(
+				                    RawText
+				                ),
+
+				            Parsed =
+				                if not MayContainActionChange then
+				                    null
+				                else
+				                    try Json.Document(
+				                        Text.ToBinary(RawText)
+				                    )
+				                    otherwise null,
+
+				            Attributes =
+				                if Parsed = null then
+				                    {}
+				                else
+				                    try Parsed[changedAttributes]
+				                    otherwise {},
+
+				            Rows =
+				                List.RemoveNulls(
+				                    List.Transform(
+				                        Attributes,
+				                        (Attribute as any) =>
+				                            let
+				                                SafeAttribute =
+				                                    if Value.Is(
+				                                        Attribute,
+				                                        type record
+				                                    ) then
+				                                        Attribute
+				                                    else
+				                                        null,
+
+				                                FieldName =
+				                                    if SafeAttribute = null then
+				                                        ""
+				                                    else
+				                                        Text.Lower(
+				                                            FxText(
+				                                                Record.FieldOrDefault(
+				                                                    SafeAttribute,
+				                                                    "logicalName",
+				                                                    ""
+				                                                )
+				                                            )
+				                                        ),
+
+				                                IsRelevant =
+				                                    FieldName <> ""
+				                                        and Record.HasFields(
+				                                            ActionFieldLookup,
+				                                            FieldName
+				                                        )
+				                            in
+				                                if not IsRelevant then
+				                                    null
+				                                else
+				                                    [
+				                                        Field = FieldName,
+				                                        OldValue =
+				                                            FxChangeValue(
+				                                                SafeAttribute,
+				                                                "old"
+				                                            ),
+				                                        NewValue =
+				                                            FxChangeValue(
+				                                                SafeAttribute,
+				                                                "new"
+				                                            )
+				                                    ]
+				                    )
+				                ),
+
+				            Output =
+				                if List.IsEmpty(Rows) then
+				                    EmptyChanges
+				                else
+				                    Table.FromRecords(
+				                        Rows,
+				                        type table [
+				                            Field = text,
+				                            OldValue = text,
+				                            NewValue = text
+				                        ],
+				                        MissingField.UseNull
+				                    )
+				        in
+				            Output,
+
+				    // Keep only the join key before buffering.
+				    //
+				    // This prevents Power Query from materializing the full fact table
+				    // in this branch.
+				    FactKeys =
+				        Table.Buffer(
+				            Table.Distinct(
+				                Table.SelectRows(
+				                    Table.SelectColumns(
+				                        ACT_Facts_Raw,
+				                        {
+				                            "FactRecordID"
+				                        },
+				                        MissingField.UseNull
+				                    ),
+				                    each
+				                        [FactRecordID] <> null
+				                            and [FactRecordID] <> ""
+				                )
+				            )
+				        ),
+
+				    // Reduce row width before the join.
+				    //
+				    // objecttypecode, raw lookup IDs, and other source-only columns
+				    // are not required after ACT_Audits_Raw has prepared the rows.
+				    SlimAudits =
+				        Table.SelectColumns(
+				            ACT_Audits_Raw,
+				            {
+				                "auditid",
+				                "FactRecordID",
+				                "createdon",
+				                "action",
+				                "operation",
+				                "AuditUser",
+				                "changedata"
+				            },
+				            MissingField.UseNull
+				        ),
+
+				    // Retain only audit rows belonging to selected fact records.
+				    RelevantAudits =
+				        Table.Join(
+				            SlimAudits,
+				            {
+				                "FactRecordID"
+				            },
+				            FactKeys,
+				            {
+				                "FactRecordID"
+				            },
+				            JoinKind.Inner
+				        ),
+
+				    // JSON parsing happens only after the fact-key reduction.
+				    //
+				    // Audit rows without Action changes remain in the output with
+				    // an empty Changes table.
+				    AddedChanges =
+				        Table.AddColumn(
+				            RelevantAudits,
+				            "Changes",
+				            each
+				                FxParseActionChangeData(
+				                    [changedata]
+				                ),
+				            type table [
+				                Field = text,
+				                OldValue = text,
+				                NewValue = text
+				            ]
+				        ),
+
+				    // Drop the potentially large JSON text as soon as parsing finishes.
+				    RemovedRawChangeData =
+				        Table.RemoveColumns(
+				            AddedChanges,
+				            {
+				                "changedata"
+				            },
+				            MissingField.Ignore
+				        ),
+
+				    ReorderedColumns =
+				        Table.ReorderColumns(
+				            RemovedRawChangeData,
+				            {
+				                "auditid",
+				                "FactRecordID",
+				                "createdon",
+				                "action",
+				                "operation",
+				                "AuditUser",
+				                "Changes"
+				            },
+				            MissingField.Ignore
+				        )
+				in
+				    ReorderedColumns

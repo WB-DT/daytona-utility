@@ -1,0 +1,82 @@
+/// Org hierarchy dimension. Grain: one row per rep, with manager, senior manager and department.
+table ACT_Org_Hierarchy
+
+	/// Distinct reps in the org hierarchy in the current filter context.
+	measure 'Org Reps' = DISTINCTCOUNT(ACT_Org_Hierarchy[RepKey])
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Reps with at least one action in the upcoming 3-month table.
+	measure 'Reps with Upcoming Actions' = COUNTROWS(FILTER(VALUES(ACT_Org_Hierarchy[RepKey]), CALCULATE(COUNTROWS(ACT_Facts_3Month_Only)) > 0))
+		formatString: #,##0
+		displayFolder: '01 Headline'
+	/// Normalized lowercase rep key.
+	column RepKey
+		dataType: string
+		isHidden
+		summarizeBy: none
+		sourceColumn: RepKey
+
+	/// Rep name.
+	column Rep
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Rep
+
+	/// Direct manager for the rep.
+	column Manager
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Manager
+
+	/// Senior manager for the rep.
+	column 'SR Manager'
+		dataType: string
+		summarizeBy: none
+		sourceColumn: SR Manager
+
+	/// Department for the rep.
+	column Department
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Department
+
+	partition ACT_Org_Hierarchy = m
+		mode: import
+		source =
+				let
+				    Source = ACT_Org_Hierarchy_Raw,
+				    CleanSource = Table.TransformColumns(
+				        Source,
+				        {
+				            {"Manager", each if _ = null or Text.Trim(Text.From(_)) = "" then "Unassigned" else Text.Trim(Text.From(_)), type text},
+				            {"SR Manager", each if _ = null or Text.Trim(Text.From(_)) = "" then "Unassigned" else Text.Trim(Text.From(_)), type text},
+				            {"Department", each if _ = null or Text.Trim(Text.From(_)) = "" then "Unassigned" else Text.Trim(Text.From(_)), type text}
+				        }
+				    ),
+				    EmployeeReps = Table.SelectColumns(CleanSource, {"Rep"}),
+				    FactReps = Table.AddColumn(
+				        Table.SelectColumns(ACT_Facts_Raw, {"AccountRep"}),
+				        "Rep",
+				        each Text.Trim(try Text.From([AccountRep]) otherwise ""),
+				        type text
+				    ),
+				    FactRepList = Table.SelectColumns(Table.SelectRows(FactReps, each [Rep] <> ""), {"Rep"}),
+				    UpcomingReps = Table.AddColumn(
+				        Table.SelectColumns(ACT_Facts_3Month_Raw, {"AccountRep"}),
+				        "Rep",
+				        each Text.Trim(try Text.From([AccountRep]) otherwise ""),
+				        type text
+				    ),
+				    UpcomingRepList = Table.SelectColumns(Table.SelectRows(UpcomingReps, each [Rep] <> ""), {"Rep"}),
+				    AllReps = Table.Distinct(Table.Combine({EmployeeReps, FactRepList, UpcomingRepList}), {"Rep"}),
+				    AddedKey = Table.AddColumn(AllReps, "RepKey", each Text.Lower(Text.Trim([Rep])), type text),
+				    Deduped = Table.Distinct(AddedKey, {"RepKey"}),
+				    KeyedSource = Table.AddColumn(CleanSource, "RepKey", each Text.Lower(Text.Trim([Rep])), type text),
+				    Merged = Table.NestedJoin(Deduped, {"RepKey"}, KeyedSource, {"RepKey"}, "Org", JoinKind.LeftOuter),
+				    Expanded = Table.ExpandTableColumn(Merged, "Org", {"Manager", "SR Manager", "Department"}),
+				    Filled = Table.ReplaceValue(Expanded, null, "Unassigned", Replacer.ReplaceValue, {"Manager", "SR Manager", "Department"}),
+				    Selected = Table.SelectColumns(Filled, {"RepKey", "Rep", "Manager", "SR Manager", "Department"})
+				in
+				    Selected
+
+	annotation PBI_ResultType = Table
