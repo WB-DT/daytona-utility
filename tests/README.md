@@ -1,0 +1,153 @@
+# Playwright test guide
+
+This guide covers the Playwright browser tests in `tests/`. The tests use `@playwright/test` 1.65.2 and headless Chromium. They stub Microsoft sign-in and Dataverse calls, so they do not sign in or write live data.
+
+## Latest run
+
+Date: December 17, 2026
+
+Command:
+
+```
+npx playwright test --reporter=line
+```
+
+Result: **46 passed** in three full runs in a row (20.0 s, 19.7 s, and 31.6 s).
+
+The Workforce email download test also passed 10 of 10 repeated runs:
+
+```
+npx playwright test tests/workforce.spec.js -g "Attendance Email Export" --repeat-each=10 --workers=4 --reporter=line
+```
+
+## First-time setup
+
+Run these once on a new machine, from the repo root:
+
+```
+npm install
+npx playwright install chromium
+```
+
+Check that the CLI is available:
+
+```
+npx playwright --version
+```
+
+## Start the local test servers
+
+The specs load apps from local servers. Start only what you need.
+
+| App under test | Server command | Default URL |
+| --- | --- | --- |
+| ACT and Manager Console | `node release/daytona-utility-main/tests/server.mjs 4431` | `http://127.0.0.1:4431/ACTPrerelease.html` and `http://127.0.0.1:4431/Managers%20Console.html` |
+| docx reader | `python -m http.server 4413 --bind 127.0.0.1` | `http://127.0.0.1:4413/docx/index.html` |
+| Action Tracker demo | `node tools/local_apps_server.mjs` | `http://127.0.0.1:4440/action-tracker/index.html` |
+
+Run the docx server from the repo root. Check a server before a full run:
+
+```
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4413/docx/index.html
+```
+
+The Workforce, round-table live, and ACT cadence visibility specs start their own servers. They do not need the servers above.
+
+## Run the tests
+
+Run the whole suite:
+
+```
+npx playwright test --reporter=line
+```
+
+Run one spec:
+
+```
+npx playwright test tests/workforce.spec.js --reporter=line
+```
+
+Run one test by title:
+
+```
+npx playwright test tests/workforce.spec.js -g "Attendance Email Export" --reporter=line
+```
+
+Repeat a test to catch flaky behavior:
+
+```
+npx playwright test tests/workforce.spec.js -g "Attendance Email Export" --repeat-each=10 --workers=4 --reporter=line
+```
+
+Override a server URL when a port differs:
+
+```
+APP_URL=http://127.0.0.1:4431/ACTPrerelease.html npx playwright test --reporter=line
+MANAGER_URL=http://127.0.0.1:4431/Managers%20Console.html npx playwright test --reporter=line
+DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=line
+```
+
+## What each spec covers
+
+| Spec | Tests | Needs server | What it checks |
+| --- | --- | --- | --- |
+| `tests/act-auth.spec.js` | 1 | 4431 | Newest cached tenant account wins over a stale saved account. |
+| `tests/act-cadence-visibility.spec.js` | 4 | Own | Cadence and Retention reps see assigned Cadence records; apostrophe escaping; missing `cr714_accountrep` column fallback. |
+| `tests/act-list.spec.js` | 7 | 4431 | 41 fixture records load; Has Notes filter and reset; search; detail view; account links; keyboard open with no Masonville write; escaped search text. |
+| `tests/act-masonville.spec.js` | 5 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID. |
+| `tests/act-note-save.spec.js` | 1 | 4431 | Note saves to the stubbed Dataverse table. |
+| `tests/act-smoke.spec.js` | 3 | 4431 | Fixture loads without errors; card opens detail; email asset payload loads. |
+| `tests/act-toast.spec.js` | 2 | 4431 | ACT toast uses the Manager card style; manager notifications show Open account and Dismiss. |
+| `tests/action-tracker-demo.spec.js` | 1 | 4440 | Guided tour of all 7 Action Tracker demo pages with KPI checks and screenshots. |
+| `tests/docx-parse.spec.js` | 2 | 4413 | Sample and generated `.docx` files show paragraphs, tables, comments, and tracked changes. |
+| `tests/manager-console.spec.js` | 6 | 4431 | Scoped queue, deep link, note save, 390 px layout, notification toast, error toast and reload, stale cache guards, account switch during slow or finished save. |
+| `tests/roundtable-live.spec.js` | 1 | Own | Six agents report live updates and tracker graphics refresh in an isolated temp copy. |
+| `tests/workforce.spec.js` | 13 | Own | Workforce app coverage; see the next section. |
+
+## Workforce coverage
+
+`tests/workforce.spec.js` starts the repository static server with `startServer(0)` from `release/daytona-utility-main/tests/server.mjs`. It uses `tests/helpers/workforce-session.js` to fake the Microsoft session and stub Dataverse and Graph.
+
+| Test | What it checks |
+| --- | --- |
+| 1 | Active roster hides inactive and termed employees and keeps search focus. |
+| 2 | Calendar shows make-ups in month and day views and moves through dates. |
+| 3 | Record modal traps focus, labels fields, and returns focus on Escape. |
+| 4 | Sync blocks a second pull while a slow sync runs and recovers. |
+| 5 | Night Shift Manager coverage comes only from the Time Off log (`cr714_timeoff_2s`). Sync never requests the retired schedule dataset. |
+| 6 | Manual Night Shift Manager add, edit, and cancel write only to the Time Off log. |
+| 6b | Full refresh keeps Night Shift Manager coverage from the Time Off log. |
+| 6c | Failed full refresh restores cached Night Shift Manager coverage. |
+| 6d | Cached old schedule rows and synthetic employees are purged; one full Time Off refresh runs and clears its flag after success. |
+| 7 | The retired `NightShiftSchedule.html` page has no old dataset code or scripts; its link opens the Workforce Calendar tab. |
+| 8 | Attendance Email Export `.eml` has the entered fields and multipart body. It reads the finished file from `download.path()`. |
+| 9 | Dashboard, calendar, CSR tracker, and filter menus fit 390 px and 320 px with no page overflow. |
+| 10 | Keyboard tabs, calendar card open with Enter, and Add record use the anchor date. |
+
+The fixture keeps retired `scheduleRows` (Jordan Vale) as a trap. The stub answers the old table if asked, so tests can prove that Workforce and `NightShiftSchedule.html` never request it.
+
+## Safety and output
+
+- Tests use fake sessions and local fixture data. They do not need a real password or token.
+- Dataverse and Graph calls are stubbed, so tests cannot write real Dataverse or Graph data. Some ACT specs allow read-only CDN hosts through.
+- `tests/roundtable-live.spec.js` copies files to a temp folder and starts its own server. It does not change real logs or tracker files.
+- `test-results/` holds evidence files such as docx and Action Tracker screenshots. Playwright's own temp output goes to `test-results-pw/` so the evidence folder is not cleared.
+- `playwright.config.js` sets `testDir: "./tests"`, `outputDir: "./test-results-pw"`, `timeout: 30000`, headless mode, and the line reporter.
+
+## Fixing failures
+
+- **`net::ERR_EMPTY_RESPONSE` on port 4413:** an old `python -m http.server` process is stale or two servers share the port. Stop the old server, start one fresh server from the repo root, then check with `curl`.
+- **`ERR_CONNECTION_REFUSED` on 4431 or 4440:** start the missing server with the commands above.
+- **Empty download read in Workforce test 8:** read the completed file with `await download.path()` and `fs.readFileSync`. Reading the stream too early can return an empty string.
+- **Port already in use:** serve the app on a free port and set `APP_URL`, `MANAGER_URL`, or `DOCX_URL` as shown above.
+- **Flaky result:** run the single test with `--repeat-each=10` before changing code. Fix the cause, then rerun the spec and the full suite twice.
+
+## Adding or changing tests
+
+1. Put browser specs in `tests/` with the name `*.spec.js`.
+2. Use shared setup from `tests/helpers/act-session.js` or `tests/helpers/workforce-session.js` when it fits.
+3. Use role or label locators and web-first assertions such as `await expect(locator).toBeVisible()`.
+4. Assert that `errors` is empty so page errors and console errors fail the test.
+5. Keep fixture data fictional and never add a real password or token.
+6. Run the new spec first, then run the full suite twice:
+   `npx playwright test --reporter=line`

@@ -39,15 +39,18 @@ The shelf binds `127.0.0.1` only and makes no external network calls. Set `PORT`
 
 ### Checks
 
-Root browser checks (27 tests: 19 ACT, 6 Manager Console, 2 docx):
+Full Playwright guide: `tests/README.md` (setup, local servers, run commands, coverage, latest results, and troubleshooting).
+
+Root browser checks (46 tests: 23 ACT, 6 Manager Console, 2 docx, 13 Workforce, 1 Action Tracker, 1 round table):
 
 ```
 node release/daytona-utility-main/tests/server.mjs 4431
 python -m http.server 4413 --bind 127.0.0.1
+node tools/local_apps_server.mjs
 npx playwright test --reporter=line
 ```
 
-The ACT and Manager specs use `APP_URL` and `MANAGER_URL` (default `http://127.0.0.1:4431/...`). The docx spec uses `DOCX_URL` (default `http://127.0.0.1:4413/docx/index.html`).
+The ACT and Manager specs use `APP_URL` and `MANAGER_URL` (default `http://127.0.0.1:4431/...`). The docx spec uses `DOCX_URL` (default `http://127.0.0.1:4413/docx/index.html`). The Action Tracker spec uses `http://127.0.0.1:4440/action-tracker/index.html` from the local shelf. The Workforce, ACT cadence visibility, and round-table live specs start their own servers.
 
 Live-lane checks:
 
