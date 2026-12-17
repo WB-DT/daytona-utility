@@ -44,6 +44,11 @@ EXPECTED = [
     "core-web-vitals",
     "html-app-team",
     "outlook-alerts",
+    "powerbi-audit",
+    "powerbi-factory-ops",
+    "powerbi-local-demo",
+    "powerbi-report-cli",
+    "powerbi-semantic-model",
 ]
 
 # Extra files inside a skill folder, mapped to the tools/ file they must match.
@@ -122,7 +127,8 @@ def main() -> int:
         if name not in EXPECTED:
             problems.append(f"unexpected skill folder: {name} (add it to EXPECTED)")
 
-    skill_ref = re.compile(r"`((?:app|skill)-[a-z0-9-]+|html-app-team|core-web-vitals|outlook-alerts)`")
+    skill_names = "|".join(re.escape(name) for name in sorted([*EXPECTED, "powerbi"], key=len, reverse=True))
+    skill_ref = re.compile(rf"`((?:app|skill)-[a-z0-9-]+|{skill_names})`")
 
     for d in dirs:
         slug = d.name
