@@ -105,11 +105,11 @@ Build the docx fixture again with `python tools/make_docx_fixture.py`. Cross-che
 
 Each app ships as a zip archive in `release/packages/` and as the same files in a folder. Each zip has the app files at the archive root, with no outer folder. Unzip it at the GitHub repository root, not inside `release/daytona-utility-main/`; the files match existing live paths and replace the originals.
 
-| App | Zip archive | Files | Size |
-|---|---|---:|---:|
-| ACT Prerelease | `release/packages/ACTPrerelease.zip` | 2 | 6,484,760 bytes |
-| Manager Console | `release/packages/ManagersConsole.zip` | 19 | 27,534 bytes |
-| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,114,861 bytes |
+| App | Zip archive | Files | Size | SHA-256 |
+|---|---|---:|---:|---|
+| ACT Prerelease | `release/packages/ACTPrerelease.zip` | 2 | 6,487,621 bytes | `75eb1d13c8bf67728bd50d9de8ded128d1dea2f0fba91a90080b6507496a96ef` |
+| Manager Console | `release/packages/ManagersConsole.zip` | 19 | 27,534 bytes | `1b89f2c70daae247639c2b16d6bf829996a0ae86465f5424eef475cc4838b1bf` |
+| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,116,570 bytes | `427d71523d389e5e62bc72bf9740be28fed8e90869a89bc0d75af0beecfa9fed` |
 
 - `ACTPrerelease.zip`: `ACTPrerelease.html` and `ACT101_Email_Assets.payload.txt`.
 - `ManagersConsole.zip`: `Managers Console.html`, five CSS files under `assets/css/`, ten JS files under `assets/js/`, and three supporting files under `modules/`.
@@ -130,6 +130,14 @@ python tools/check_package_zips.py --report test-results/zip-smoke/report.json
 ```
 
 The check confirms each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass (ACT 2 files, Manager 19 files, Portal 13 files). Extracted-zip smoke from the current packages: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the Portal/Reporting package loads `PerformanceReviewPortal.html` and `PerformanceReviewReporting.html` with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
+
+Verify that the zip sizes and SHA-256 hashes in the release docs match the manifest (read-only):
+
+```
+python tools/check_package_docs.py
+```
+
+This check compares `README.md`, `TEST-REPORT-round3.md`, `FINAL-10-REPORT.md`, and `AGENT-BRIEF.md` with `release/packages/MANIFEST.json`. Last result: 8 of 8 checks pass.
 
 Check an unpacked or served ACT package folder:
 
