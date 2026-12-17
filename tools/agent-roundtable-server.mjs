@@ -13,6 +13,11 @@ import {
   combineTrackers, summarizeHistory
 } from './roundtable-tracker.mjs';
 import { isSafeAppId, normalizeScreenshots, resolveScreenshot, screenshotRuleText } from './roundtable-media.mjs';
+import {
+  FIX_REQUESTS_FILE, FIX_REQUEST_INBOX_FILE, FIX_REQUEST_INBOX_READ_FILE,
+  applyFixRequestAction, fixRequestsState, readFixRequestInbox
+} from './roundtable-fix-requests.mjs';
+import { startFixRequestWatcher } from './watch-fix-requests.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROUNDTABLE_ASSET_DIR = join(ROOT, 'tools', 'roundtable');
@@ -35,6 +40,16 @@ const SPEAKER_IDS = new Set([...AGENTS.map(agent => agent.id), 'table', 'runner'
 const TALK_KINDS = new Set(['talk', 'update', 'progress']);
 const LOG_FILE = 'live-log.jsonl';
 const TRACKER_FILE = 'tracker.json';
+const TEAM_HUB_ID = 'team-hub';
+const TEAM_HUB_FEED_FILE = 'feed.json';
+const TEAM_HUB_SESSIONS_FILE = 'sessions.json';
+const TEAM_HUB_LOG_FILE = 'live-log.jsonl';
+const TEAM_HUB_MAX_NOTES = 500;
+// Same-text messages closer than this are one message stored in two places (feed.json and live log).
+// A repeated message after this window is a new update and stays in the feed.
+const DUPLICATE_TEXT_WINDOW_MS = 2 * 60 * 1000;
+const TEAM_HUB_SESSION_STALE_MS = 5 * 60 * 1000;
+const TEAM_HUB_STATUSES = new Set(['active', 'reviewing', 'waiting', 'idle', 'blocked', 'left']);
 
 // Per-app event history and file signatures live only in memory.
 const eventHistory = new Map();
@@ -103,6 +118,7 @@ function extractSummary(markdown) {
 function classifyStatus(raw) {
   const text = stripMarkdown(raw).toLowerCase();
   const lead = text.split(/[.:;(]/)[0].trim();
+  if (/\b(?:needs?|requires?)\s+live\s+test(?:ing)?\b/.test(lead) || /\blive[\s-]test\s+only\b/.test(lead)) return 'live';
   if (/^(?:partly|partially|partial)\s+fixed/.test(lead) || /^partial$/.test(lead)) return 'partial';
   if (/^(?:not fixed|still open|open|new)\b/.test(lead)) return 'open';
   if (/^fixed\b/.test(lead)) return 'fixed';
@@ -171,10 +187,11 @@ function parseFindings(markdown) {
 }
 
 function countFindings(findings) {
-  const counts = { fixed: 0, open: 0, partial: 0, highOpen: 0, mediumOpen: 0, lowOpen: 0 };
+  const counts = { fixed: 0, open: 0, partial: 0, live: 0, highOpen: 0, mediumOpen: 0, lowOpen: 0 };
   for (const finding of findings) {
     const isOpen = finding.status === 'open' || finding.status === 'partial';
     if (finding.status === 'fixed') counts.fixed += 1;
+    else if (finding.status === 'live') counts.live += 1;
     else if (finding.status === 'partial') counts.partial += 1;
     else counts.open += 1;
     if (isOpen) {
@@ -235,9 +252,77 @@ function guessAgent(relativePath) {
   return null;
 }
 
-function validSpeaker(value) {
+function validSpeaker(value, allowedIds = null) {
   const id = String(value || '').toLowerCase();
-  return SPEAKER_IDS.has(id) ? id : 'table';
+  if (SPEAKER_IDS.has(id)) return id;
+  if (allowedIds && allowedIds.has(id)) return id;
+  return 'table';
+}
+
+function readBotConfig(app) {
+  const botsPath = join(app.dir, 'roundtable', 'bots.json');
+  let parsed = null;
+  try {
+    if (existsSync(botsPath)) parsed = JSON.parse(readFileSync(botsPath, 'utf8'));
+  } catch {
+    parsed = null;
+  }
+  const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bots) ? parsed.bots : []);
+  const seen = new Set();
+  const bots = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const color = /^#[0-9a-f]{3,8}$/i.test(String(item.color || '')) ? String(item.color) : '#5367C7';
+    bots.push({
+      id,
+      name: cleanHubLine(item.name || id, 60) || id,
+      role: cleanHubLine(item.role || 'Project bot', 60) || 'Project bot',
+      color
+    });
+  }
+  return { bots: bots.slice(0, 30), ids: seen };
+}
+
+function buildBotCrew(app, configuredBots, live, hubNotes) {
+  const notes = Array.isArray(hubNotes) ? hubNotes : [];
+  return configuredBots.map(bot => {
+    const responses = [];
+    (live?.messages || []).forEach(message => {
+      if (message.agent !== bot.id) return;
+      responses.push({ id: message.id, ts: message.ts || null, kind: message.kind || 'update', text: message.text, source: 'live' });
+    });
+    notes.forEach(note => {
+      const from = String(note.from || '').toLowerCase();
+      const matches = note.session === bot.id || from === bot.id || from === bot.name.toLowerCase();
+      if (!matches) return;
+      responses.push({ id: note.id, ts: note.ts || null, kind: 'team-hub', text: note.text, source: 'team-hub' });
+    });
+    const deduped = [];
+    const seenText = new Map();
+    responses.sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0));
+    responses.forEach(item => {
+      const key = normalizeDialogue(item.text);
+      if (!key || findSameText(seenText, key, item.ts)) return;
+      rememberText(seenText, key, item);
+      deduped.push(item);
+    });
+    const limited = deduped.slice(0, 25);
+    const latestResponse = limited[0] || null;
+    const age = latestResponse?.ts ? Date.now() - Date.parse(latestResponse.ts) : Infinity;
+    let status = 'waiting';
+    if (latestResponse) status = age >= -60000 && age <= 15 * 60 * 1000 ? 'live' : (age <= 24 * 60 * 60 * 1000 ? 'recent' : 'idle');
+    return {
+      ...bot,
+      source: 'project',
+      status,
+      responseCount: limited.length,
+      latestResponse,
+      responses: limited
+    };
+  });
 }
 
 function makeLogId(prefix = 'log') {
@@ -250,6 +335,21 @@ function normalizeDialogue(text) {
     .replace(/[’']/g, "'")
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+function findSameText(seenText, key, ts) {
+  const tsMs = ts ? Date.parse(ts) : NaN;
+  return (seenText.get(key) || []).find(entry => {
+    const entryMs = entry.ts ? Date.parse(entry.ts) : NaN;
+    if (!Number.isFinite(tsMs) || !Number.isFinite(entryMs)) return true;
+    return Math.abs(tsMs - entryMs) <= DUPLICATE_TEXT_WINDOW_MS;
+  }) || null;
+}
+
+function rememberText(seenText, key, entry) {
+  const list = seenText.get(key) || [];
+  list.push(entry);
+  seenText.set(key, list);
 }
 
 function resolveAppIdDir(appId) {
@@ -362,7 +462,7 @@ function appendLogEntries(app, entries) {
   }
 }
 
-function readLiveLog(app) {
+function readLiveLog(app, botIds = null) {
   const logPath = appLogPath(app);
   const rel = toPosix(relative(ROOT, logPath));
   if (!existsSync(logPath)) return { path: rel, entries: [], messages: [], count: 0 };
@@ -391,7 +491,7 @@ function readLiveLog(app) {
     messages.push({
       id: String(entry.id || `live-${index + 1}`),
       ts: entry.ts || null,
-      agent: validSpeaker(entry.agent),
+      agent: validSpeaker(entry.agent, botIds),
       kind,
       text: entry.text,
       source: 'live',
@@ -400,6 +500,293 @@ function readLiveLog(app) {
     });
   });
   return { path: rel, entries, messages, count: entries.length };
+}
+
+function teamHubDir() {
+  return join(ROOT, 'test-results', TEAM_HUB_ID, 'roundtable');
+}
+
+function cleanHubLine(value, max = 80) {
+  return stripMarkdown(String(value ?? '')).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function cleanHubText(value, max = 2000) {
+  const withoutScripts = String(value ?? '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  return stripMarkdown(withoutScripts).slice(0, max).trim();
+}
+
+function localDateKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function roundHubMetric(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.round(number * 100) / 100 : 0;
+}
+
+function writeJsonAtomic(filePath, payload) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  renameSync(tempPath, filePath);
+}
+
+function readTeamHubFeed() {
+  const feedPath = join(teamHubDir(), TEAM_HUB_FEED_FILE);
+  let parsed = null;
+  let mtimeMs = 0;
+  try {
+    if (existsSync(feedPath)) {
+      parsed = JSON.parse(readFileSync(feedPath, 'utf8'));
+      mtimeMs = statSync(feedPath).mtimeMs;
+    }
+  } catch {
+    parsed = null;
+  }
+  const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.messages) ? parsed.messages : []);
+  const notes = [];
+  rawList.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return;
+    const text = cleanHubText(item.text, 2000);
+    if (!text) return;
+    const parsedTs = typeof item.ts === 'string' ? Date.parse(item.ts) : NaN;
+    const ts = Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : null;
+    notes.push({
+      id: cleanHubLine(item.id || `hub-${index + 1}`, 100) || `hub-${index + 1}`,
+      ts,
+      from: cleanHubLine(item.from || item.agent || 'Teammate', 60) || 'Teammate',
+      role: cleanHubLine(item.role || '', 60),
+      session: cleanHubLine(item.session || '', 60),
+      text,
+      _order: index
+    });
+  });
+  notes.sort((a, b) => {
+    const ta = a.ts ? Date.parse(a.ts) : -Infinity;
+    const tb = b.ts ? Date.parse(b.ts) : -Infinity;
+    if (ta !== tb) return tb - ta;
+    return b._order - a._order;
+  });
+  return {
+    notes: notes.map(({ _order, ...note }) => note),
+    total: notes.length,
+    mtimeMs
+  };
+}
+
+function writeTeamHubFeed(notes) {
+  writeJsonAtomic(join(teamHubDir(), TEAM_HUB_FEED_FILE), {
+    schema: 1,
+    updatedAt: new Date().toISOString(),
+    messages: notes.slice(0, TEAM_HUB_MAX_NOTES)
+  });
+}
+
+function readTeamHubSessionList() {
+  const sessionsPath = join(teamHubDir(), TEAM_HUB_SESSIONS_FILE);
+  let parsed = null;
+  let mtimeMs = 0;
+  try {
+    if (existsSync(sessionsPath)) {
+      parsed = JSON.parse(readFileSync(sessionsPath, 'utf8'));
+      mtimeMs = statSync(sessionsPath).mtimeMs;
+    }
+  } catch {
+    parsed = null;
+  }
+  const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.sessions) ? parsed.sessions : []);
+  const byId = new Map();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const id = cleanHubLine(item.id || item.session || '', 80);
+    if (!id) continue;
+    const parsedTs = typeof item.updatedAt === 'string' || typeof item.updatedAt === 'number'
+      ? Date.parse(item.updatedAt) : NaN;
+    const statusRaw = String(item.status || 'active').trim().toLowerCase();
+    const status = TEAM_HUB_STATUSES.has(statusRaw) ? statusRaw : 'active';
+    const session = {
+      id,
+      label: cleanHubLine(item.label || item.name || id, 80) || id,
+      role: cleanHubLine(item.role || '', 60),
+      status,
+      summary: cleanHubText(item.summary || '', 240),
+      updatedAt: Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : null
+    };
+    const existing = byId.get(id);
+    if (!existing || String(session.updatedAt || '') >= String(existing.updatedAt || '')) byId.set(id, session);
+  }
+  return { sessions: [...byId.values()], mtimeMs };
+}
+
+function readTeamHubSessions() {
+  const { sessions: rawSessions, mtimeMs } = readTeamHubSessionList();
+  const now = Date.now();
+  const sessions = rawSessions
+    .map(session => {
+      const updatedMs = session.updatedAt ? Date.parse(session.updatedAt) : NaN;
+      const age = now - updatedMs;
+      const fresh = Number.isFinite(age) && age >= -60000 && age <= TEAM_HUB_SESSION_STALE_MS;
+      return {
+        ...session,
+        label: session.label || session.id,
+        updatedAt: session.updatedAt || new Date(0).toISOString(),
+        active: fresh,
+        stale: !fresh
+      };
+    })
+    .filter(session => session.status !== 'left')
+    .sort((a, b) => (Number(b.active) - Number(a.active)) || (Date.parse(b.updatedAt) - Date.parse(a.updatedAt)))
+    .slice(0, 30);
+  return { sessions, mtimeMs };
+}
+
+function writeTeamHubSessions(sessions) {
+  writeJsonAtomic(join(teamHubDir(), TEAM_HUB_SESSIONS_FILE), {
+    schema: 1,
+    updatedAt: new Date().toISOString(),
+    sessions: sessions.filter(session => session.status !== 'left').slice(0, 50)
+  });
+}
+
+function appendTeamHubLog(entry) {
+  try {
+    const logPath = join(teamHubDir(), TEAM_HUB_LOG_FILE);
+    mkdirSync(dirname(logPath), { recursive: true });
+    appendFileSync(logPath, `${JSON.stringify({ app: TEAM_HUB_ID, ts: new Date().toISOString(), ...entry })}\n`, 'utf8');
+  } catch (error) {
+    console.error(`Could not write team hub log: ${error.message}`);
+  }
+}
+
+function fixRequestsFilePath() {
+  return join(teamHubDir(), FIX_REQUESTS_FILE);
+}
+
+function readFixRequestsState() {
+  return fixRequestsState(fixRequestsFilePath(), toPosix(relative(ROOT, fixRequestsFilePath())));
+}
+
+function fixRequestInboxFilePath() {
+  return join(teamHubDir(), FIX_REQUEST_INBOX_FILE);
+}
+
+function fixRequestInboxReadPath() {
+  return join(teamHubDir(), FIX_REQUEST_INBOX_READ_FILE);
+}
+
+function readFixRequestInboxData() {
+  return readFixRequestInbox(fixRequestInboxFilePath(), fixRequestInboxReadPath());
+}
+
+function readFixRequestInboxState() {
+  const { entries, unreadEntries } = readFixRequestInboxData();
+  const unreadEvents = unreadEntries.map(item => item.entry);
+  return {
+    id: 'fix-request-inbox',
+    path: toPosix(relative(ROOT, fixRequestInboxFilePath())),
+    total: entries.length,
+    unread: unreadEvents.length,
+    lastKey: entries.length ? entries[entries.length - 1].key : null,
+    unreadEvents: unreadEvents.slice(-50)
+  };
+}
+
+function postFixRequestFeedNote(feed, action, request) {
+  const now = new Date().toISOString();
+  const entry = {
+    id: makeLogId('fix'),
+    ts: now,
+    from: feed.from,
+    role: feed.role,
+    session: feed.session,
+    text: feed.text,
+    source: 'fix-request'
+  };
+  const existing = readTeamHubFeed().notes;
+  writeTeamHubFeed([entry, ...existing]);
+  appendTeamHubLog({
+    id: entry.id, ts: now, kind: 'fix-request', action, fixRequestId: request.id,
+    from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'fix-request'
+  });
+  return entry;
+}
+
+function buildTeamHubStats(apps) {
+  const todayKey = localDateKey();
+  const empty = () => ({ work: 0, bugFixes: 0, aiIntegrations: 0, checks: 0, hoursSaved: 0, costSavings: 0 });
+  const today = empty();
+  const totals = empty();
+  const metricKeys = Object.keys(totals);
+  const perApp = [];
+  let latestUpdatedAt = null;
+  for (const app of apps) {
+    const tracker = readTracker(app);
+    const appTotals = empty();
+    let daysLogged = 0;
+    let lastDay = null;
+    for (const [date, entry] of Object.entries(tracker.days || {})) {
+      if (!isValidDateKey(date) || !entry) continue;
+      daysLogged += 1;
+      if (!lastDay || date > lastDay) lastDay = date;
+      for (const key of metricKeys) {
+        const value = Number(entry[key]) || 0;
+        appTotals[key] += value;
+        totals[key] += value;
+        if (date === todayKey) today[key] += value;
+      }
+    }
+    for (const key of metricKeys) {
+      appTotals[key] = roundHubMetric(appTotals[key]);
+      totals[key] = roundHubMetric(totals[key]);
+      today[key] = roundHubMetric(today[key]);
+    }
+    if (tracker.updatedAt && (!latestUpdatedAt || tracker.updatedAt > latestUpdatedAt)) latestUpdatedAt = tracker.updatedAt;
+    perApp.push({
+      id: app.id,
+      name: displayNameFor(app.id, app.meta),
+      daysLogged,
+      lastDay: lastDay || null,
+      updatedAt: tracker.updatedAt || null,
+      totals: appTotals
+    });
+  }
+  return { currency: 'USD', todayKey, today, totals, apps: perApp, updatedAt: latestUpdatedAt };
+}
+
+function readTeamHub(apps = sortedDiscoveredApps()) {
+  const feed = readTeamHubFeed();
+  const sessionData = readTeamHubSessions();
+  const stats = buildTeamHubStats(apps);
+  const logPath = join(teamHubDir(), TEAM_HUB_LOG_FILE);
+  let logMtimeMs = 0;
+  try {
+    if (existsSync(logPath)) logMtimeMs = statSync(logPath).mtimeMs;
+  } catch {
+    logMtimeMs = 0;
+  }
+  const trackerMtimes = apps.map(app => {
+    try {
+      return existsSync(appTrackerPath(app)) ? statSync(appTrackerPath(app)).mtimeMs : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const latestNote = feed.notes.find(note => note.ts)?.ts || null;
+  const latestSession = sessionData.sessions.find(session => session.updatedAt)?.updatedAt || null;
+  const newestTimestamp = [latestNote, latestSession, stats.updatedAt].filter(Boolean).sort().pop() || null;
+  const newestMtime = Math.max(feed.mtimeMs, sessionData.mtimeMs, logMtimeMs, ...trackerMtimes);
+  const updatedAt = newestTimestamp || (newestMtime > 0 ? new Date(newestMtime).toISOString() : null);
+  return {
+    id: TEAM_HUB_ID,
+    feedPath: toPosix(relative(ROOT, join(teamHubDir(), TEAM_HUB_FEED_FILE))),
+    sessionsPath: toPosix(relative(ROOT, join(teamHubDir(), TEAM_HUB_SESSIONS_FILE))),
+    logPath: toPosix(relative(ROOT, logPath)),
+    updatedAt,
+    noteCount: feed.total,
+    notes: feed.notes.slice(0, 60),
+    sessions: sessionData.sessions,
+    stats
+  };
 }
 
 async function readJsonBody(request, maxBytes = 100000) {
@@ -436,11 +823,6 @@ function discoverApps() {
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const appDir = join(resultsDir, entry.name);
-    const candidates = ['final-agents', 'agents', join('roundtable', 'agents')];
-    const roundtableDir = join(appDir, 'roundtable');
-    const agentDirRel = candidates.find(rel => existsSync(join(appDir, rel))) || (existsSync(roundtableDir) ? join('roundtable', 'agents') : null);
-    if (!agentDirRel) continue;
-    const agentDir = join(appDir, agentDirRel);
     const metaPath = join(appDir, 'roundtable', 'app.json');
     let meta = {};
     if (existsSync(metaPath)) {
@@ -450,6 +832,13 @@ function discoverApps() {
         meta = {};
       }
     }
+    // The team hub is shared project tracking, not a reviewed app with agent seats.
+    if (entry.name === TEAM_HUB_ID || meta.teamHub === true) continue;
+    const candidates = ['final-agents', 'agents', join('roundtable', 'agents')];
+    const roundtableDir = join(appDir, 'roundtable');
+    const agentDirRel = candidates.find(rel => existsSync(join(appDir, rel))) || (existsSync(roundtableDir) ? join('roundtable', 'agents') : null);
+    if (!agentDirRel) continue;
+    const agentDir = join(appDir, agentDirRel);
     apps.push({
       id: entry.name,
       dir: appDir,
@@ -462,7 +851,7 @@ function discoverApps() {
   return apps;
 }
 
-function readFeedMessages(app) {
+function readFeedMessages(app, botIds = null) {
   if (!existsSync(app.feedPath)) return [];
   try {
     const parsed = JSON.parse(readFileSync(app.feedPath, 'utf8'));
@@ -474,7 +863,7 @@ function readFeedMessages(app) {
         return {
           id: String(item.id || `message-${index + 1}`),
           ts: item.ts || null,
-          agent: validSpeaker(item.agent),
+          agent: validSpeaker(item.agent, botIds),
           kind: item.kind || 'talk',
           text: stripMarkdown(item.text),
           source: 'feed',
@@ -487,9 +876,9 @@ function readFeedMessages(app) {
   }
 }
 
-function readFeed(app, agents, fallbackWhenEmpty = true, feedMessages = null) {
-  const feedList = Array.isArray(feedMessages) ? feedMessages : readFeedMessages(app);
-  const live = readLiveLog(app);
+function readFeed(app, agents, fallbackWhenEmpty = true, feedMessages = null, botIds = null) {
+  const feedList = Array.isArray(feedMessages) ? feedMessages : readFeedMessages(app, botIds);
+  const live = readLiveLog(app, botIds);
   const seenText = new Map();
   const seenId = new Set();
   const combined = [];
@@ -498,7 +887,7 @@ function readFeed(app, agents, fallbackWhenEmpty = true, feedMessages = null) {
     const text = stripMarkdown(item.text);
     const key = normalizeDialogue(text);
     if (!key) return;
-    const duplicate = seenText.get(key);
+    const duplicate = findSameText(seenText, key, item.ts);
     if (duplicate) {
       if (item.screenshots && !duplicate.screenshots) duplicate.screenshots = item.screenshots;
       return;
@@ -509,14 +898,14 @@ function readFeed(app, agents, fallbackWhenEmpty = true, feedMessages = null) {
     const entry = {
       id,
       ts: item.ts || null,
-      agent: validSpeaker(item.agent),
+      agent: validSpeaker(item.agent, botIds),
       kind: item.kind || 'talk',
       text,
       source: item.source || 'feed',
       ...(typeof item.replyTo === 'string' && item.replyTo.trim() ? { replyTo: item.replyTo.trim().slice(0, 120) } : {}),
       ...(item.screenshots ? { screenshots: item.screenshots } : {})
     };
-    seenText.set(key, entry);
+    rememberText(seenText, key, entry);
     combined.push(entry);
   };
   feedList.forEach(add);
@@ -555,7 +944,9 @@ function scanApp(app) {
 
   const previous = signatures.get(appId);
   const hadBaseline = baseline.has(appId);
-  const feedFileMessages = readFeedMessages(app);
+  const botConfig = readBotConfig(app);
+  const botIds = botConfig.ids;
+  const feedFileMessages = readFeedMessages(app, botIds);
   const feedSnapshot = new Map(feedFileMessages.map(message => [
     message.id,
     `${message.ts || ''}|${normalizeDialogue(message.text)}|${message.screenshots ? JSON.stringify(message.screenshots) : ''}`
@@ -667,7 +1058,7 @@ function scanApp(app) {
     const evidenceFiles = allFiles.filter(file => file.rel.startsWith(`${agentDirRel}${def.id}/`));
     const latestEvidence = evidenceFiles.sort((a, b) => b.mtimeMs - a.mtimeMs)[0] || null;
     const fallbackSummary = report
-      ? `${counts.fixed} fixed and ${counts.openTotal} open findings in the latest ${def.name} report.`
+      ? `${counts.fixed} fixed, ${counts.openTotal} open and ${counts.live} live-test note${counts.live === 1 ? '' : 's'} in the latest ${def.name} report.`
       : 'Waiting for a report in the local folder.';
     return {
       id: def.id,
@@ -689,11 +1080,28 @@ function scanApp(app) {
     };
   });
 
-  const live = readLiveLog(app);
-  const feed = readFeed(app, agents, true, feedFileMessages);
+  const live = readLiveLog(app, botIds);
+  const latestLiveByAgent = new Map();
+  live.messages.forEach(message => {
+    if (!AGENT_BY_ID.has(message.agent)) return;
+    const messageTs = message.ts ? Date.parse(message.ts) : NaN;
+    if (!Number.isFinite(messageTs)) return;
+    const previous = latestLiveByAgent.get(message.agent);
+    const previousTs = previous?.ts ? Date.parse(previous.ts) : NaN;
+    if (!previous || !Number.isFinite(previousTs) || messageTs >= previousTs) {
+      latestLiveByAgent.set(message.agent, message);
+    }
+  });
+  agents.forEach(agent => {
+    const latest = latestLiveByAgent.get(agent.id);
+    agent.latestLive = latest ? { id: latest.id, ts: latest.ts, kind: latest.kind, text: latest.text } : null;
+  });
+  const feed = readFeed(app, agents, true, feedFileMessages, botIds);
+  const bots = buildBotCrew(app, botConfig.bots, live, readTeamHubFeed().notes);
   const openHigh = agents.reduce((sum, agent) => sum + agent.counts.highOpen, 0);
   const openTotal = agents.reduce((sum, agent) => sum + agent.counts.openTotal, 0);
   const fixedTotal = agents.reduce((sum, agent) => sum + agent.counts.fixed, 0);
+  const liveTotal = agents.reduce((sum, agent) => sum + (agent.counts.live || 0), 0);
   const newestFile = allFiles.sort((a, b) => b.mtimeMs - a.mtimeMs)[0] || null;
   const tracker = readTracker(app);
 
@@ -707,8 +1115,10 @@ function scanApp(app) {
     openHigh,
     openTotal,
     fixedTotal,
+    liveTotal,
     updatedAt: newestFile ? new Date(newestFile.mtimeMs).toISOString() : new Date().toISOString(),
     agents,
+    bots,
     feed,
     logPath: live.path,
     logCount: live.entries.length,
@@ -736,7 +1146,10 @@ function buildState() {
     totalFiles,
     appCount: apps.length,
     tracker: combineTrackers(apps),
-    apps
+    apps,
+    teamHub: readTeamHub(discovered),
+    fixRequests: readFixRequestsState(),
+    fixRequestInbox: readFixRequestInboxState()
   };
 }
 
@@ -750,6 +1163,7 @@ function applyCors(request, response) {
     response.setHeader('vary', 'Origin');
   }
   response.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  response.setHeader('access-control-allow-headers', 'content-type');
   response.setHeader('access-control-expose-headers', 'content-disposition');
 }
 
@@ -793,6 +1207,13 @@ function serveRoundtableAsset(response, name) {
     'x-content-type-options': 'nosniff'
   });
   response.end(readFileSync(assetPath));
+}
+
+let fixRequestWatcher = null;
+function stopFixRequestWatcher() {
+  if (!fixRequestWatcher) return;
+  fixRequestWatcher.stop();
+  fixRequestWatcher = null;
 }
 
 const server = createServer(async (request, response) => {
@@ -844,7 +1265,7 @@ const server = createServer(async (request, response) => {
       const entry = {
         id: body.id ? String(body.id).slice(0, 120) : makeLogId('live'),
         ts: new Date().toISOString(),
-        agent: validSpeaker(body.agent || 'runner'),
+        agent: validSpeaker(body.agent || 'runner', readBotConfig({ id: appId, dir: appDir }).ids),
         kind,
         text,
         source: 'live',
@@ -964,6 +1385,150 @@ const server = createServer(async (request, response) => {
         history: summarizeHistory(tracker),
         combinedTracker
       });
+    } catch (error) {
+      sendJson(response, error.status || 500, { error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (pathname === '/api/team-hub') {
+    if (request.method === 'GET') {
+      sendJson(response, 200, readTeamHub(sortedDiscoveredApps()));
+      return;
+    }
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { error: 'method not allowed' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(request, 20000);
+      const rawType = String(body.type || body.action || 'note').trim().toLowerCase();
+      const type = rawType === 'post' ? 'note' : (rawType === 'session' ? 'presence' : rawType);
+      if (type === 'note') {
+        const text = cleanHubText(body.text, 2000);
+        if (!text) {
+          sendJson(response, 400, { error: 'A note text is required.' });
+          return;
+        }
+        const now = new Date().toISOString();
+        const entry = {
+          id: cleanHubLine(body.id || makeLogId('hub'), 100) || makeLogId('hub'),
+          ts: now,
+          from: cleanHubLine(body.from || 'Buffy', 60) || 'Buffy',
+          role: cleanHubLine(body.role || 'Teammate', 60) || 'Teammate',
+          session: cleanHubLine(body.session || 'shared', 60) || 'shared',
+          text,
+          source: 'team-hub'
+        };
+        const existing = readTeamHubFeed().notes;
+        writeTeamHubFeed([entry, ...existing]);
+        appendTeamHubLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'team-hub' });
+        sendJson(response, 201, { ok: true, entry, teamHub: readTeamHub(sortedDiscoveredApps()) });
+        return;
+      }
+      if (type === 'presence') {
+        const id = cleanHubLine(body.id || body.session || '', 80);
+        if (!id) {
+          sendJson(response, 400, { error: 'A session id is required.' });
+          return;
+        }
+        const status = String(body.status || 'active').trim().toLowerCase();
+        if (!TEAM_HUB_STATUSES.has(status)) {
+          sendJson(response, 400, { error: `Status must be one of: ${[...TEAM_HUB_STATUSES].join(', ')}.` });
+          return;
+        }
+        const now = new Date().toISOString();
+        const current = readTeamHubSessionList().sessions;
+        const existing = current.find(session => session.id === id) || null;
+        if (status === 'left') {
+          writeTeamHubSessions(current.filter(session => session.id !== id));
+          appendTeamHubLog({ id: makeLogId('presence'), ts: now, kind: 'hub-presence', session: id, status: 'left', source: 'team-hub' });
+          sendJson(response, 200, { ok: true, left: true, session: { id, status: 'left' }, teamHub: readTeamHub(sortedDiscoveredApps()) });
+          return;
+        }
+        const session = {
+          id,
+          label: cleanHubLine(body.label || existing?.label || id, 80) || id,
+          role: cleanHubLine(body.role || existing?.role || '', 60),
+          status,
+          summary: cleanHubText(body.summary ?? existing?.summary ?? '', 240),
+          updatedAt: now
+        };
+        const next = [session, ...current.filter(item => item.id !== id)].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+        writeTeamHubSessions(next);
+        appendTeamHubLog({ id: makeLogId('presence'), ts: now, kind: 'hub-presence', session: id, label: session.label, role: session.role, status: session.status, summary: session.summary, source: 'team-hub' });
+        const hub = readTeamHub(sortedDiscoveredApps());
+        sendJson(response, 200, { ok: true, session: hub.sessions.find(item => item.id === id) || { ...session, active: true, stale: false }, teamHub: hub });
+        return;
+      }
+      sendJson(response, 400, { error: 'Supported types are note and presence.' });
+    } catch (error) {
+      sendJson(response, error.status || 500, { error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (pathname === '/api/fix-requests') {
+    if (request.method === 'GET') {
+      sendJson(response, 200, readFixRequestsState());
+      return;
+    }
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { error: 'method not allowed' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(request, 30000);
+      const result = applyFixRequestAction(fixRequestsFilePath(), body.action || body.type || '', body);
+      const entry = postFixRequestFeedNote(result.feed, result.action, result.request);
+      const state = readFixRequestsState();
+      sendJson(response, result.action === 'add' ? 201 : 200, {
+        ok: true,
+        action: result.action,
+        request: result.request,
+        entry,
+        fixRequests: state,
+        teamHub: readTeamHub(sortedDiscoveredApps())
+      });
+    } catch (error) {
+      sendJson(response, error.status || 500, { error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (pathname === '/api/fix-request-inbox') {
+    if (request.method === 'GET') {
+      sendJson(response, 200, readFixRequestInboxState());
+      return;
+    }
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { error: 'method not allowed' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(request, 10000);
+      const action = String(body?.action || body?.type || '').trim().toLowerCase();
+      if (action !== 'mark-read') {
+        sendJson(response, 400, { error: 'Supported action is mark-read.' });
+        return;
+      }
+      const { entries } = readFixRequestInboxData();
+      const requestedLastKey = typeof body?.lastKey === 'string' ? body.lastKey : '';
+      let lastKey = '';
+      if (requestedLastKey) {
+        if (!entries.some(item => item.key === requestedLastKey)) {
+          sendJson(response, 409, { error: 'The inbox changed. Refresh and try again.' });
+          return;
+        }
+        lastKey = requestedLastKey;
+      } else {
+        lastKey = entries.length ? entries[entries.length - 1].key : '';
+      }
+      if (lastKey) {
+        writeJsonAtomic(fixRequestInboxReadPath(), {
+          schema: 2,
+          lastKey,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      sendJson(response, 200, { ok: true, fixRequestInbox: readFixRequestInboxState() });
     } catch (error) {
       sendJson(response, error.status || 500, { error: String(error?.message || error) });
     }
@@ -1144,7 +1709,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (pathname === '/api/health') {
-    sendJson(response, 200, { ok: true, service: 'agent-roundtable', root: ROOT, pollMs: POLL_MS, logFile: `test-results/<app>/roundtable/${LOG_FILE}`, trackerFile: `test-results/<app>/roundtable/${TRACKER_FILE}` });
+    sendJson(response, 200, { ok: true, service: 'agent-roundtable', root: ROOT, pollMs: POLL_MS, fixRequestWatcher: Boolean(fixRequestWatcher), logFile: `test-results/<app>/roundtable/${LOG_FILE}`, trackerFile: `test-results/<app>/roundtable/${TRACKER_FILE}` });
     return;
   }
   if (pathname === '/favicon.ico') {
@@ -1156,13 +1721,46 @@ const server = createServer(async (request, response) => {
 });
 
 server.on('error', error => {
+  stopFixRequestWatcher();
   console.error(`Round-table server could not start: ${error.message}`);
   process.exit(1);
 });
+server.on('close', stopFixRequestWatcher);
+
+let roundtableShuttingDown = false;
+const shutdown = () => {
+  if (roundtableShuttingDown) return;
+  roundtableShuttingDown = true;
+  stopFixRequestWatcher();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+if (process.env.ROUNDTABLE_PARENT_PIPE === '1') {
+  // Started by the local app shelf: stop when the shelf closes this pipe or exits.
+  process.stdin.resume();
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
+  process.stdin.on('error', shutdown);
+}
 
 server.listen(PORT, HOST, () => {
+  const watcher = startFixRequestWatcher({
+    log: (...args) => console.log(...args),
+    warn: (...args) => console.log(...args),
+    source: 'server'
+  });
+  if (watcher.ok) {
+    fixRequestWatcher = watcher;
+  }
   console.log(`Agent round table on http://${HOST}:${PORT}/agent-roundtable.html`);
   console.log(`Watching local folders under ${join(ROOT, 'test-results')}`);
   console.log(`Open agent-roundtable.html directly, or use the URL above. Polling every ${POLL_MS} ms.`);
   console.log(`Live log: test-results/<app>/roundtable/${LOG_FILE} (append-only JSON Lines)`);
+  if (watcher.ok) {
+    console.log(`Fix-request watcher: on (new events print here; inbox: test-results/team-hub/roundtable/${FIX_REQUEST_INBOX_FILE}; run node tools/team-hub.mjs inbox)`);
+  } else {
+    console.log(`Fix-request watcher: not started (${watcher.reason}${watcher.owner?.pid ? `, PID ${watcher.owner.pid}` : ''})`);
+  }
 });

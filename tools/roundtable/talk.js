@@ -16,9 +16,13 @@
     const unique = [];
     (Array.isArray(list) ? list : []).forEach((message, order) => {
       if (!message || typeof message.text !== 'string') return;
-      const key = `${message.projectId || ''}|${message.text.toLowerCase().replace(/[’']/g, "'").replace(/[^a-z0-9]+/g, ' ').trim()}`;
-      if (!key || seen.has(key)) return;
-      seen.add(key);
+      // The server merges same-text copies of one message. Keep every distinct
+      // message id so repeated check-ins at later times stay in the feed.
+      const key = message.id ? `${message.projectId || ''}|${message.id}` : '';
+      if (key) {
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
       unique.push({ message, order });
     });
     const timeOf = message => {

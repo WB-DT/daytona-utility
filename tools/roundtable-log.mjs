@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Append one running update to a round-table live log.
 // Usage: node tools/roundtable-log.mjs --app performance-review --agent runner --text "Checking the archive scroll."
-import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCREENSHOT_SLOTS, isSafeAppId, normalizeScreenshots, screenshotRuleText } from './roundtable-media.mjs';
@@ -19,7 +19,8 @@ Append a running update to test-results/<app-id>/roundtable/${LOG_FILE}.
 Options:
   --app <id>       App folder under test-results (required)
   --text <text>    Update text (required, or pass --text - to read stdin)
-  --agent <id>     runner (default), buffy, table, newbie, power, chaos, a11y, mobile or debug
+  --agent <id>     runner (default), buffy, table, newbie, power, chaos, a11y, mobile, debug,
+                   or a bot id declared in the app's roundtable/bots.json
   --kind <kind>    update (default), progress or talk
   --path <path>    Optional local file path attached to the log line
   --before <path>  Optional before screenshot under roundtable/screenshots/ (e.g. screenshots/name-before.png)
@@ -92,7 +93,21 @@ async function main() {
     usage(1);
   }
   const agent = String(args.agent || 'runner').toLowerCase();
-  if (!SPEAKERS.has(agent)) {
+  const botIds = new Set();
+  try {
+    const botsPath = join(appDir, 'roundtable', 'bots.json');
+    if (existsSync(botsPath)) {
+      const parsed = JSON.parse(readFileSync(botsPath, 'utf8'));
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.bots) ? parsed.bots : []);
+      for (const item of list) {
+        const id = String(item?.id || '').trim().toLowerCase();
+        if (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(id)) botIds.add(id);
+      }
+    }
+  } catch {
+    // A malformed bots.json only removes the extra bot speakers; core speakers still work.
+  }
+  if (!SPEAKERS.has(agent) && !botIds.has(agent)) {
     console.error(`Unknown agent: ${agent}`);
     process.exit(1);
   }

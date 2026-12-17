@@ -93,7 +93,7 @@
       const x = left + band * (index + 0.5);
       svg.append(svgNode('text', {
         x, y: height - 11, 'text-anchor': 'middle',
-        style: row.key === today ? 'fill:#122B33' : ''
+        style: row.key === today ? 'fill:#17352D' : ''
       }, String(row.day)));
     });
   }
@@ -251,7 +251,7 @@
     });
     svg.append(svgNode('text', {
       x: center, y: center + 4, 'text-anchor': 'middle',
-      style: 'font-family:var(--display);font-size:32px;fill:#122B33;font-weight:700'
+      style: 'font-family:var(--display);font-size:32px;fill:#17352D;font-weight:700'
     }, formatCount(totals.activity)));
     svg.append(svgNode('text', {
       x: center, y: center + 24, 'text-anchor': 'middle', style: 'font-size:21px;letter-spacing:.05em'

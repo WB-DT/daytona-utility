@@ -11,5 +11,9 @@
   RT.updateSeats(null);
   RT.renderTracker();
   RT.renderAppStats();
+  RT.initTeamHub();
+  RT.initBotCrew();
+  RT.initFixRequests();
+  RT.initWatcherInbox();
   RT.startPolling();
 })(window.RoundTable);

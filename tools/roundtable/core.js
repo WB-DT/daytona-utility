@@ -17,6 +17,7 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const INITIAL_WINDOW = 4;
   const ARCHIVE_PAGE = 4;
+  const LIVE_FRESH_MS = 10 * 60 * 1000;
   const SPEAKER_NAMES = { table: 'Table', runner: 'Runner', buffy: 'Buffy' };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const TRACKER_METRICS = [
@@ -43,6 +44,7 @@
     override: null,
     bubbleAgent: null,
     tracker: { schema: 1, currency: 'USD', days: {} },
+    botNames: {},
     trackerRenderSignature: '',
     trackerMonth: monthKeyLocal(),
     trackerDay: '',
@@ -158,6 +160,14 @@
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
 
+  function liveUpdateFresh(live, windowMs = LIVE_FRESH_MS) {
+    if (!live || !live.ts) return false;
+    const ts = Date.parse(live.ts);
+    if (!Number.isFinite(ts)) return false;
+    const age = Date.now() - ts;
+    return age >= -5000 && age <= windowMs;
+  }
+
   function clockTime(iso) {
     if (!iso) return '';
     const date = new Date(iso);
@@ -166,7 +176,7 @@
   }
 
   function agentName(id) {
-    return AGENT_BY_ID.get(id)?.name || SPEAKER_NAMES[id] || 'Team';
+    return AGENT_BY_ID.get(id)?.name || SPEAKER_NAMES[id] || state.botNames[id] || 'Team';
   }
 
   function agentInitial(id) {
@@ -268,9 +278,9 @@
   }
 
   Object.assign(RT, {
-    AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE,
+    AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
-    clamp, relativeTime, clockTime, agentName, agentInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
+    clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
     setText, setAttr, setClass
   });
 })(window.RoundTable = window.RoundTable || {});

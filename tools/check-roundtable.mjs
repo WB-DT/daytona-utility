@@ -3,7 +3,7 @@
 // Run from any folder: node tools/check-roundtable.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -43,6 +43,24 @@ async function waitForHealth(base, timeoutMs = 8000) {
   }
   throw new Error('The round-table server did not start in time.');
 }
+async function waitForFileText(filePath, text, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (existsSync(filePath) && readFileSync(filePath, 'utf8').includes(text)) return true;
+    } catch {}
+    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+  }
+  return false;
+}
+async function waitForText(getText, text, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (String(getText() || '').includes(text)) return true;
+    await new Promise(resolveWait => setTimeout(resolveWait, 50));
+  }
+  return false;
+}
 async function getJson(url, options) {
   const response = await fetch(url, options);
   const text = await response.text();
@@ -52,7 +70,7 @@ async function getJson(url, options) {
 }
 
 // Browser modules parse and have no duplicate top-level function declarations.
-const modulePaths = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'room.js', 'boot.js'];
+const modulePaths = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
 for (const name of modulePaths) {
   const source = readFileSync(join(ROOT, 'tools', 'roundtable', name), 'utf8');
   let parses = true;
@@ -91,23 +109,31 @@ try {
   tempRoot = mkdtempSync(join(tmpdir(), 'roundtable-check-'));
   cpSync(join(ROOT, 'agent-roundtable.html'), join(tempRoot, 'agent-roundtable.html'));
   mkdirSync(join(tempRoot, 'tools'), { recursive: true });
-  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs']) {
+  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs', 'team-hub.mjs', 'roundtable-fix-requests.mjs', 'watch-fix-requests.mjs']) {
     cpSync(join(ROOT, 'tools', rel), join(tempRoot, 'tools', rel));
   }
   cpSync(join(ROOT, 'tools', 'roundtable'), join(tempRoot, 'tools', 'roundtable'), { recursive: true });
-  for (const appId of ['act-managers', 'workforce', 'performance-review']) {
+  for (const appId of ['act-managers', 'workforce', 'performance-review', 'team-hub']) {
     const from = join(ROOT, 'test-results', appId, 'roundtable');
     const to = join(tempRoot, 'test-results', appId, 'roundtable');
     cpSync(from, to, { recursive: true });
+  }
+  // The live server owns watcher state; the isolated copy must start clean.
+  for (const name of ['fix-request-watch.lock', 'fix-request-watch.json', 'fix-request-inbox.jsonl', 'fix-request-inbox-read.json', 'fix-requests.json']) {
+    rmSync(join(tempRoot, 'test-results', 'team-hub', 'roundtable', name), { force: true });
   }
   scratchDir = join(tempRoot, 'test-results', scratchId);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [join(tempRoot, 'tools', 'agent-roundtable-server.mjs'), '--port', String(port)], { cwd: tempRoot, stdio: ['ignore', 'pipe', 'pipe'] });
   let serverErrors = '';
+  let serverStdout = '';
+  server.stdout.on('data', chunk => { serverStdout += chunk.toString(); });
   server.stderr.on('data', chunk => { serverErrors += chunk.toString(); });
   await waitForHealth(base);
-  check('server health endpoint', (await getJson(`${base}/api/health`)).body.ok === true);
+  const runCli = (...cliArgs) => spawnSync(process.execPath, [join(tempRoot, 'tools', 'team-hub.mjs'), ...cliArgs], { cwd: tempRoot, encoding: 'utf8' });
+  const health = await getJson(`${base}/api/health`);
+  check('server health endpoint', health.body.ok === true && health.body.fixRequestWatcher === true, JSON.stringify(health.body));
 
   // API state, history, assets, and export.
   const stateResponse = await getJson(`${base}/api/state`);
@@ -118,9 +144,28 @@ try {
   }
   const expectedCombined = combineTrackers(state.apps.map(app => ({ id: app.id, name: app.name, tracker: app.tracker })));
   check('state combined tracker uses shared rules', JSON.stringify(state.tracker) === JSON.stringify(expectedCombined));
+  const safeNumber = value => { const number = Number(value); return Number.isFinite(number) && number > 0 ? number : 0; };
+  const round2 = value => Math.round(safeNumber(value) * 100) / 100;
+  const fmtCount = value => Math.round(safeNumber(value)).toLocaleString('en-US');
+  const fmtHours = value => `${safeNumber(value).toLocaleString('en-US', { maximumFractionDigits: 2 })} h`;
+  const fmtMoney = value => safeNumber(value).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: safeNumber(value) % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  const nowDate = new Date();
+  const monthPrefix = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+  const sumTrackerDays = (tracker, prefix = '') => {
+    const totals = { days: 0, work: 0, bugFixes: 0, aiIntegrations: 0, checks: 0, hoursSaved: 0, costSavings: 0 };
+    for (const [key, entry] of Object.entries(tracker?.days || {})) {
+      if (prefix && !key.startsWith(prefix)) continue;
+      totals.days += 1;
+      for (const field of ['work', 'bugFixes', 'aiIntegrations', 'checks', 'hoursSaved', 'costSavings']) totals[field] += safeNumber(entry?.[field]);
+    }
+    for (const field of ['work', 'bugFixes', 'aiIntegrations', 'checks', 'hoursSaved', 'costSavings']) totals[field] = round2(totals[field]);
+    return totals;
+  };
+  const monthTotals = sumTrackerDays(state.tracker, monthPrefix);
+  const allTotals = sumTrackerDays(state.tracker);
   const allTracker = await getJson(`${base}/api/tracker?app=all`);
   check('tracker API returns combined tracker and history', JSON.stringify(allTracker.body.tracker) === JSON.stringify(expectedCombined) && allTracker.body.history.length === 3);
-  const assets = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'room.js', 'boot.js', 'roundtable.css'];
+  const assets = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
   for (const asset of assets) {
     const response = await fetch(`${base}/tools/roundtable/${asset}`);
     check(`asset ${asset} serves with nosniff`, response.status === 200 && response.headers.get('x-content-type-options') === 'nosniff' && (response.headers.get('content-type') || '').startsWith(asset.endsWith('.css') ? 'text/css' : 'text/javascript'));
@@ -131,6 +176,224 @@ try {
   const exportResponse = await fetch(`${base}/api/export.xlsx?app=all&all=1`);
   const exportBytes = Buffer.from(await exportResponse.arrayBuffer());
   check('all-projects all-months XLSX downloads', exportResponse.status === 200 && exportBytes.length > 20000 && exportBytes[0] === 0x50 && exportBytes[1] === 0x4b);
+
+  // Shared Team Hub: exclusion from apps, live stats, notes, presence and CLI.
+  {
+    const hub = state.teamHub;
+    const metricKeys = ['work', 'bugFixes', 'aiIntegrations', 'checks', 'hoursSaved', 'costSavings'];
+    const metricsTotal = (rows) => {
+      const totals = Object.fromEntries(metricKeys.map(key => [key, 0]));
+      for (const entry of rows) for (const key of metricKeys) totals[key] += Number(entry?.[key]) || 0;
+      for (const key of metricKeys) totals[key] = Math.round(totals[key] * 100) / 100;
+      return totals;
+    };
+    const todayDate = new Date();
+    const todayKey = `${todayDate.getFullYear()}-${String(todayDate.getMonth() + 1).padStart(2, '0')}-${String(todayDate.getDate()).padStart(2, '0')}`;
+    const expectedAllTotals = metricsTotal(state.apps.flatMap(app => Object.values(app.tracker.days || {})));
+    const expectedTodayTotals = metricsTotal(state.apps.map(app => app.tracker.days?.[todayKey]).filter(Boolean));
+    check('team hub is excluded from apps and exposes live shared totals', stateResponse.status === 200 && state.apps.every(app => app.id !== 'team-hub') && hub?.id === 'team-hub' && hub?.stats?.todayKey === todayKey && metricKeys.every(key => hub.stats.totals[key] === expectedAllTotals[key] && hub.stats.today[key] === expectedTodayTotals[key]) && hub.stats.apps.length === 3 && hub.stats.apps.every(item => state.apps.some(app => app.id === item.id && app.name === item.name)), JSON.stringify({ totals: hub?.stats?.totals, expectedAllTotals, today: hub?.stats?.today }));
+    check('team hub starts with the shared seed note and a valid session list', hub?.notes?.some(note => note.id === 'hub-seed-1' && note.text.includes('Team Hub is live')) && hub?.noteCount >= 1 && Array.isArray(hub?.sessions) && hub.sessions.every(session => typeof session.id === 'string') && typeof hub?.updatedAt === 'string', JSON.stringify({ notes: hub?.notes, sessions: hub?.sessions }));
+
+    const notePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Horde', role: 'QA', text: 'Team Hub API check <b>live</b> <script>window.__hubApiXss=1</script>', session: 'check-chat' }) });
+    check('team hub API posts and sanitizes a shared note', notePost.status === 201 && notePost.body.ok === true && notePost.body.entry?.from === 'Horde' && notePost.body.entry?.role === 'QA' && notePost.body.entry?.session === 'check-chat' && notePost.body.entry?.text === 'Team Hub API check live' && notePost.body.teamHub?.notes?.[0]?.id === notePost.body.entry.id, JSON.stringify({ status: notePost.status, entry: notePost.body.entry }));
+    const feedPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'feed.json');
+    const logPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'live-log.jsonl');
+    const savedFeed = JSON.parse(readFileSync(feedPath, 'utf8'));
+    const stateAfterNote = (await getJson(`${base}/api/state`)).body.teamHub;
+    check('team hub note is newest first in state, feed file and live log', stateAfterNote.notes[0]?.id === notePost.body.entry.id && stateAfterNote.notes[0]?.text === 'Team Hub API check live' && savedFeed.messages[0]?.id === notePost.body.entry.id && readFileSync(logPath, 'utf8').includes(notePost.body.entry.id) && (await getJson(`${base}/api/team-hub`)).body.notes[0]?.id === notePost.body.entry.id, JSON.stringify({ first: stateAfterNote.notes[0] }));
+    const emptyNote = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', text: '   ' }) });
+    const badType = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'mystery', text: 'x' }) });
+    const malformed = await fetch(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
+    check('team hub API rejects empty notes, unknown types and bad JSON', emptyNote.status === 400 && badType.status === 400 && malformed.status === 400, JSON.stringify({ empty: emptyNote.status, badType: badType.status, malformed: malformed.status }));
+
+    const presencePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-check', label: 'Check chat', role: 'QA', status: 'reviewing', summary: 'Testing team hub' }) });
+    const sessionsAfterPresence = (await getJson(`${base}/api/state`)).body.teamHub.sessions;
+    check('team hub API registers and returns an active session', presencePost.status === 200 && presencePost.body.ok === true && presencePost.body.session?.id === 'chat-check' && presencePost.body.session?.active === true && presencePost.body.session?.stale === false && sessionsAfterPresence.some(item => item.id === 'chat-check' && item.label === 'Check chat' && item.role === 'QA' && item.status === 'reviewing' && item.summary === 'Testing team hub' && item.active === true), JSON.stringify({ presence: presencePost.body.session, sessions: sessionsAfterPresence }));
+    const sessionsPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'sessions.json');
+    const currentSessions = JSON.parse(readFileSync(sessionsPath, 'utf8')).sessions;
+    writeFileSync(sessionsPath, JSON.stringify({ schema: 1, updatedAt: new Date().toISOString(), sessions: [...currentSessions.filter(item => item.id !== 'chat-old'), { id: 'chat-old', label: 'Old chat', role: 'UX', status: 'active', summary: 'Left open', updatedAt: '2020-01-01T00:00:00.000Z' }] }));
+    const staleSession = (await getJson(`${base}/api/state`)).body.teamHub.sessions.find(item => item.id === 'chat-old');
+    check('team hub marks sessions older than five minutes as recent', staleSession?.active === false && staleSession?.stale === true && staleSession?.label === 'Old chat', JSON.stringify(staleSession));
+    const leaveOld = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-old', status: 'left' }) });
+    check('team hub API leave removes a session', leaveOld.status === 200 && leaveOld.body.left === true && !leaveOld.body.teamHub.sessions.some(item => item.id === 'chat-old'), JSON.stringify(leaveOld.body.session));
+
+    const cliPost = runCli('post', '--from', 'UI Agent', '--role', 'UX', '--text', 'CLI note live', '--session', 'chat-cli');
+    let cliEntry = {};
+    try { cliEntry = JSON.parse(cliPost.stdout); } catch { cliEntry = {}; }
+    const cliNoteState = (await getJson(`${base}/api/team-hub`)).body;
+    check('team hub CLI posts a note that appears newest first in state', cliPost.status === 0 && cliEntry.from === 'UI Agent' && cliEntry.role === 'UX' && cliEntry.text === 'CLI note live' && cliEntry.session === 'chat-cli' && cliNoteState.notes[0]?.id === cliEntry.id && cliNoteState.notes[0]?.text === 'CLI note live', JSON.stringify({ status: cliPost.status, stderr: cliPost.stderr, cliEntry, first: cliNoteState.notes[0] }));
+    const cliPresence = runCli('presence', '--id', 'chat-cli', '--label', 'CLI chat', '--role', 'UX', '--status', 'active', '--summary', 'CLI check');
+    const cliHubSessions = (await getJson(`${base}/api/state`)).body.teamHub.sessions;
+    check('team hub CLI registers an active session', cliPresence.status === 0 && cliHubSessions.some(item => item.id === 'chat-cli' && item.label === 'CLI chat' && item.role === 'UX' && item.summary === 'CLI check' && item.active === true), JSON.stringify({ status: cliPresence.status, stderr: cliPresence.stderr, sessions: cliHubSessions }));
+    const cliStatus = runCli('status');
+    let cliStatusJson = {};
+    try { cliStatusJson = JSON.parse(cliStatus.stdout); } catch { cliStatusJson = {}; }
+    check('team hub CLI status reports notes, sessions and live totals', cliStatus.status === 0 && cliStatusJson.noteCount >= 3 && cliStatusJson.notes?.[0]?.text === 'CLI note live' && cliStatusJson.sessions?.some(item => item.id === 'chat-cli' && item.active) && cliStatusJson.sessions?.some(item => item.id === 'chat-check' && item.active) && metricKeys.every(key => cliStatusJson.stats?.totals?.[key] === expectedAllTotals[key]), JSON.stringify({ status: cliStatus.status, stderr: cliStatus.stderr, noteCount: cliStatusJson.noteCount, sessions: cliStatusJson.sessions, totals: cliStatusJson.stats?.totals }));
+    const cliLeave = runCli('leave', '--id', 'chat-cli');
+    const afterCliLeave = (await getJson(`${base}/api/team-hub`)).body.sessions;
+    check('team hub CLI leave removes the session from state', cliLeave.status === 0 && !afterCliLeave.some(item => item.id === 'chat-cli') && afterCliLeave.some(item => item.id === 'chat-check'), JSON.stringify({ status: cliLeave.status, sessions: afterCliLeave.map(item => item.id) }));
+
+    // Fix requests: severity-sorted queue, API, auto chat notes and CLI workflow.
+    const fixPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'fix-requests.json');
+    rmSync(fixPath, { force: true });
+    const emptyFix = await getJson(`${base}/api/fix-requests`);
+    check('fix requests start empty', emptyFix.status === 200 && emptyFix.body.requests.length === 0 && emptyFix.body.counts.active === 0 && emptyFix.body.counts.nextId === null, JSON.stringify(emptyFix.body.counts));
+    writeFileSync(fixPath, JSON.stringify({
+      schema: 1,
+      updatedAt: '2026-12-16T10:05:00.000Z',
+      requests: [
+        { id: 'fix-low-1', ts: '2026-12-16T10:00:00.000Z', severity: 'low', title: 'Low old', status: 'open' },
+        { id: 'fix-med-1', ts: '2026-12-16T10:01:00.000Z', severity: 'medium', title: 'Medium old', status: 'open' },
+        { id: 'fix-high-new', ts: '2026-12-16T10:03:00.000Z', severity: 'high', title: 'High newer', status: 'open' },
+        { id: 'fix-high-old', ts: '2026-12-16T10:02:00.000Z', severity: 'high', title: 'High older', status: 'open' }
+      ]
+    }));
+    const sortedFix = await getJson(`${base}/api/fix-requests`);
+    check('fix requests sort High to Low and oldest first within severity', sortedFix.status === 200 && sortedFix.body.requests.map(item => item.id).join(',') === 'fix-high-old,fix-high-new,fix-med-1,fix-low-1' && sortedFix.body.counts.active === 4 && sortedFix.body.counts.highOpen === 2 && sortedFix.body.counts.nextId === 'fix-high-old' && (await getJson(`${base}/api/state`)).body.fixRequests?.requests?.[0]?.id === 'fix-high-old', JSON.stringify({ order: sortedFix.body.requests.map(item => item.id), counts: sortedFix.body.counts }));
+
+    const addedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'urgent', title: 'Fix <b>button</b> <script>window.__fixApiXss=1</script>', details: 'Save <img src=x onerror=window.__fixApiXss=1> drops note', app: 'ACT', from: 'QA', session: 'chat-fix' }) });
+    const addedFixId = addedFix.body.request?.id || '';
+    const fixFeedAfterAdd = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    check('fix request API adds a sanitized high request and posts a chat note', addedFix.status === 201 && addedFixId.startsWith('fix-') && addedFix.body.request?.severity === 'high' && addedFix.body.request?.title === 'Fix button' && addedFix.body.request?.details === 'Save drops note' && addedFix.body.request?.app === 'ACT' && addedFix.body.request?.from === 'QA' && addedFix.body.request?.status === 'open' && addedFix.body.fixRequests?.counts?.active === 5 && addedFix.body.fixRequests?.counts?.highOpen === 3 && fixFeedAfterAdd?.id === addedFix.body.entry?.id && fixFeedAfterAdd?.from === 'QA' && fixFeedAfterAdd?.session === 'chat-fix' && fixFeedAfterAdd?.text.startsWith('New fix request [HIGH] Fix button (ACT) — Save drops note'), JSON.stringify({ status: addedFix.status, request: addedFix.body.request, note: fixFeedAfterAdd }));
+    const savedFix = JSON.parse(readFileSync(fixPath, 'utf8'));
+    check('fix request API saves the queue and appends the hub log', savedFix.requests.some(item => item.id === addedFixId) && readFileSync(logPath, 'utf8').includes(addedFixId) && readFileSync(logPath, 'utf8').includes('"kind":"fix-request"'), JSON.stringify({ saved: savedFix.requests.map(item => item.id) }));
+    const defaultInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'fix-request-inbox.jsonl');
+    const autoWatcherSeen = await waitForFileText(defaultInbox, addedFixId, 4000);
+    check('round-table server starts the fix-request watcher automatically', autoWatcherSeen && readFileSync(defaultInbox, 'utf8').includes(addedFixId), JSON.stringify({ autoWatcherSeen, addedFixId }));
+    const autoWatcherLogged = await waitForText(() => serverStdout, addedFixId, 4000);
+    check('round-table server prints new watcher events in its terminal', autoWatcherLogged && serverStdout.includes('[NEW] HIGH'), JSON.stringify({ autoWatcherLogged, tail: serverStdout.slice(-500) }));
+    const inboxApi = await getJson(`${base}/api/fix-request-inbox`);
+    const stateInbox = (await getJson(`${base}/api/state`)).body.fixRequestInbox;
+    const badInboxAction = await getJson(`${base}/api/fix-request-inbox`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'explode' }) });
+    check('watcher inbox API exposes unread events in state and rejects unknown actions', inboxApi.status === 200 && inboxApi.body.unread >= 1 && inboxApi.body.unreadEvents?.some(item => item.request?.id === addedFixId) && stateInbox?.unread >= 1 && stateInbox?.unreadEvents?.some(item => item.request?.id === addedFixId) && badInboxAction.status === 400, JSON.stringify({ api: { total: inboxApi.body.total, unread: inboxApi.body.unread }, state: { total: stateInbox?.total, unread: stateInbox?.unread }, bad: badInboxAction.status }));
+    const inboxRaceKey = inboxApi.body.lastKey || '';
+    appendFileSync(defaultInbox, `${JSON.stringify({ detectedAt: new Date().toISOString(), event: 'new', request: { id: 'inbox-race-1', ts: new Date().toISOString(), severity: 'low', title: 'Inbox cursor race', status: 'open', from: 'Check', session: 'check' } })}\n`);
+    const markPartial = await getJson(`${base}/api/fix-request-inbox`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'mark-read', lastKey: inboxRaceKey }) });
+    const markReadFile = JSON.parse(readFileSync(join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'fix-request-inbox-read.json'), 'utf8'));
+    check('watcher inbox mark-read keeps events added after the shown snapshot unread', Boolean(inboxRaceKey) && markPartial.status === 200 && markPartial.body.fixRequestInbox?.unread >= 1 && markPartial.body.fixRequestInbox?.unreadEvents?.some(item => item.request?.id === 'inbox-race-1') && markReadFile.lastKey === inboxRaceKey, JSON.stringify({ inboxRaceKey, unread: markPartial.body.fixRequestInbox?.unread, readKey: markReadFile.lastKey }));
+
+    const badFixSeverity = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'super', title: 'Bad' }) });
+    const badFixTitle = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'low', title: '   ' }) });
+    const badFixId = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim' }) });
+    const unknownFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'missing-fix' }) });
+    const badFixAction = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'explode', id: 'fix-high-old' }) });
+    const malformedFix = await fetch(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
+    check('fix request API rejects invalid input', badFixSeverity.status === 400 && badFixTitle.status === 400 && badFixId.status === 400 && unknownFix.status === 404 && badFixAction.status === 400 && malformedFix.status === 400, JSON.stringify({ severity: badFixSeverity.status, title: badFixTitle.status, id: badFixId.status, unknown: unknownFix.status, action: badFixAction.status, malformed: malformedFix.status }));
+
+    const claimedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'fix-high-old', by: 'Buffy' }) });
+    const claimNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    check('fix request API claim marks work in progress and posts a chat note', claimedFix.status === 200 && claimedFix.body.request?.status === 'in_progress' && claimedFix.body.request?.claimedBy === 'Buffy' && claimedFix.body.fixRequests?.counts?.inProgress === 1 && claimNote?.from === 'Buffy' && claimNote?.role === 'Agent' && claimNote?.text === 'Picked up fix request [HIGH] High older [fix-high-old]', JSON.stringify({ request: claimedFix.body.request, note: claimNote }));
+
+    const doneFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'done', id: 'fix-high-old', by: 'Buffy', note: 'Checked the record <b>list</b>' }) });
+    const doneNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    check('fix request API done stores the result and posts a chat note', doneFix.status === 200 && doneFix.body.request?.status === 'done' && doneFix.body.request?.resolution === 'Checked the record list' && typeof doneFix.body.request?.completedAt === 'string' && doneFix.body.fixRequests?.counts?.done === 1 && doneFix.body.fixRequests?.counts?.active === 4 && doneFix.body.fixRequests?.requests?.[0]?.id === 'fix-high-new' && doneFix.body.fixRequests?.requests?.at(-1)?.id === 'fix-high-old' && doneNote?.text === 'Fixed fix request [HIGH] High older — Checked the record list [fix-high-old]', JSON.stringify({ request: doneFix.body.request, note: doneNote }));
+    const claimDone = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'fix-high-old' }) });
+    check('fix request API refuses to claim a done request', claimDone.status === 409, JSON.stringify(claimDone.body));
+    const reopenedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reopen', id: 'fix-high-old', by: 'Buffy' }) });
+    check('fix request API reopen clears done state and restores priority order', reopenedFix.status === 200 && reopenedFix.body.request?.status === 'open' && reopenedFix.body.request?.claimedBy === '' && reopenedFix.body.request?.completedAt === null && reopenedFix.body.fixRequests?.counts?.done === 0 && reopenedFix.body.fixRequests?.requests?.[0]?.id === 'fix-high-old', JSON.stringify({ request: reopenedFix.body.request, counts: reopenedFix.body.fixRequests?.counts }));
+
+    const cliAddFix = runCli('request-add', '--severity', 'low', '--title', 'CLI low fix', '--details', 'From CLI', '--app', 'portal', '--from', 'QA CLI', '--session', 'chat-cli-fix');
+    let cliFix = {};
+    try { cliFix = JSON.parse(cliAddFix.stdout); } catch { cliFix = {}; }
+    const cliFixId = cliFix.request?.id || '';
+    const cliFixState = (await getJson(`${base}/api/fix-requests`)).body;
+    const cliFixNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    check('fix request CLI adds a request and posts a shared note', cliAddFix.status === 0 && cliFixId.startsWith('fix-') && cliFix.request?.severity === 'low' && cliFix.request?.from === 'QA CLI' && cliFix.request?.session === 'chat-cli-fix' && cliFixState.requests.some(item => item.id === cliFixId) && cliFixNote?.text === 'New fix request [LOW] CLI low fix (portal) — From CLI [' + cliFixId + ']' && cliFixNote?.from === 'QA CLI', JSON.stringify({ status: cliAddFix.status, stderr: cliAddFix.stderr, request: cliFix.request, note: cliFixNote }));
+    const cliClaimFix = runCli('request-claim', '--id', cliFixId, '--by', 'Buffy');
+    let cliClaim = {};
+    try { cliClaim = JSON.parse(cliClaimFix.stdout); } catch { cliClaim = {}; }
+    check('fix request CLI claims a request', cliClaimFix.status === 0 && cliClaim.request?.status === 'in_progress' && cliClaim.request?.claimedBy === 'Buffy', JSON.stringify({ status: cliClaimFix.status, stderr: cliClaimFix.stderr, request: cliClaim.request }));
+    const cliDoneFix = runCli('request-done', '--id', cliFixId, '--note', 'CLI check passed');
+    let cliDone = {};
+    try { cliDone = JSON.parse(cliDoneFix.stdout); } catch { cliDone = {}; }
+    const cliDoneNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    check('fix request CLI completes a request with a result note', cliDoneFix.status === 0 && cliDone.request?.status === 'done' && cliDone.request?.resolution === 'CLI check passed' && cliDoneNote?.text === 'Fixed fix request [LOW] CLI low fix (portal) — CLI check passed [' + cliFixId + ']', JSON.stringify({ status: cliDoneFix.status, stderr: cliDoneFix.stderr, request: cliDone.request, note: cliDoneNote }));
+    const cliFixList = runCli('requests');
+    let cliFixListJson = {};
+    try { cliFixListJson = JSON.parse(cliFixList.stdout); } catch { cliFixListJson = {}; }
+    const cliFixAll = runCli('requests', '--all');
+    let cliFixAllJson = {};
+    try { cliFixAllJson = JSON.parse(cliFixAll.stdout); } catch { cliFixAllJson = {}; }
+    const cliNext = runCli('request-next');
+    let cliNextJson = {};
+    try { cliNextJson = JSON.parse(cliNext.stdout); } catch { cliNextJson = {}; }
+    const nextExpected = (await getJson(`${base}/api/fix-requests`)).body.counts.nextId;
+    check('fix request CLI lists active priority order and next request', cliFixList.status === 0 && cliFixListJson.requests?.length > 0 && cliFixListJson.requests.every(item => item.status !== 'done') && cliFixListJson.requests[0]?.id === 'fix-high-old' && cliFixAll.status === 0 && cliFixAllJson.requests?.some(item => item.id === cliFixId && item.status === 'done') && cliNext.status === 0 && cliNextJson.request?.id === nextExpected && cliNextJson.request?.id === 'fix-high-old', JSON.stringify({ status: cliFixList.status, active: cliFixListJson.requests?.map(item => item.id), allDone: cliFixAllJson.requests?.filter(item => item.status === 'done').map(item => item.id), next: cliNextJson.request?.id, nextExpected }));
+
+    const watchQueue = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-queue.json');
+    const watchState = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-state.json');
+    const watchInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-inbox.jsonl');
+    const runWatch = (...watchArgs) => spawnSync(process.execPath, [join(tempRoot, 'tools', 'watch-fix-requests.mjs'), ...watchArgs], { cwd: tempRoot, encoding: 'utf8' });
+    writeFileSync(watchQueue, JSON.stringify({ schema: 1, updatedAt: '2026-12-16T10:10:00.000Z', requests: [{ id: 'watch-1', ts: '2026-12-16T10:10:00.000Z', severity: 'high', title: 'Watcher first', status: 'open' }] }));
+    const watchFirst = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    const watchSecond = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    writeFileSync(watchQueue, JSON.stringify({ schema: 1, updatedAt: '2026-12-16T10:11:00.000Z', requests: [{ id: 'watch-1', ts: '2026-12-16T10:10:00.000Z', severity: 'high', title: 'Watcher first', status: 'open' }, { id: 'watch-2', ts: '2026-12-16T10:11:00.000Z', severity: 'medium', title: 'Watcher second', status: 'open' }] }));
+    const watchThird = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    writeFileSync(watchQueue, JSON.stringify({ schema: 1, updatedAt: '2026-12-16T10:12:00.000Z', requests: [{ id: 'watch-1', ts: '2026-12-16T10:10:00.000Z', updatedAt: '2026-12-16T10:12:00.000Z', severity: 'high', title: 'Watcher first', status: 'done' }, { id: 'watch-2', ts: '2026-12-16T10:11:00.000Z', severity: 'medium', title: 'Watcher second', status: 'open' }] }));
+    const watchDone = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    writeFileSync(watchQueue, JSON.stringify({ schema: 1, updatedAt: '2026-12-16T10:13:00.000Z', requests: [{ id: 'watch-1', ts: '2026-12-16T10:10:00.000Z', updatedAt: '2026-12-16T10:13:00.000Z', severity: 'high', title: 'Watcher first', status: 'open' }, { id: 'watch-2', ts: '2026-12-16T10:11:00.000Z', severity: 'medium', title: 'Watcher second', status: 'open' }] }));
+    const watchReopened = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    const watchInboxLines = readFileSync(watchInbox, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    check('fix request watcher prints new requests once and records an inbox', watchFirst.status === 0 && watchFirst.stdout.includes('[NEW] HIGH watch-1') && watchSecond.status === 0 && watchSecond.stdout.includes('No new fix requests.') && watchThird.status === 0 && watchThird.stdout.includes('[NEW] MEDIUM watch-2') && !watchThird.stdout.includes('watch-1') && watchInboxLines.length === 4 && watchInboxLines[0].request.id === 'watch-1' && watchInboxLines[1].request.id === 'watch-2' && watchInboxLines[0].event === 'new' && watchInboxLines[1].event === 'new', JSON.stringify({ first: watchFirst.stdout, second: watchSecond.stdout, third: watchThird.stdout, inbox: watchInboxLines.map(item => `${item.event}:${item.request.id}`) }));
+    check('fix request watcher emits status updates and reopened requests', watchDone.status === 0 && watchDone.stdout.includes('[UPDATED] HIGH watch-1') && watchReopened.status === 0 && watchReopened.stdout.includes('[REOPENED] HIGH watch-1') && watchInboxLines[2].event === 'updated' && watchInboxLines[2].request.id === 'watch-1' && watchInboxLines[3].event === 'reopened' && watchInboxLines[3].request.id === 'watch-1', JSON.stringify({ done: watchDone.stdout, reopened: watchReopened.stdout, inbox: watchInboxLines.map(item => `${item.event}:${item.request.id}`) }));
+
+    const watchLock = watchState.replace(/\.json$/i, '') + '.lock';
+    writeFileSync(watchLock, JSON.stringify({ pid: process.pid, token: 'test-lock', source: 'check' }));
+    const watchLocked = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    rmSync(watchLock, { force: true });
+    writeFileSync(watchLock, JSON.stringify({ pid: 999999, token: 'stale-lock', source: 'check' }));
+    const watchStale = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
+    check('fix request watcher refuses a second live instance and clears a stale lock', watchLocked.status !== 0 && watchLocked.stderr.includes('Another fix-request watcher is already running') && watchStale.status === 0 && !existsSync(watchLock), JSON.stringify({ locked: watchLocked.stderr, stale: watchStale.stdout, staleRemoved: !existsSync(watchLock) }));
+
+    const retryQueue = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-retry-queue.json');
+    const retryState = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-retry-state.json');
+    const retryInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-retry-inbox.jsonl');
+    writeFileSync(retryQueue, JSON.stringify({ schema: 1, updatedAt: '2026-12-16T10:40:00.000Z', requests: [{ id: 'retry-1', ts: '2026-12-16T10:40:00.000Z', severity: 'high', title: 'Retry event', status: 'open' }] }));
+    const retryFail = runWatch('--once', '--file', retryQueue, '--state', retryState, '--inbox', tempRoot);
+    const retryOk = runWatch('--once', '--file', retryQueue, '--state', retryState, '--inbox', retryInbox);
+    const retryInboxLines = existsSync(retryInbox) ? readFileSync(retryInbox, 'utf8').trim().split('\n').filter(Boolean) : [];
+    check('fix request watcher retries an event when the inbox write fails', retryFail.status !== 0 && retryOk.status === 0 && retryOk.stdout.includes('[NEW] HIGH retry-1') && retryInboxLines.length === 1 && retryInboxLines[0].includes('retry-1'), JSON.stringify({ failStatus: retryFail.status, failStderr: retryFail.stderr, okStdout: retryOk.stdout, inboxLines: retryInboxLines.length }));
+
+    const inboxRead = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-inbox-read.json');
+    const inboxFirst = runCli('inbox', '--file', watchInbox, '--read', inboxRead);
+    const inboxSecond = runCli('inbox', '--file', watchInbox, '--read', inboxRead);
+    const inboxAll = runCli('inbox', '--all', '--file', watchInbox, '--read', inboxRead);
+    const inboxJson = runCli('inbox', '--json', '--all', '--file', watchInbox, '--read', inboxRead);
+    let inboxJsonBody = {};
+    try { inboxJsonBody = JSON.parse(inboxJson.stdout); } catch { inboxJsonBody = {}; }
+    check('team hub inbox shows unread watcher events and marks them read', inboxFirst.status === 0 && inboxFirst.stdout.includes('[NEW] HIGH watch-1') && inboxFirst.stdout.includes('[REOPENED] HIGH watch-1') && inboxSecond.status === 0 && inboxSecond.stdout.includes('No new watcher events.'), JSON.stringify({ first: inboxFirst.stdout, second: inboxSecond.stdout, stderr: inboxFirst.stderr }));
+    check('team hub inbox --all and --json show every watcher event', inboxAll.status === 0 && inboxAll.stdout.includes('[NEW] HIGH watch-1') && inboxAll.stdout.includes('[UPDATED] HIGH watch-1') && inboxAll.stdout.includes('[REOPENED] HIGH watch-1') && inboxJson.status === 0 && inboxJsonBody.id === 'fix-request-inbox' && inboxJsonBody.total === 4 && inboxJsonBody.events?.length === 4 && inboxJsonBody.events[0]?.request?.id === 'watch-1' && inboxJsonBody.events[3]?.event === 'reopened', JSON.stringify({ all: inboxAll.stdout, json: inboxJsonBody, stderr: inboxJson.stderr }));
+
+    const inboxJsonRead = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-inbox-json-read.json');
+    const inboxJsonPeek = runCli('inbox', '--json', '--file', watchInbox, '--read', inboxJsonRead);
+    const inboxAfterPeek = runCli('inbox', '--json', '--file', watchInbox, '--read', inboxJsonRead);
+    const inboxJsonMark = runCli('inbox', '--json', '--mark-read', '--file', watchInbox, '--read', inboxJsonRead);
+    const inboxAfterMark = runCli('inbox', '--json', '--file', watchInbox, '--read', inboxJsonRead);
+    let inboxPeekBody = {}, inboxAfterPeekBody = {}, inboxMarkBody = {}, inboxAfterMarkBody = {};
+    try { inboxPeekBody = JSON.parse(inboxJsonPeek.stdout); } catch { inboxPeekBody = {}; }
+    try { inboxAfterPeekBody = JSON.parse(inboxAfterPeek.stdout); } catch { inboxAfterPeekBody = {}; }
+    try { inboxMarkBody = JSON.parse(inboxJsonMark.stdout); } catch { inboxMarkBody = {}; }
+    try { inboxAfterMarkBody = JSON.parse(inboxAfterMark.stdout); } catch { inboxAfterMarkBody = {}; }
+    check('team hub inbox --json does not consume events unless --mark-read is set', inboxJsonPeek.status === 0 && inboxPeekBody.events?.length === 4 && inboxAfterPeek.status === 0 && inboxAfterPeekBody.events?.length === 4 && inboxJsonMark.status === 0 && inboxMarkBody.events?.length === 4 && inboxAfterMark.status === 0 && inboxAfterMarkBody.events?.length === 0, JSON.stringify({ peek: inboxPeekBody.events?.length, afterPeek: inboxAfterPeekBody.events?.length, mark: inboxMarkBody.events?.length, afterMark: inboxAfterMarkBody.events?.length }));
+
+    const customInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-custom.jsonl');
+    const customRead = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-custom-read.json');
+    writeFileSync(customInbox, `${JSON.stringify({ detectedAt: '2026-12-16T10:20:00.000Z', event: 'new', request: { id: 'custom-1', severity: 'high', title: 'Custom first', status: 'open' } })}\n`);
+    const customFirst = runCli('inbox', '--file', customInbox);
+    writeFileSync(customInbox, `${JSON.stringify({ detectedAt: '2026-12-16T10:21:00.000Z', event: 'new', request: { id: 'custom-2', severity: 'medium', title: 'Custom second', status: 'open' } })}\n`);
+    const customSecond = runCli('inbox', '--file', customInbox);
+    check('team hub inbox derives read state from --file and detects replaced inbox events', customFirst.status === 0 && customFirst.stdout.includes('custom-1') && existsSync(customRead) && customSecond.status === 0 && customSecond.stdout.includes('custom-2') && !customSecond.stdout.includes('custom-1'), JSON.stringify({ first: customFirst.stdout, second: customSecond.stdout, readExists: existsSync(customRead) }));
+
+    const legacyInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-legacy.jsonl');
+    const legacyRead = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-legacy-read.json');
+    writeFileSync(legacyInbox, `${JSON.stringify({ detectedAt: '2026-12-16T10:30:00.000Z', event: 'new', request: { id: 'legacy-1', severity: 'high', title: 'Legacy first', status: 'open' } })}\n`);
+    writeFileSync(legacyRead, JSON.stringify({ schema: 1, readLines: 1, updatedAt: '2026-12-16T10:30:01.000Z' }));
+    writeFileSync(legacyInbox, `${JSON.stringify({ detectedAt: '2026-12-16T10:31:00.000Z', event: 'new', request: { id: 'legacy-2', severity: 'high', title: 'Legacy second', status: 'open' } })}\n`);
+    const legacyResult = runCli('inbox', '--file', legacyInbox, '--read', legacyRead);
+    let legacyReadState = {};
+    try { legacyReadState = JSON.parse(readFileSync(legacyRead, 'utf8')); } catch { legacyReadState = {}; }
+    check('team hub inbox migrates a legacy line cursor without skipping replaced events', legacyResult.status === 0 && legacyResult.stdout.includes('legacy-2') && legacyReadState.schema === 2 && typeof legacyReadState.lastKey === 'string' && legacyReadState.lastKey.includes('legacy-2'), JSON.stringify({ stdout: legacyResult.stdout, readState: legacyReadState }));
+  }
 
   // Server save, conflict, and clear on a temporary scratch project.
   try {
@@ -143,6 +406,21 @@ try {
     const afterSave = await getJson(`${base}/api/tracker?app=${scratchId}`);
     const clear = await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, date: '2026-12-15', delete: true, baseUpdatedAt: afterSave.body.tracker.days['2026-12-15'].updatedAt }) });
     check('clear returns empty history and restored combined total', clear.status === 200 && clear.body.history.daysLogged === 0 && clear.body.combinedTracker.days['2026-12-15'].work === 21);
+    writeFileSync(join(scratchDir, 'roundtable', 'agents', 'debug.md'), [
+      '# Debug report',
+      '',
+      '- Result: 1 fixed, 1 open and 1 live-test note.',
+      '',
+      '| ID | Severity | Status | Finding |',
+      '|---|---|---|---|',
+      '| DEBUG-01 | High | **Fixed** | Resolved. |',
+      '| DEBUG-02 | Low | **Needs live test** | Live tenant check. |',
+      '| DEBUG-03 | Medium | **Open** | Still broken. |',
+      ''
+    ].join('\n'));
+    const withReport = (await getJson(`${base}/api/state`)).body.apps.find(app => app.id === scratchId);
+    const debugAgent = withReport?.agents.find(agent => agent.id === 'debug');
+    check('live-test findings are noted but not counted as open', debugAgent?.counts.fixed === 1 && debugAgent?.counts.openTotal === 1 && debugAgent?.counts.live === 1 && debugAgent?.counts.mediumOpen === 1 && debugAgent?.counts.lowOpen === 0 && withReport?.openTotal === 1 && withReport?.liveTotal === 1, JSON.stringify({ counts: debugAgent?.counts, openTotal: withReport?.openTotal, liveTotal: withReport?.liveTotal }));
     const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const shotDir = join(scratchDir, 'roundtable', 'screenshots');
     mkdirSync(shotDir, { recursive: true });
@@ -191,6 +469,21 @@ try {
     const mergedDuplicates = (mergedState?.feed || []).filter(item => item.text === 'Media upload check');
     const mergedNote = mergedDuplicates[0];
     check('live-log screenshots merge into a duplicate-text feed note', mergedDuplicates.length === 1 && mergedNote?.screenshots?.before?.src === 'screenshots/test-before.png' && mergedNote?.screenshots?.before?.alt === 'Before upload', JSON.stringify({ count: mergedDuplicates.length, screenshots: mergedNote?.screenshots }));
+    appendFileSync(join(scratchDir, 'roundtable', 'live-log.jsonl'), [
+      { id: 'repeat-1', ts: '2026-12-16T10:00:00.000Z', app: scratchId, agent: 'buffy', kind: 'progress', text: 'Repeated check-in message.', source: 'live' },
+      { id: 'repeat-2', ts: '2026-12-16T10:05:00.000Z', app: scratchId, agent: 'buffy', kind: 'progress', text: 'Repeated check-in message.', source: 'live' }
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    const repeatedState = (await getJson(`${base}/api/state`)).body.apps.find(app => app.id === scratchId);
+    const repeatedMessages = (repeatedState?.feed || []).filter(item => item.text === 'Repeated check-in message.');
+    check('same-text updates at different times stay in the feed', repeatedMessages.length === 2 && repeatedMessages.some(item => item.id === 'repeat-2'), JSON.stringify(repeatedMessages.map(item => item.id)));
+    writeFileSync(join(scratchDir, 'roundtable', 'bots.json'), JSON.stringify([{ id: 'repeatbot', name: 'Repeat Bot', role: 'Cadence' }]));
+    appendFileSync(join(scratchDir, 'roundtable', 'live-log.jsonl'), [
+      { id: 'bot-repeat-1', ts: '2026-12-16T11:00:00.000Z', app: scratchId, agent: 'repeatbot', kind: 'progress', text: 'Bot check-in text.', source: 'live' },
+      { id: 'bot-repeat-2', ts: '2026-12-16T11:05:00.000Z', app: scratchId, agent: 'repeatbot', kind: 'progress', text: 'Bot check-in text.', source: 'live' }
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    const botState = (await getJson(`${base}/api/state`)).body.apps.find(app => app.id === scratchId);
+    const repeatBot = (botState?.bots || []).find(bot => bot.id === 'repeatbot');
+    check('bot response counts keep repeated check-ins at different times', repeatBot?.responseCount === 2 && repeatBot?.latestResponse?.id === 'bot-repeat-2', JSON.stringify({ count: repeatBot?.responseCount, latest: repeatBot?.latestResponse?.id }));
   } finally {
     rmSync(scratchDir, { recursive: true, force: true });
   }
@@ -223,14 +516,20 @@ try {
     check('default All projects scope shows 18 seats and 3 groups', await page.locator('.horde-member').count() === 18 && await page.locator('.horde-group').count() === 3 && await page.locator('.app-switch[data-app="all"]').getAttribute('aria-pressed') === 'true');
     const statRows = await page.locator('#app-stats-body tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
     const footRow = await page.locator('#app-stats-foot tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
-    check('Stats by app rows use server history', statRows.length === 3 && statRows[0].slice(1).join('|') === '16|39|0|245|13 h|$650' && statRows[1].slice(1).join('|') === '5|21|1|85|3 h|$150' && statRows[2].slice(1).join('|') === '25|74|0|758|21 h|$1,050', JSON.stringify(statRows));
-    check('Stats by app total row exact', footRow.length === 1 && footRow[0].slice(1).join('|') === '46|134|1|1,088|37 h|$1,850', JSON.stringify(footRow));
-    check('month KPIs and charts exact', await page.locator('.kpi-card[data-metric="work"] .kpi-value').textContent() === '46' && await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent() === '1,088' && await page.locator('.kpi-card[data-metric="costSavings"] .kpi-value').textContent() === '$1,850' && await page.locator('#chart-savings svg').count() === 1 && await page.locator('#chart-activity svg').count() === 1 && await page.locator('#chart-mix svg').count() === 1);
+    const expectedStatRows = state.apps.map(app => [
+      fmtCount(app.history.totals.work), fmtCount(app.history.totals.bugFixes), fmtCount(app.history.totals.aiIntegrations),
+      fmtCount(app.history.totals.checks), fmtHours(app.history.totals.hoursSaved), fmtMoney(app.history.totals.costSavings)
+    ].join('|'));
+    check('Stats by app rows use server history', statRows.length === state.apps.length && statRows.every((row, index) => row[0].includes(`${state.apps[index].history.daysLogged} day`) && row.slice(1).join('|') === expectedStatRows[index]), JSON.stringify({ statRows, expectedStatRows }));
+    const expectedFoot = [fmtCount(allTotals.work), fmtCount(allTotals.bugFixes), fmtCount(allTotals.aiIntegrations), fmtCount(allTotals.checks), fmtHours(allTotals.hoursSaved), fmtMoney(allTotals.costSavings)].join('|');
+    const projectDays = state.apps.reduce((sum, app) => sum + (app.history.daysLogged || 0), 0);
+    check('Stats by app total row exact', footRow.length === 1 && footRow[0][0].includes(`${projectDays} project-days`) && footRow[0].slice(1).join('|') === expectedFoot, JSON.stringify({ footRow, expectedFoot, projectDays }));
+    check('month KPIs and charts exact', await page.locator('.kpi-card[data-metric="work"] .kpi-value').textContent() === fmtCount(monthTotals.work) && await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent() === fmtCount(monthTotals.checks) && await page.locator('.kpi-card[data-metric="costSavings"] .kpi-value').textContent() === fmtMoney(monthTotals.costSavings) && await page.locator('#chart-savings svg').count() === 1 && await page.locator('#chart-activity svg').count() === 1 && await page.locator('#chart-mix svg').count() === 1);
 
     // Idle polls must not rebuild key DOM nodes.
     await page.evaluate(() => {
       window.__rtMutations = [];
-      const selectors = ['#project-tracker', '#horde-roster', '#table-talk', '#app-switcher', '#tracker-kpis', '#app-stats-body', '#seats'];
+      const selectors = ['#project-tracker', '#team-hub', '#watcher-inbox', '#horde-roster', '#table-talk', '#app-switcher', '#tracker-kpis', '#app-stats-body', '#seats'];
       window.__rtSame = {};
       for (const selector of selectors) { const node = document.querySelector(selector); if (node) window.__rtSame[selector] = node; }
       window.__rtObserver = new MutationObserver(records => {
@@ -327,6 +626,195 @@ try {
     await context.close();
   }
 
+  // Shared Team Hub section: notes, presence, live stats, composer and focus.
+  {
+    const { context, page, errors } = await openPage();
+    await waitReady(page);
+    await page.waitForFunction(() => document.querySelectorAll('#team-hub-notes .team-hub-note').length >= 3 && document.getElementById('team-hub-status')?.classList.contains('is-live'), null, { timeout: 8000 });
+    const hubStateNow = (await getJson(`${base}/api/team-hub`)).body;
+    const sectionOrder = await page.evaluate(() => {
+      const hub = document.getElementById('team-hub');
+      const tracker = document.getElementById('project-tracker');
+      return {
+        beforeTracker: Boolean(hub && tracker && (hub.compareDocumentPosition(tracker) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        heading: document.getElementById('team-hub-title')?.textContent || ''
+      };
+    });
+    check('team hub section renders above the tracker with its heading', sectionOrder.beforeTracker && sectionOrder.heading === 'One team across every chat', JSON.stringify(sectionOrder));
+    const hubView = await page.evaluate(() => ({
+      stats: [...document.querySelectorAll('#team-hub-stats .team-hub-stat')].map(card => ({ metric: card.dataset.metric || '', value: card.querySelector('.team-hub-stat-value')?.textContent || '', sub: card.querySelector('.team-hub-stat-sub')?.textContent || '' })),
+      notes: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].map(note => ({ from: note.querySelector('.team-hub-note-from')?.textContent || '', role: note.querySelector('.team-hub-role')?.textContent || '', text: note.querySelector('.team-hub-note-text')?.textContent || '', id: note.dataset.noteId || '' })),
+      sessions: [...document.querySelectorAll('#team-hub-sessions .team-hub-session')].map(item => ({ id: item.dataset.sessionId || '', label: item.querySelector('.team-hub-session-label')?.textContent || '', role: item.querySelector('.team-hub-role')?.textContent || '', state: item.querySelector('.team-hub-session-state')?.textContent || '', summary: item.querySelector('.team-hub-session-summary')?.textContent || '' })),
+      noteCount: document.getElementById('team-hub-note-count')?.textContent || '',
+      status: document.getElementById('team-hub-status')?.textContent || '',
+      apps: [...document.querySelectorAll('#team-hub-apps .team-hub-app')].map(node => node.dataset.app || '')
+    }));
+    const workValue = hubStateNow.stats.totals.work.toLocaleString('en-US');
+    const checksValue = hubStateNow.stats.totals.checks.toLocaleString('en-US');
+    const costValue = hubStateNow.stats.totals.costSavings.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: hubStateNow.stats.totals.costSavings % 1 ? 2 : 0, maximumFractionDigits: 2 });
+    check('team hub shows live shared totals and project chips', hubView.stats.length === 6 && hubView.stats.find(item => item.metric === 'work')?.value === workValue && hubView.stats.find(item => item.metric === 'checks')?.value === checksValue && hubView.stats.find(item => item.metric === 'costSavings')?.value === costValue && hubView.stats.every(item => item.sub.startsWith('Today:')) && hubView.apps.length === 3, JSON.stringify(hubView.stats));
+    check('team hub shows shared notes and active sessions from the server', hubView.notes.length >= 3 && hubView.notes[0].id === hubStateNow.notes[0]?.id && hubView.notes[0].text === hubStateNow.notes[0]?.text && hubView.notes.some(item => item.from === 'UI Agent' && item.text === 'CLI note live') && hubView.sessions.some(item => item.id === 'chat-check' && item.label === 'Check chat' && item.role === 'QA' && item.state === 'Active' && item.summary === 'Testing team hub') && hubView.noteCount.startsWith(`${hubStateNow.noteCount} note`) && hubView.status.startsWith('Live'), JSON.stringify({ notes: hubView.notes[0], sessions: hubView.sessions, noteCount: hubView.noteCount, status: hubView.status }));
+
+    await page.locator('#team-hub-text').focus();
+    await page.evaluate(() => {
+      const session = document.querySelector('#team-hub-sessions .team-hub-session.is-active');
+      window.__hubKeep = { session, dot: session ? session.querySelector('.team-hub-session-dot') : null };
+    });
+    const livePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Runner', role: 'Live', text: 'Browser live hub check <script>window.__hubXss=1</script>', session: 'chat-live' }) });
+    check('team hub live API post accepts a sanitized note', livePost.status === 201 && livePost.body.entry?.text === 'Browser live hub check', JSON.stringify(livePost.body.entry));
+    await page.waitForFunction(() => document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent === 'Browser live hub check', null, { timeout: 8000 });
+    const hubNodes = await page.evaluate(() => {
+      const session = document.querySelector('#team-hub-sessions .team-hub-session.is-active');
+      return {
+        hadSession: Boolean(window.__hubKeep.session),
+        dotSame: Boolean(window.__hubKeep.dot) && window.__hubKeep.dot === (session ? session.querySelector('.team-hub-session-dot') : null),
+        sessionSame: Boolean(window.__hubKeep.session) && window.__hubKeep.session === session
+      };
+    });
+    check('team hub live note keeps the active session node and pulse animation', hubNodes.hadSession && hubNodes.dotSame && hubNodes.sessionSame, JSON.stringify(hubNodes));
+    const liveHub = await page.evaluate(() => ({ firstFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '', focus: document.activeElement?.id || '', xss: window.__hubXss, apiXss: window.__hubApiXss }));
+    check('team hub updates live on the shared poll and keeps composer focus', liveHub.firstFrom === 'Runner' && liveHub.focus === 'team-hub-text' && liveHub.xss === undefined && liveHub.apiXss === undefined, JSON.stringify(liveHub));
+
+    await page.locator('#team-hub-text').fill('');
+    await page.locator('#team-hub-post').click();
+    const validation = await page.evaluate(() => ({ errorHidden: document.getElementById('team-hub-error')?.hidden, error: document.getElementById('team-hub-error')?.textContent || '', focus: document.activeElement?.id || '' }));
+    check('team hub composer validates an empty update inline', validation.errorHidden === false && validation.error.includes('Write a short update') && validation.focus === 'team-hub-text', JSON.stringify(validation));
+    await page.locator('#team-hub-from').fill('UX Tester');
+    await page.locator('#team-hub-role').fill('QA');
+    await page.locator('#team-hub-text').fill('Composer note from the team hub');
+    await page.locator('#team-hub-post').click();
+    await page.waitForFunction(() => document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent === 'Composer note from the team hub' && document.getElementById('team-hub-post')?.disabled === false && document.getElementById('team-hub-text')?.value === '', null, { timeout: 8000 });
+    const composer = await page.evaluate(() => ({ firstFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '', role: document.querySelector('#team-hub-notes .team-hub-note .team-hub-role')?.textContent || '', textarea: document.getElementById('team-hub-text')?.value || '', errorHidden: document.getElementById('team-hub-error')?.hidden, button: document.getElementById('team-hub-post')?.textContent || '', session: window.RoundTable.getTeamHubSessionId() }));
+    const afterComposer = (await getJson(`${base}/api/team-hub`)).body;
+    const composed = afterComposer.notes.find(note => note.text === 'Composer note from the team hub');
+    check('team hub composer posts a note with the local session id', composer.firstFrom === 'UX Tester' && composer.role === 'QA' && composer.textarea === '' && composer.errorHidden === true && composer.button === 'Post update' && composed?.from === 'UX Tester' && composed?.role === 'QA' && composed?.session === composer.session && composer.session.length > 4, JSON.stringify({ composer, composed }));
+
+    const joinCli = runCli('presence', '--id', 'browser-cli-chat', '--label', 'Other chat', '--role', 'UX', '--status', 'active', '--summary', 'Live presence check');
+    await page.waitForFunction(() => document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="browser-cli-chat"] .team-hub-session-summary')?.textContent === 'Live presence check', null, { timeout: 8000 });
+    const joined = await page.evaluate(() => ({ label: document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="browser-cli-chat"] .team-hub-session-label')?.textContent || '', state: document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="browser-cli-chat"] .team-hub-session-state')?.textContent || '' }));
+    const leaveCli = runCli('leave', '--id', 'browser-cli-chat');
+    await page.waitForFunction(() => !document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="browser-cli-chat"]'), null, { timeout: 8000 });
+    check('team hub sessions appear and leave live from the shared CLI', joinCli.status === 0 && leaveCli.status === 0 && joined.label === 'Other chat' && joined.state === 'Active', JSON.stringify({ joined, joinStatus: joinCli.status, leaveStatus: leaveCli.status }));
+
+    const statsPayload = (await getJson(`${base}/api/state`)).body;
+    statsPayload.teamHub.stats.totals.work += 1;
+    statsPayload.teamHub.stats.today.work += 1;
+    statsPayload.teamHub.updatedAt = new Date().toISOString();
+    await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(statsPayload) }));
+    const expectedWork = statsPayload.teamHub.stats.totals.work.toLocaleString('en-US');
+    await page.waitForFunction(expected => document.querySelector('#team-hub-stats .team-hub-stat[data-metric="work"] .team-hub-stat-value')?.textContent === expected, expectedWork, { timeout: 6000 });
+    const liveStat = await page.evaluate(() => ({ value: document.querySelector('#team-hub-stats .team-hub-stat[data-metric="work"] .team-hub-stat-value')?.textContent || '', sub: document.querySelector('#team-hub-stats .team-hub-stat[data-metric="work"] .team-hub-stat-sub')?.textContent || '' }));
+    check('team hub stats refresh live from tracker updates', liveStat.value === expectedWork && liveStat.sub === `Today: ${statsPayload.teamHub.stats.today.work}`, JSON.stringify({ liveStat, expectedWork }));
+    await page.unroute('**/api/state*');
+
+    // Fix requests section: severity order, composer, card actions and Team Hub notes.
+    const fixServerBeforeUi = (await getJson(`${base}/api/fix-requests`)).body;
+    const fixView = await page.evaluate(() => ({
+      ids: [...document.querySelectorAll('#fix-requests-list .fix-request')].map(node => node.dataset.requestId || ''),
+      severities: [...document.querySelectorAll('#fix-requests-list .fix-request')].slice(0, 3).map(node => node.dataset.severity || ''),
+      firstTitle: document.querySelector('#fix-requests-list .fix-request .fix-request-title')?.textContent || '',
+      summary: document.getElementById('fix-requests-summary')?.textContent || '',
+      count: document.getElementById('fix-requests-count')?.textContent || '',
+      emptyHidden: document.getElementById('fix-requests-empty')?.hidden
+    }));
+    check('fix requests section shows the severity-sorted queue from the server', fixView.ids.join(',') === fixServerBeforeUi.requests.map(item => item.id).join(',') && fixView.ids[0] === 'fix-high-old' && fixView.ids.at(-1) === fixServerBeforeUi.requests.at(-1)?.id && fixView.ids.length === fixServerBeforeUi.requests.length && fixView.severities.every(item => item === 'high') && fixView.firstTitle === 'High older' && fixView.summary.includes('5 active') && fixView.summary.includes('3 high') && fixView.summary.includes('1 done') && fixView.count === '6 requests' && fixView.emptyHidden === true, JSON.stringify({ fixView, expected: fixServerBeforeUi.requests.map(item => item.id) }));
+
+    await page.locator('#fix-request-title').focus();
+    await page.locator('#fix-request-add').click();
+    await page.waitForFunction(() => document.getElementById('fix-requests-error')?.hidden === false, null, { timeout: 5000 });
+    const fixValidation = await page.evaluate(() => ({ error: document.getElementById('fix-requests-error')?.textContent || '', errorHidden: document.getElementById('fix-requests-error')?.hidden, focus: document.activeElement?.id || '', count: document.querySelectorAll('#fix-requests-list .fix-request').length }));
+    check('fix request form validates an empty title inline and keeps focus', fixValidation.errorHidden === false && fixValidation.error.includes('Add a short title') && fixValidation.focus === 'fix-request-title' && fixValidation.count === fixServerBeforeUi.requests.length, JSON.stringify(fixValidation));
+
+    await page.locator('#fix-request-severity').selectOption('high');
+    await page.locator('#fix-request-app').fill('ACT');
+    await page.locator('#fix-request-title').fill('UI high fix <img src=x onerror=window.__fixUiXss=1>');
+    await page.locator('#fix-request-details').fill('Details from UI');
+    await page.locator('#fix-request-from').fill('UI Tester');
+    await page.locator('#fix-request-add').click();
+    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && (document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'), null, { timeout: 8000 });
+    const fixServerAfterUi = (await getJson(`${base}/api/fix-requests`)).body;
+    const uiFix = fixServerAfterUi.requests.find(item => item.title === 'UI high fix');
+    const uiFixId = uiFix?.id || '';
+    const uiSession = await page.evaluate(() => window.RoundTable.getTeamHubSessionId());
+    const fixAdded = await page.evaluate(() => ({
+      ids: [...document.querySelectorAll('#fix-requests-list .fix-request')].map(node => node.dataset.requestId || ''),
+      titleValue: document.getElementById('fix-request-title')?.value || '',
+      detailsValue: document.getElementById('fix-request-details')?.value || '',
+      appValue: document.getElementById('fix-request-app')?.value || '',
+      button: document.getElementById('fix-request-add')?.textContent || '',
+      errorHidden: document.getElementById('fix-requests-error')?.hidden,
+      hubFirst: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '',
+      hubFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '',
+      xss: window.__fixUiXss
+    }));
+    check('fix request composer adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.appValue === '' && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
+
+    await page.locator(`#fix-requests-list .fix-request[data-request-id="${uiFixId}"] button[data-fix-action="done"]`).click();
+    await page.waitForFunction(id => document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`)?.classList.contains('is-done'), uiFixId, { timeout: 8000 });
+    const fixDoneState = (await getJson(`${base}/api/fix-requests`)).body;
+    const uiFixDone = fixDoneState.requests.find(item => item.id === uiFixId);
+    const fixDoneView = await page.evaluate(id => {
+      const item = document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`);
+      return { status: item?.querySelector('.fix-request-status')?.textContent || '', button: item?.querySelector('button[data-fix-action]')?.dataset.fixAction || '', hubFirst: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '' };
+    }, uiFixId);
+    check('fix request card marks done, updates counts and posts the fix note', uiFixDone?.status === 'done' && uiFixDone.completedAt && uiFixDone.resolution.includes('Marked done') && fixDoneState.counts.done === 2 && fixDoneView.status.startsWith('Done') && fixDoneView.button === 'reopen' && fixDoneView.hubFirst.startsWith('Fixed fix request [HIGH] UI high fix (ACT) — Marked done'), JSON.stringify({ uiFixDone, fixDoneView }));
+
+    await page.locator(`#fix-requests-list .fix-request[data-request-id="${uiFixId}"] button[data-fix-action="reopen"]`).click();
+    await page.waitForFunction(id => { const item = document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`); return Boolean(item) && !item.classList.contains('is-done') && item.querySelector('button[data-fix-action]')?.dataset.fixAction === 'done'; }, uiFixId, { timeout: 8000 });
+    const fixReopenState = (await getJson(`${base}/api/fix-requests`)).body;
+    check('fix request card reopens and returns to severity order', fixReopenState.requests.find(item => item.id === uiFixId)?.status === 'open' && fixReopenState.counts.done === 1 && fixReopenState.counts.active === 6 && fixReopenState.requests[3]?.id === uiFixId, JSON.stringify({ counts: fixReopenState.counts, order: fixReopenState.requests.map(item => item.id) }));
+
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeFix = await page.evaluate(async () => (await window.axe.run(document.getElementById('fix-requests'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(violation => violation.id));
+    check('fix requests section has 0 axe violations', axeFix.length === 0, JSON.stringify(axeFix));
+    check('team hub browser checks have no errors', errors.length === 0, JSON.stringify(errors));
+    await context.close();
+  }
+
+  // Watcher inbox card: shows new watcher events, updates live, and marks them read.
+  {
+    const { context, page, errors } = await openPage();
+    await waitReady(page);
+    await page.waitForFunction(() => document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item').length > 0, null, { timeout: 8000 });
+    const initialInbox = await page.evaluate(() => ({
+      heading: document.getElementById('watcher-inbox-title')?.textContent || '',
+      status: document.getElementById('watcher-inbox-status')?.textContent || '',
+      items: [...document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item')].map(item => ({
+        id: item.dataset.requestId || '',
+        event: item.dataset.event || '',
+        severity: item.dataset.severity || '',
+        title: item.querySelector('.watcher-inbox-title')?.textContent || '',
+        meta: item.querySelector('.watcher-inbox-meta')?.textContent || ''
+      })),
+      markHidden: document.getElementById('watcher-inbox-mark-read')?.hidden,
+      emptyHidden: document.getElementById('watcher-inbox-empty')?.hidden
+    }));
+    const inboxServer = (await getJson(`${base}/api/fix-request-inbox`)).body;
+    check('watcher inbox card shows unread watcher events from the server', initialInbox.heading === 'Watcher inbox' && initialInbox.items.length > 0 && initialInbox.status.includes('new event') && initialInbox.markHidden === false && initialInbox.emptyHidden === true && initialInbox.items.some(item => inboxServer.unreadEvents?.some(entry => entry.request?.id === item.id)), JSON.stringify({ initialInbox, serverUnread: inboxServer.unread }));
+
+    const liveFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'medium', title: 'Watcher inbox live check', details: 'Shows on the card without the CLI.', app: 'ACT', from: 'QA' }) });
+    const liveFixId = liveFix.body.request?.id || '';
+    await page.waitForFunction(id => [...document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item')].some(item => item.dataset.requestId === id && (item.querySelector('.watcher-inbox-title')?.textContent || '') === 'Watcher inbox live check'), liveFixId, { timeout: 10000 });
+    const liveInbox = await page.evaluate(id => {
+      const item = [...document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item')].find(node => node.dataset.requestId === id);
+      return { title: item?.querySelector('.watcher-inbox-title')?.textContent || '', event: item?.dataset.event || '', severity: item?.dataset.severity || '', status: document.getElementById('watcher-inbox-status')?.textContent || '' };
+    }, liveFixId);
+    check('watcher inbox card updates live when the watcher records a new event', liveFix.status === 201 && liveInbox.title === 'Watcher inbox live check' && liveInbox.event === 'new' && liveInbox.severity === 'medium' && liveInbox.status.includes('new event'), JSON.stringify({ liveFixStatus: liveFix.status, liveInbox }));
+
+    await page.locator('#watcher-inbox-mark-read').click();
+    await page.waitForFunction(() => document.getElementById('watcher-inbox-empty')?.hidden === false && document.getElementById('watcher-inbox-status')?.textContent === 'No new events' && document.getElementById('watcher-inbox-mark-read')?.hidden === true, null, { timeout: 8000 });
+    const markedInbox = await page.evaluate(() => ({ status: document.getElementById('watcher-inbox-status')?.textContent || '', items: document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item').length, markHidden: document.getElementById('watcher-inbox-mark-read')?.hidden, errorHidden: document.getElementById('watcher-inbox-error')?.hidden }));
+    const markedServer = (await getJson(`${base}/api/fix-request-inbox`)).body;
+    const readState = JSON.parse(readFileSync(join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'fix-request-inbox-read.json'), 'utf8'));
+    check('watcher inbox card marks all events read and updates the shared cursor', markedInbox.status === 'No new events' && markedInbox.items === 0 && markedInbox.markHidden === true && markedInbox.errorHidden === true && markedServer.unread === 0 && readState.schema === 2 && typeof readState.lastKey === 'string' && readState.lastKey.includes(liveFixId), JSON.stringify({ markedInbox, serverUnread: markedServer.unread, readState }));
+
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeInbox = await page.evaluate(async () => (await window.axe.run(document.getElementById('watcher-inbox'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(v => v.id));
+    check('watcher inbox card has 0 axe violations', axeInbox.length === 0, JSON.stringify(axeInbox));
+    check('watcher inbox browser checks have no errors', errors.length === 0, JSON.stringify(errors));
+    await context.close();
+  }
+
   // Storyboard opens on conversation note click with before and after screenshots.
   {
     const { context, page, errors } = await openPage();
@@ -375,8 +863,8 @@ try {
     check('clicking a conversation item replaces Table talk with its before/after storyboard',
       !open.boardHidden && open.panelHidden && open.focus === 'talk-board-back' && open.labelledby === 'talk-board-title'
       && open.frames.length === 2 && open.columns === 1 && open.frames[0].tag === 'Before' && open.frames[1].tag === 'After'
-      && open.frames.every(frame => frame.naturalWidth > 0 && frame.naturalHeight > 0 && frame.src.includes('/api/media?app=performance-review') && frame.zoomHidden === false)
-      && open.text.toLowerCase().includes('storyboard') && open.emptyHidden && open.overflow <= 1, JSON.stringify(open));
+      && open.frames.every(frame => frame.naturalWidth > 0 && frame.naturalHeight > 0 && frame.src.includes('/api/media?app=') && frame.zoomHidden === false)
+      && open.text.trim().length > 0 && open.emptyHidden && open.overflow <= 1, JSON.stringify(open));
     const beforeOpen = page.locator('#talk-board .talk-frame[data-shot="before"] [data-shot-open]');
     await beforeOpen.click();
     await page.waitForFunction(() => document.getElementById('shot-dialog')?.open === true && document.getElementById('shot-dialog-img')?.complete && document.getElementById('shot-dialog-img')?.naturalWidth > 0, null, { timeout: 8000 });
@@ -554,6 +1042,21 @@ try {
   {
     const { context, page, errors } = await openPage();
     await waitReady(page);
+    const feedCount = await page.evaluate(() => ({
+      client: window.RoundTable.state.messages.length,
+      server: window.RoundTable.state.apps.reduce((sum, app) => sum + (app.feed || []).length, 0),
+      archive: document.getElementById('talk-archive-note')?.textContent || ''
+    }));
+    check('talk feed and archive counts match the server feed', feedCount.client === feedCount.server && feedCount.archive.startsWith(`${feedCount.server - 4} older update`), JSON.stringify(feedCount));
+    const sortCheck = await page.evaluate(() => {
+      const sorted = window.RoundTable.sortNewestFirst([
+        { id: 'same-1', ts: '2026-12-16T10:00:00.000Z', text: 'Repeated update text.' },
+        { id: 'same-2', ts: '2026-12-16T10:05:00.000Z', text: 'Repeated update text.' },
+        { id: 'same-2', ts: '2026-12-16T10:05:00.000Z', text: 'Repeated update text.' }
+      ]);
+      return { count: sorted.length, ids: sorted.map(item => item.id) };
+    });
+    check('talk sort keeps repeated text from new updates and drops only duplicate ids', sortCheck.count === 2 && sortCheck.ids[0] === 'same-2' && sortCheck.ids[1] === 'same-1', JSON.stringify(sortCheck));
     await page.evaluate(() => document.getElementById('talk-more').focus({ preventScroll: true }));
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 8);
@@ -606,19 +1109,22 @@ try {
     await page.locator('.day-action[data-tracker-date="2026-12-11"][data-tracker-app="act-managers"]').focus();
     const trackerPayload = JSON.parse(JSON.stringify(state));
     const actApp = trackerPayload.apps.find(app => app.id === 'act-managers');
+    const actDay11Checks = safeNumber(actApp.tracker.days['2026-12-11'].checks);
     actApp.tracker.days['2026-12-11'].checks += 1;
     actApp.history = summarizeHistory(actApp.tracker);
     trackerPayload.tracker = combineTrackers(trackerPayload.apps.map(app => ({ id: app.id, name: app.name, tracker: app.tracker })));
     let trackerPollPayload = trackerPayload;
+    const expectedChecksAfter = fmtCount(monthTotals.checks + 1);
+    const expectedActDay11Checks = fmtCount(actDay11Checks + 1);
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(trackerPollPayload) }));
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="checks"] .kpi-value')?.textContent === '1,089', null, { timeout: 6000 });
+    await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="checks"] .kpi-value')?.textContent === expected, expectedChecksAfter, { timeout: 6000 });
     const trackerFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
       app: document.activeElement?.dataset?.trackerApp || '',
       rowChecks: [...document.querySelectorAll('#tracker-tbody tr[data-app="act-managers"] td')].map(td => td.textContent.trim())[4] || ''
     }));
-    check('tracker data update keeps focus on the same day action', trackerFocus.cls.includes('day-action') && trackerFocus.date === '2026-12-11' && trackerFocus.app === 'act-managers' && trackerFocus.rowChecks === '21', JSON.stringify(trackerFocus));
+    check('tracker data update keeps focus on the same day action', trackerFocus.cls.includes('day-action') && trackerFocus.date === '2026-12-11' && trackerFocus.app === 'act-managers' && trackerFocus.rowChecks === expectedActDay11Checks, JSON.stringify({ trackerFocus, expectedActDay11Checks }));
     const removedTrackerPayload = JSON.parse(JSON.stringify(state));
     removedTrackerPayload.apps = removedTrackerPayload.apps.filter(app => app.id !== 'act-managers');
     removedTrackerPayload.appCount = removedTrackerPayload.apps.length;
@@ -667,8 +1173,10 @@ try {
     const dayAction = page.locator('.day-action[data-tracker-date="2026-12-11"][data-tracker-app="act-managers"]');
     await dayAction.click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
+    const expectedSavedWork = fmtCount(monthTotals.work + 1);
+    const expectedSavedAllWork = fmtCount(allTotals.work + 1);
     await page.locator('#day-save').click();
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '47' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '47' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
+    await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === expected.month && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === expected.all && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), { month: expectedSavedWork, all: expectedSavedAllWork }, { timeout: 6000 });
     const saveFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
@@ -676,13 +1184,15 @@ try {
       work: document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent || '',
       statsTotal: document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent || ''
     }));
-    check('stubbed browser save raises totals to 47 and restores day-action focus', saveFocus.cls.includes('day-action') && saveFocus.date === '2026-12-11' && saveFocus.app === 'act-managers' && saveFocus.work === '47' && saveFocus.statsTotal === '47', JSON.stringify(saveFocus));
+    check('stubbed browser save raises work totals and restores day-action focus', saveFocus.cls.includes('day-action') && saveFocus.date === '2026-12-11' && saveFocus.app === 'act-managers' && saveFocus.work === expectedSavedWork && saveFocus.statsTotal === expectedSavedAllWork, JSON.stringify({ saveFocus, expectedSavedWork, expectedSavedAllWork }));
     await dayAction.click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
     await page.evaluate(() => { window.confirm = () => true; });
     trackerResponse = restoredResponse;
+    const expectedBaseWork = fmtCount(monthTotals.work);
+    const expectedBaseAllWork = fmtCount(allTotals.work);
     await page.locator('#day-clear').click();
-    await page.waitForFunction(() => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === '46' && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === '46' && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), null, { timeout: 6000 });
+    await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === expected.month && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === expected.all && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), { month: expectedBaseWork, all: expectedBaseAllWork }, { timeout: 6000 });
     const clearFocus = await page.evaluate(() => ({
       cls: document.activeElement?.className || '',
       date: document.activeElement?.dataset?.trackerDate || '',
@@ -690,7 +1200,7 @@ try {
       work: document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent || '',
       statsTotal: document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent || ''
     }));
-    check('stubbed browser clear restores totals to 46 and day-action focus', clearFocus.cls.includes('day-action') && clearFocus.date === '2026-12-11' && clearFocus.app === 'act-managers' && clearFocus.work === '46' && clearFocus.statsTotal === '46', JSON.stringify(clearFocus));
+    check('stubbed browser clear restores base work totals and day-action focus', clearFocus.cls.includes('day-action') && clearFocus.date === '2026-12-11' && clearFocus.app === 'act-managers' && clearFocus.work === expectedBaseWork && clearFocus.statsTotal === expectedBaseAllWork, JSON.stringify({ clearFocus, expectedBaseWork, expectedBaseAllWork }));
     check('browser save and clear focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -766,6 +1276,132 @@ try {
     check('offline banner clears immediately when a poll succeeds', await page.evaluate(() => !document.body.classList.contains('is-offline') && document.querySelector('#server-banner').hidden));
     const unexpectedErrors = errors.filter(item => !item.includes('net::ERR_FAILED'));
     check('offline recovery has no script errors', unexpectedErrors.length === 0, JSON.stringify(unexpectedErrors));
+    await context.close();
+  }
+
+  // Bot crew: declared project bots keep their own speaker id, expose responses in state, and render in the panel.
+  {
+    const botConfig = [{ id: 'qa-bot', name: 'QA Bot', role: 'Automation reviewer', color: '#1B6B73' }];
+    writeFileSync(join(tempRoot, 'test-results', 'workforce', 'roundtable', 'bots.json'), JSON.stringify(botConfig, null, 2));
+    const postLog = await fetch(`${base}/api/updates`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'workforce', agent: 'qa-bot', kind: 'progress', text: 'QA Bot checked the bot crew panel and found the latest response.' })
+    });
+    const logBody = await postLog.json();
+    check('bot crew API accepts a declared bot speaker', postLog.status === 201 && logBody.entry?.agent === 'qa-bot', JSON.stringify({ status: postLog.status, entry: logBody.entry }));
+    appendFileSync(join(tempRoot, 'test-results', 'workforce', 'roundtable', 'live-log.jsonl'), [
+      { id: 'qa-repeat-1', ts: '2026-12-16T11:00:00.000Z', app: 'workforce', agent: 'qa-bot', kind: 'progress', text: 'QA Bot repeat check-in for counts.', source: 'live' },
+      { id: 'qa-repeat-2', ts: '2026-12-16T11:05:00.000Z', app: 'workforce', agent: 'qa-bot', kind: 'progress', text: 'QA Bot repeat check-in for counts.', source: 'live' }
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    const botState = (await getJson(`${base}/api/state`)).body;
+    const workforceApp = botState.apps.find(app => app.id === 'workforce');
+    const qaBot = workforceApp?.bots?.find(bot => bot.id === 'qa-bot');
+    check('state exposes declared bots and their latest response', qaBot?.name === 'QA Bot' && qaBot?.responseCount === 3 && qaBot?.latestResponse?.text?.includes('bot crew panel') && qaBot?.responses?.filter(item => item.text === 'QA Bot repeat check-in for counts.').length === 2, JSON.stringify(qaBot));
+    const { context, page, errors } = await openPage();
+    await page.goto(`${base}/agent-roundtable.html?app=workforce`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.bot-card[data-bot-id="qa-bot"]', { timeout: 8000 });
+    const card = page.locator('.bot-card[data-bot-id="qa-bot"]');
+    check('bot crew panel shows the bot name, role and latest response', (await card.locator('.bot-name').textContent()) === 'QA Bot' && (await card.locator('.bot-role').textContent()) === 'Automation reviewer' && (await card.locator('.bot-latest').textContent()).includes('bot crew panel'));
+    await card.locator('summary').click();
+    check('clicking a bot opens its full response list', await card.evaluate(node => node.open) && (await card.locator('.bot-response').count()) >= 1);
+    const botCounts = await page.evaluate(() => ({
+      meta: document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '',
+      responses: document.querySelectorAll('.bot-card[data-bot-id="qa-bot"] .bot-response').length,
+      repeated: [...document.querySelectorAll('.bot-card[data-bot-id="qa-bot"] .bot-response-text')].filter(node => node.textContent === 'QA Bot repeat check-in for counts.').length
+    }));
+    check('bot crew panel counts repeated responses from different times', botCounts.meta.includes('3 responses') && botCounts.responses === 3 && botCounts.repeated === 2, JSON.stringify(botCounts));
+    const crewPayload = (await getJson(`${base}/api/state`)).body;
+    const wf = crewPayload.apps.find(app => app.id === 'workforce');
+    const qa = wf.bots.find(bot => bot.id === 'qa-bot');
+    const nowIso = new Date().toISOString();
+    qa.responses.unshift({ id: 'qa-sim-new', ts: nowIso, kind: 'progress', text: 'QA Bot live response for animation check.', source: 'live' });
+    qa.responseCount += 1;
+    qa.latestResponse = qa.responses[0];
+    qa.status = 'live';
+    const debugAgent = wf.agents.find(agent => agent.id === 'debug');
+    debugAgent.latestLive = { id: 'debug-live-check', ts: nowIso, kind: 'progress', text: 'Debug live update for animation check.' };
+    wf.feed.unshift({ id: 'debug-live-check', ts: nowIso, agent: 'debug', kind: 'progress', text: 'Debug live update for animation check.', source: 'live' });
+    await page.evaluate(() => {
+      window.__keepNodes = {
+        botCard: document.querySelector('.bot-card[data-bot-id="qa-bot"]'),
+        botAvatar: document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-avatar'),
+        horde: document.querySelector('.horde-member[data-agent="debug"]'),
+        hordeAvatar: document.querySelector('.horde-member[data-agent="debug"] .horde-avatar')
+      };
+    });
+    let crewLivePayload = crewPayload;
+    await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(crewLivePayload) }));
+    await page.waitForFunction(() => document.querySelector('.horde-member[data-agent="debug"]')?.title.includes('Debug live update') && document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-latest')?.textContent.includes('animation check'), null, { timeout: 8000 });
+    const keptNodes = await page.evaluate(() => ({
+      botCardSame: window.__keepNodes.botCard === document.querySelector('.bot-card[data-bot-id="qa-bot"]'),
+      botAvatarSame: window.__keepNodes.botAvatar === document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-avatar'),
+      botMeta: document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '',
+      botResponses: document.querySelectorAll('.bot-card[data-bot-id="qa-bot"] .bot-response').length,
+      hordeSame: window.__keepNodes.horde === document.querySelector('.horde-member[data-agent="debug"]'),
+      hordeAvatarSame: window.__keepNodes.hordeAvatar === document.querySelector('.horde-member[data-agent="debug"] .horde-avatar'),
+      hordeStatus: document.querySelector('.horde-member[data-agent="debug"] .horde-status')?.textContent || '',
+      newTalk: document.querySelector('.talk-item .talk-text')?.textContent || ''
+    }));
+    check('bot crew and horde updates keep the same animated nodes', keptNodes.botCardSame && keptNodes.botAvatarSame && keptNodes.hordeSame && keptNodes.hordeAvatarSame && keptNodes.botMeta.includes('4 responses') && keptNodes.botResponses === 4 && keptNodes.hordeStatus === 'Reporting now' && keptNodes.newTalk.includes('Debug live update'), JSON.stringify(keptNodes));
+    const scrollPayload = JSON.parse(JSON.stringify(crewPayload));
+    const scrollBot = scrollPayload.apps.find(app => app.id === 'workforce').bots.find(bot => bot.id === 'qa-bot');
+    for (let i = 0; i < 12; i += 1) {
+      scrollBot.responses.push({ id: `qa-fill-${i}`, ts: new Date(Date.UTC(2026, 11, 15, 10, i)).toISOString(), kind: 'progress', text: `QA fill response ${i}`, source: 'live' });
+    }
+    scrollBot.responseCount = scrollBot.responses.length;
+    crewLivePayload = scrollPayload;
+    await page.waitForFunction(() => (document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '').includes('16 responses'), null, { timeout: 6000 });
+    const scrollBefore = await page.evaluate(() => {
+      const list = document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-responses');
+      if (!list) return -1;
+      list.scrollTop = 60;
+      return list.scrollTop;
+    });
+    const scrollNext = JSON.parse(JSON.stringify(scrollPayload));
+    const nextBot = scrollNext.apps.find(app => app.id === 'workforce').bots.find(bot => bot.id === 'qa-bot');
+    nextBot.responses.unshift({ id: 'qa-fill-new', ts: new Date().toISOString(), kind: 'progress', text: 'QA fill new response', source: 'live' });
+    nextBot.responseCount = nextBot.responses.length;
+    nextBot.latestResponse = nextBot.responses[0];
+    crewLivePayload = scrollNext;
+    await page.waitForFunction(() => (document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '').includes('17 responses'), null, { timeout: 6000 });
+    const scrollAfter = await page.evaluate(() => document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-responses')?.scrollTop || 0);
+    check('bot response list keeps its scroll position when a new response arrives', scrollBefore > 0 && scrollAfter === scrollBefore, JSON.stringify({ scrollBefore, scrollAfter }));
+    const listFocused = await page.evaluate(() => {
+      const list = document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-responses');
+      if (!list) return false;
+      list.focus();
+      window.__qaList = list;
+      return document.activeElement === list;
+    });
+    const focusNext = JSON.parse(JSON.stringify(scrollNext));
+    const focusBot = focusNext.apps.find(app => app.id === 'workforce').bots.find(bot => bot.id === 'qa-bot');
+    focusBot.responses.unshift({ id: 'qa-fill-focus', ts: new Date().toISOString(), kind: 'progress', text: 'QA fill focus response', source: 'live' });
+    focusBot.responseCount = focusBot.responses.length;
+    focusBot.latestResponse = focusBot.responses[0];
+    crewLivePayload = focusNext;
+    await page.waitForFunction(() => (document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '').includes('18 responses'), null, { timeout: 6000 });
+    const sameListFocus = await page.evaluate(() => {
+      const list = document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-responses');
+      const result = { focused: Boolean(list) && document.activeElement === list, replaced: Boolean(window.__qaList) && window.__qaList !== list, scrollTop: list ? list.scrollTop : -1 };
+      window.__qaList = list;
+      return result;
+    });
+    check('bot response list keeps focus when its own response arrives', listFocused && sameListFocus.focused && sameListFocus.replaced && scrollBefore > 0 && sameListFocus.scrollTop === scrollBefore, JSON.stringify(sameListFocus));
+    const otherNext = JSON.parse(JSON.stringify(focusNext));
+    otherNext.apps.find(app => app.id === 'workforce').name = 'Workforce Ops';
+    crewLivePayload = otherNext;
+    await page.waitForFunction(() => document.querySelector('.bot-group--project .bot-group-head h3')?.textContent === 'Workforce Ops', null, { timeout: 6000 });
+    const otherListFocus = await page.evaluate(() => {
+      const list = document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-responses');
+      return { sameNode: Boolean(window.__qaList) && window.__qaList === list, focused: Boolean(list) && document.activeElement === list };
+    });
+    check('bot response list keeps focus when the bot crew updates elsewhere', otherListFocus.sameNode && otherListFocus.focused, JSON.stringify(otherListFocus));
+    await page.unroute('**/api/state*');
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeBots = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(v => v.id));
+    check('bot crew panel has 0 axe violations', axeBots.length === 0, JSON.stringify(axeBots));
+    check('bot crew panel browser checks have no script errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
 

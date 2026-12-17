@@ -1,0 +1,313 @@
+// Shared Team Hub section: cross-chat notes, presence and live totals.
+(function (RT) {
+  'use strict';
+
+  const { API_BASE, clockTime, formatCount, formatHours, formatMoney, relativeTime, setAttr, setClass, setText } = RT;
+  const sessionKey = 'roundtable.teamHub.sessionId';
+  let initialized = false;
+  let renderSignature = '';
+  let posting = false;
+  let memorySessionId = '';
+  let els = {};
+
+  function getTeamHubSessionId() {
+    try {
+      let id = localStorage.getItem(sessionKey);
+      if (!id) {
+        id = `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        localStorage.setItem(sessionKey, id);
+      }
+      return id;
+    } catch {
+      if (!memorySessionId) memorySessionId = `chat-${Math.random().toString(36).slice(2, 10)}`;
+      return memorySessionId;
+    }
+  }
+
+  function makeNode(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function renderStats(stats) {
+    if (!els.stats) return;
+    const totals = stats?.totals || {};
+    const today = stats?.today || {};
+    const metrics = [
+      ['work', 'Work items', value => formatCount(value)],
+      ['bugFixes', 'Bug fixes', value => formatCount(value)],
+      ['aiIntegrations', 'AI integrations', value => formatCount(value)],
+      ['checks', 'Checks passed', value => formatCount(value)],
+      ['hoursSaved', 'Hours saved', value => formatHours(value)],
+      ['costSavings', 'Cost saved', value => formatMoney(value)]
+    ];
+    els.stats.replaceChildren();
+    for (const [key, label, format] of metrics) {
+      const card = makeNode('div', 'team-hub-stat');
+      card.dataset.metric = key;
+      card.append(
+        makeNode('span', 'team-hub-stat-label', label),
+        makeNode('strong', 'team-hub-stat-value', format(totals[key] || 0)),
+        makeNode('span', 'team-hub-stat-sub', `Today: ${format(today[key] || 0)}`)
+      );
+      els.stats.append(card);
+    }
+  }
+
+  function renderApps(stats) {
+    if (!els.apps) return;
+    const apps = Array.isArray(stats?.apps) ? stats.apps : [];
+    if (!apps.length) {
+      setText(els.appsNote, 'No project trackers logged yet. Daily tracker entries show here across every chat.');
+      els.apps.hidden = true;
+      els.apps.replaceChildren();
+      return;
+    }
+    setText(els.appsNote, `Live from ${apps.length} project tracker${apps.length === 1 ? '' : 's'} (today is ${stats.todayKey || 'today'}):`);
+    els.apps.hidden = false;
+    els.apps.replaceChildren();
+    for (const app of apps) {
+      const pill = makeNode('span', 'team-hub-app');
+      pill.dataset.app = app.id || '';
+      pill.append(
+        makeNode('strong', '', app.name || app.id || 'Project'),
+        document.createTextNode(` ${formatCount(app.totals?.work || 0)} work · ${formatCount(app.totals?.checks || 0)} checks`)
+      );
+      els.apps.append(pill);
+    }
+  }
+
+  function syncSessionItem(item, session) {
+    const nextClass = `team-hub-session${session.active ? ' is-active' : ''}`;
+    if (item.className !== nextClass) item.className = nextClass;
+    if (session.id) item.dataset.sessionId = session.id;
+    const dot = item.querySelector('.team-hub-session-dot');
+    if (dot) {
+      const dotClass = `team-hub-session-dot${session.active ? ' is-active' : ''}`;
+      if (dot.className !== dotClass) dot.className = dotClass;
+    }
+    setText(item.querySelector('.team-hub-session-label'), session.label || session.id || 'Session');
+    const role = item.querySelector('.team-hub-role');
+    if (role) {
+      setText(role, session.role || '');
+      role.hidden = !session.role;
+    }
+    const stateEl = item.querySelector('.team-hub-session-state');
+    if (stateEl) {
+      const nextState = `team-hub-session-state${session.active ? ' is-active' : ''}`;
+      if (stateEl.className !== nextState) stateEl.className = nextState;
+      setText(stateEl, session.active ? 'Active' : 'Recent');
+    }
+    const idEl = item.querySelector('.team-hub-session-id');
+    if (idEl) {
+      setText(idEl, session.id ? `#${session.id}` : '');
+      idEl.hidden = !session.id;
+    }
+    const updatedEl = item.querySelector('.team-hub-session-updated');
+    if (updatedEl) {
+      setText(updatedEl, session.updatedAt ? `updated ${relativeTime(session.updatedAt) || clockTime(session.updatedAt) || 'recently'}` : '');
+      updatedEl.hidden = !session.updatedAt;
+    }
+    const meta = item.querySelector('.team-hub-session-meta');
+    if (meta) meta.hidden = !session.id && !session.updatedAt;
+    const summary = item.querySelector('.team-hub-session-summary');
+    if (summary) {
+      setText(summary, session.summary || '');
+      summary.hidden = !session.summary;
+    }
+  }
+
+  function sessionItem(session) {
+    const item = makeNode('li', `team-hub-session${session.active ? ' is-active' : ''}`);
+    if (session.id) item.dataset.sessionId = session.id;
+    const top = makeNode('div', 'team-hub-session-top');
+    top.append(
+      makeNode('span', `team-hub-session-dot${session.active ? ' is-active' : ''}`),
+      makeNode('strong', 'team-hub-session-label'),
+      makeNode('span', 'team-hub-role'),
+      makeNode('span', 'team-hub-session-state')
+    );
+    const meta = makeNode('div', 'team-hub-session-meta');
+    meta.append(makeNode('span', 'team-hub-session-id'), makeNode('span', 'team-hub-session-updated'));
+    const summary = makeNode('p', 'team-hub-session-summary');
+    item.append(top, meta, summary);
+    syncSessionItem(item, session);
+    return item;
+  }
+
+  function renderSessions(sessions) {
+    if (!els.sessions) return;
+    const items = Array.isArray(sessions) ? sessions : [];
+    setText(els.sessionCount, `${items.length} session${items.length === 1 ? '' : 's'}`);
+    if (els.sessionsWrap) els.sessionsWrap.hidden = items.length === 0;
+    if (els.sessionsEmpty) els.sessionsEmpty.hidden = items.length > 0;
+    const structureKey = JSON.stringify(items.map(session => session.id || session.label || ''));
+    if (els.sessions.dataset.structure !== structureKey) {
+      els.sessions.dataset.structure = structureKey;
+      const fragment = document.createDocumentFragment();
+      items.forEach(session => fragment.appendChild(sessionItem(session)));
+      els.sessions.replaceChildren(fragment);
+      return;
+    }
+    // Keep the existing session items and their pulsing dots so the animation
+    // does not restart when a note or tracker total changes.
+    const existing = [...els.sessions.children];
+    items.forEach((session, index) => {
+      const item = existing[index];
+      if (item) syncSessionItem(item, session);
+    });
+  }
+
+  function renderNotes(notes, total) {
+    if (!els.notes) return;
+    const items = Array.isArray(notes) ? notes : [];
+    const count = Number.isFinite(total) ? total : items.length;
+    const visible = items.slice(0, 12);
+    setText(els.noteCount, `${count} note${count === 1 ? '' : 's'}${count > visible.length ? ` · latest ${visible.length}` : ''}`);
+    if (els.notesWrap) els.notesWrap.hidden = visible.length === 0;
+    if (els.notesEmpty) els.notesEmpty.hidden = visible.length > 0;
+    const sig = JSON.stringify(visible.map(note => [note.id, note.ts, note.from, note.role, note.session, note.text]));
+    if (els.notes.dataset.sig === sig) return;
+    const scrollTop = els.notesWrap ? els.notesWrap.scrollTop : 0;
+    els.notes.dataset.sig = sig;
+    els.notes.replaceChildren();
+    for (const note of visible) {
+      const item = makeNode('li', 'team-hub-note');
+      if (note.id) item.dataset.noteId = note.id;
+      const head = makeNode('div', 'team-hub-note-head');
+      head.append(makeNode('strong', 'team-hub-note-from', note.from || 'Teammate'));
+      if (note.role) head.append(makeNode('span', 'team-hub-role', note.role));
+      if (note.session) head.append(makeNode('span', 'team-hub-session-tag', `#${note.session}`));
+      const time = makeNode('time', 'team-hub-note-time', relativeTime(note.ts) || clockTime(note.ts) || 'just now');
+      if (note.ts) setAttr(time, 'datetime', note.ts);
+      head.append(time);
+      item.append(head);
+      item.append(makeNode('p', 'team-hub-note-text', note.text || ''));
+      els.notes.append(item);
+    }
+    if (scrollTop && els.notesWrap) els.notesWrap.scrollTop = scrollTop;
+  }
+
+  function updateTeamHub(payload) {
+    const hub = payload && payload.teamHub;
+    if (!hub || typeof hub !== 'object') return;
+    const nextSignature = JSON.stringify([
+      hub.updatedAt || '',
+      hub.noteCount || 0,
+      hub.sessions || [],
+      hub.stats || null,
+      (hub.notes || []).map(note => [note.id, note.ts, note.from, note.role, note.session, note.text])
+    ]);
+    if (nextSignature === renderSignature) return;
+    renderSignature = nextSignature;
+    const notes = Array.isArray(hub.notes) ? hub.notes : [];
+    const noteCount = Number.isFinite(Number(hub.noteCount)) ? Number(hub.noteCount) : notes.length;
+    const sessions = Array.isArray(hub.sessions) ? hub.sessions : [];
+    const activeCount = sessions.filter(session => session.active).length;
+    if (els.status) {
+      setText(els.status, hub.updatedAt ? `Live · updated ${relativeTime(hub.updatedAt) || clockTime(hub.updatedAt) || 'just now'}` : 'Live');
+      setClass(els.status, 'team-hub-status is-live');
+    }
+    if (els.sub) {
+      setText(els.sub, `Shared by every chat working in this repo. ${noteCount} note${noteCount === 1 ? '' : 's'} · ${activeCount} active now · ${sessions.length} session${sessions.length === 1 ? '' : 's'} visible.`);
+    }
+    renderStats(hub.stats);
+    renderApps(hub.stats);
+    renderSessions(sessions);
+    renderNotes(notes, noteCount);
+  }
+
+  function showError(message) {
+    if (!els.error) return;
+    setText(els.error, message || '');
+    els.error.hidden = !message;
+  }
+
+  async function refreshTeamHub() {
+    try {
+      const response = await fetch(`${API_BASE}/api/team-hub?t=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) return;
+      updateTeamHub({ teamHub: await response.json() });
+    } catch {
+      // The room polling shows the offline banner; the hub keeps its last state.
+    }
+  }
+
+  async function submitNote(event) {
+    event.preventDefault();
+    if (posting) return;
+    const from = String(els.from?.value || '').trim();
+    const role = String(els.role?.value || '').trim();
+    const text = String(els.text?.value || '').trim();
+    if (!from) {
+      showError('Add a name in From so other chats know who posted.');
+      els.from?.focus();
+      return;
+    }
+    if (!text) {
+      showError('Write a short update before posting.');
+      els.text?.focus();
+      return;
+    }
+    showError('');
+    posting = true;
+    if (els.post) {
+      els.post.disabled = true;
+      els.post.textContent = 'Posting…';
+    }
+    try {
+      const response = await fetch(`${API_BASE}/api/team-hub`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'note', from, role: role || 'Teammate', text, session: getTeamHubSessionId() })
+      });
+      let payload = null;
+      try { payload = await response.json(); } catch { payload = null; }
+      if (!response.ok) throw new Error(payload?.error || `Server returned ${response.status}`);
+      if (els.text) els.text.value = '';
+      if (payload?.teamHub) updateTeamHub({ teamHub: payload.teamHub });
+      else await refreshTeamHub();
+    } catch (error) {
+      showError(`Could not post the update: ${error?.message || 'server unavailable'}. Try again when the local server is running.`);
+    } finally {
+      posting = false;
+      if (els.post) {
+        els.post.disabled = false;
+        els.post.textContent = 'Post update';
+      }
+    }
+  }
+
+  function initTeamHub() {
+    if (initialized) return;
+    initialized = true;
+    els = {
+      root: document.getElementById('team-hub'),
+      sub: document.getElementById('team-hub-sub'),
+      status: document.getElementById('team-hub-status'),
+      stats: document.getElementById('team-hub-stats'),
+      apps: document.getElementById('team-hub-apps'),
+      appsNote: document.getElementById('team-hub-apps-note'),
+      sessions: document.getElementById('team-hub-sessions'),
+      sessionsWrap: document.getElementById('team-hub-sessions-wrap'),
+      sessionsEmpty: document.getElementById('team-hub-sessions-empty'),
+      sessionCount: document.getElementById('team-hub-session-count'),
+      notes: document.getElementById('team-hub-notes'),
+      notesWrap: document.getElementById('team-hub-notes-wrap'),
+      notesEmpty: document.getElementById('team-hub-notes-empty'),
+      noteCount: document.getElementById('team-hub-note-count'),
+      form: document.getElementById('team-hub-form'),
+      from: document.getElementById('team-hub-from'),
+      role: document.getElementById('team-hub-role'),
+      text: document.getElementById('team-hub-text'),
+      post: document.getElementById('team-hub-post'),
+      error: document.getElementById('team-hub-error')
+    };
+    if (!els.root) return;
+    if (els.form) els.form.addEventListener('submit', submitNote);
+  }
+
+  Object.assign(RT, { initTeamHub, updateTeamHub, refreshTeamHub, getTeamHubSessionId });
+})(window.RoundTable);

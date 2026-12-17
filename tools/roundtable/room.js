@@ -36,18 +36,30 @@
       if (!seat) continue;
       const agent = byId.get(def.id);
       const stat = seat.querySelector('.seat-stat');
-      if (!agent || agent.status === 'waiting') {
+      const latestLive = agent?.latestLive || null;
+      const liveFresh = typeof RT.liveUpdateFresh === 'function' && RT.liveUpdateFresh(latestLive);
+      seat.classList.toggle('is-live', liveFresh);
+      const liveTitle = latestLive
+        ? ` Latest update (${relativeTime(latestLive.ts) || clockTime(latestLive.ts) || 'live'}): ${String(latestLive.text || '').replace(/\s+/g, ' ').slice(0, 180)}`
+        : '';
+      if (!agent || (agent.status === 'waiting' && !latestLive)) {
         setText(stat, 'waiting');
         setAttr(seat, 'title', `${def.name} · waiting for a local report`);
         continue;
       }
-      const open = agent.counts?.openTotal || 0;
-      const high = agent.counts?.highOpen || 0;
-      setText(stat, open === 0 ? 'all clear' : `${open} open`);
-      const countText = open === 0
-        ? 'No open findings.'
-        : `${open} open finding${open === 1 ? '' : 's'}${high ? `, ${high} high.` : '.'}`;
-      setAttr(seat, 'title', `${def.name} · ${countText} ${agent.summary || ''}`.trim());
+      if (agent.status === 'waiting') {
+        setText(stat, liveFresh ? 'reporting' : 'reported');
+        setAttr(seat, 'title', `${def.name} · live update, no local report yet.${liveTitle}`);
+        continue;
+      }
+      const open = agent.counts?.openTotal || 0, high = agent.counts?.highOpen || 0, live = agent.counts?.live || 0;
+      const statText = `${open === 0 ? 'all clear' : `${open} open`}${liveFresh ? ' · live' : ''}`;
+      setText(stat, statText);
+      const liveNote = live ? ` ${live} live-test note${live === 1 ? '' : 's'} (not counted as open).` : '';
+      const liveStatus = liveFresh ? ' Reporting a live update.' : '';
+      const countBase = open === 0 ? 'No open findings.' : `${open} open finding${open === 1 ? '' : 's'}${high ? `, ${high} high.` : '.'}`;
+      const countText = `${countBase}${liveNote}${liveStatus}`;
+      setAttr(seat, 'title', `${def.name} · ${countText} ${agent.summary || ''}${liveTitle}`.trim());
     }
   }
 
@@ -133,10 +145,11 @@
     const summary = String(agent.summary || '').replace(/\s+/g, ' ').trim();
     if (summary) return summary;
     const counts = agent.counts || {};
+    const liveNote = counts.live ? ` ${counts.live} live-test note${counts.live === 1 ? '' : 's'} (not counted as open).` : '';
     if (agent.checks && agent.checks.total) {
-      return `${agent.checks.passed} of ${agent.checks.total} checks passed. ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.`;
+      return `${agent.checks.passed} of ${agent.checks.total} checks passed. ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.${liveNote}`;
     }
-    return `${counts.fixed || 0} fixed and ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.`;
+    return `${counts.fixed || 0} fixed and ${counts.openTotal || 0} open finding${(counts.openTotal || 0) === 1 ? '' : 's'}.${liveNote}`;
   }
 
   function reportMeta(agent) {
@@ -146,6 +159,7 @@
     if (checks && checks.total) parts.push(`${checks.passed} of ${checks.total} checks`);
     parts.push(`${counts.fixed || 0} fixed`);
     parts.push(`${counts.openTotal || 0} open`);
+    if (counts.live) parts.push(`${counts.live} live-test note${counts.live === 1 ? '' : 's'}`);
     if (agent.evidenceCount) parts.push(`${agent.evidenceCount} evidence item${agent.evidenceCount === 1 ? '' : 's'}`);
     return parts.join(' · ');
   }
@@ -258,6 +272,9 @@
 
   function applyState(payload, forceApp = false) {
     state.lastPayload = payload;
+    if (typeof RT.updateTeamHub === 'function') RT.updateTeamHub(payload);
+    if (typeof RT.updateFixRequests === 'function') RT.updateFixRequests(payload);
+    if (typeof RT.updateWatcherInbox === 'function') RT.updateWatcherInbox(payload);
     if (typeof payload.pollMs === 'number' && payload.pollMs > 0) state.pollMs = payload.pollMs;
     state.apps = Array.isArray(payload.apps) ? payload.apps : [];
 
@@ -278,7 +295,7 @@
       state.trackerDay = '';
       if (state.logPathShown !== '') {
         state.logPathShown = '';
-        el.talkFootnote.replaceChildren('Click a reviewer or a note to bring it to the table. Every update is appended to ');
+        el.talkFootnote.replaceChildren('Click a note to open its before/after storyboard. Every update is appended to ');
         const code = document.createElement('code');
         code.textContent = 'roundtable/live-log.jsonl';
         el.talkFootnote.append(code, '.');
@@ -301,6 +318,7 @@
       RT.renderFeed('top');
       RT.renderTracker();
       RT.renderAppStats();
+      if (typeof RT.updateBotCrew === 'function') RT.updateBotCrew(payload);
       if (focusNeedsHome && el.liveToggle) el.liveToggle.focus({ preventScroll: true });
       return;
     }
@@ -318,7 +336,7 @@
 
     if (state.logPathShown !== (app.logPath || '')) {
       state.logPathShown = app.logPath || '';
-      el.talkFootnote.replaceChildren('Click a reviewer or a note to bring it to the table. Every update is appended to ');
+      el.talkFootnote.replaceChildren('Click a note to open its before/after storyboard. Every update is appended to ');
       const code = document.createElement('code');
       code.textContent = app.logPath || 'roundtable/live-log.jsonl';
       el.talkFootnote.append(code, '.');
@@ -343,9 +361,11 @@
     }
     setText(el.tableCount, app.openTotal > 0 ? `${app.openTotal} open items` : 'All clear');
     const reportsIn = app.agents.filter(agent => agent.status === 'report').length;
-    setText(el.tableSub, allScope
+    const liveTotal = app.liveTotal || app.agents.reduce((sum, agent) => sum + (agent.counts?.live || 0), 0);
+    const liveSuffix = liveTotal ? ` · ${liveTotal} live-test note${liveTotal === 1 ? '' : 's'}` : '';
+    setText(el.tableSub, (allScope
       ? `${app.projectCount} projects · ${app.reportCount} of ${app.projectCount * AGENTS.length} reports in · ${app.fixedTotal} fixed`
-      : `${reportsIn} of ${AGENTS.length} reports in · ${app.fixedTotal} fixed`);
+      : `${reportsIn} of ${AGENTS.length} reports in · ${app.fixedTotal} fixed`) + liveSuffix);
 
     setText(el.watchDetail, allScope
       ? `${app.projectCount} projects · ${app.fileCount} files under test-results`
@@ -365,10 +385,11 @@
     renderHordeRoster();
     RT.renderTracker();
     RT.renderAppStats();
+    if (typeof RT.updateBotCrew === 'function') RT.updateBotCrew(payload);
 
     const messages = RT.sortNewestFirst(Array.isArray(app.feed) ? app.feed : []);
     const nextSignature = messages.map(message => [
-      message.id, message.agent, message.ts || '', message.projectName || '', message.replyTo || '', message.text
+      message.id, message.agent, message.ts || '', message.projectName || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
     ].join(':')).join('|');
     const previousIds = new Set(state.messages.map(message => message.id));
     const changedFeed = nextSignature !== state.feedSignature || appChanged;
