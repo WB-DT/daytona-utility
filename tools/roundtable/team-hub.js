@@ -193,16 +193,16 @@
   function updateTeamHub(payload) {
     const hub = payload && payload.teamHub;
     if (!hub || typeof hub !== 'object') return;
+    const notes = Array.isArray(hub.notes) ? hub.notes : [];
     const nextSignature = JSON.stringify([
       hub.updatedAt || '',
       hub.noteCount || 0,
       hub.sessions || [],
       hub.stats || null,
-      (hub.notes || []).map(note => [note.id, note.ts, note.from, note.role, note.session, note.text])
+      notes.slice(0, 12).map(note => [note.id, note.ts, note.from, note.role, note.session, note.text])
     ]);
     if (nextSignature === renderSignature) return;
     renderSignature = nextSignature;
-    const notes = Array.isArray(hub.notes) ? hub.notes : [];
     const noteCount = Number.isFinite(Number(hub.noteCount)) ? Number(hub.noteCount) : notes.length;
     const sessions = Array.isArray(hub.sessions) ? hub.sessions : [];
     const activeCount = sessions.filter(session => session.active).length;

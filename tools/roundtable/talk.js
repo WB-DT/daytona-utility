@@ -4,12 +4,19 @@
 
   const {
     API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
-    dateKeyLocal, el, messageAuthor, messageInitial, reducedMotion, setText, state
+    dateKeyLocal, el, messageAuthor, messageInitial, reducedMotion, setAttr, setText, state
   } = RT;
   let storyId = '';
   let storyScope = '';
   let storyOpenSeq = 0;
   let shotTrigger = null;
+  const FILTER_DEFAULTS = { query: '', project: 'all', sender: 'all', type: 'all' };
+  const TALK_TYPES = new Set(['all', 'fix', 'chat', 'screenshots']);
+  let filtersInitialized = false;
+  let projectOptionsKey = '';
+  let senderOptionsKey = '';
+  let lastFilterActive = false;
+  let filterHistoryLoading = false;
 
   function sortNewestFirst(list) {
     const seen = new Set();
@@ -250,8 +257,281 @@
     });
   }
 
+  function talkFilterState() {
+    if (!state.talkFilters || typeof state.talkFilters !== 'object') state.talkFilters = { ...FILTER_DEFAULTS };
+    return state.talkFilters;
+  }
+
+  function normalizedQuery(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function messageProject(message) {
+    const projectId = String(message?.projectId || '').trim();
+    const projectName = String(message?.projectName || '').trim();
+    if (projectId) return { id: projectId, name: projectName || projectId };
+    if (state.app && state.app.id && state.app.id !== 'all') {
+      return { id: state.app.id, name: String(state.app.name || state.app.id) };
+    }
+    return { id: '', name: projectName };
+  }
+
+  function senderLabel(message) {
+    return String(messageAuthor(message) || '').trim() || 'Team';
+  }
+
+  function senderKey(message) {
+    return senderLabel(message).toLowerCase();
+  }
+
+  function isFixRequestNote(message) {
+    const role = String(message?.role || '');
+    if (/fix\s*request/i.test(role)) return true;
+    if (message?.kind === 'fix-request' || message?.source === 'fix-request') return true;
+    return /\bfix[\s-]?requests?\b/i.test(String(message?.text || ''));
+  }
+
+  function isChatNote(message) {
+    return message?.agent === 'team-hub'
+      || message?.projectId === 'team-hub'
+      || message?.kind === 'team-hub'
+      || message?.source === 'team-hub'
+      || String(message?.id || '').startsWith('hub:');
+  }
+
+  function isScreenshotNote(message) {
+    const shots = message?.screenshots;
+    return Boolean(shots && (shots.before || shots.after));
+  }
+
+  function messageMatchesTalkType(message, type) {
+    if (type === 'fix') return isFixRequestNote(message);
+    if (type === 'chat') return isChatNote(message);
+    if (type === 'screenshots') return isScreenshotNote(message);
+    return true;
+  }
+
+  function talkFiltersActive(filters = talkFilterState()) {
+    return Boolean(normalizedQuery(filters.query) || filters.project !== 'all' || filters.sender !== 'all' || filters.type !== 'all');
+  }
+
+  function hubNotesUnloaded() {
+    const loaded = Array.isArray(state.hubNotes) ? state.hubNotes.length : 0;
+    const total = Number.isFinite(Number(state.hubNotesTotal)) ? Number(state.hubNotesTotal) : loaded;
+    return Math.max(0, total - loaded);
+  }
+
+  function totalTalkCount(messages = state.messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    return list.length + hubNotesUnloaded();
+  }
+
+  function archiveNeedsOlderHubNotes() {
+    if (!state.hubNotesHasMore) return false;
+    const cursorId = state.hubNotesCursor ? `hub:${state.hubNotesCursor}` : '';
+    const boundary = cursorId ? state.messages.findIndex(message => message.id === cursorId) : -1;
+    if (boundary < 0) return true;
+    return state.visibleCount + ARCHIVE_PAGE > boundary;
+  }
+
+  function filterNeedsOlderHubNotes(filters = talkFilterState()) {
+    if (filters.project !== 'all' && filters.project !== 'team-hub') return false;
+    if (filters.type === 'screenshots') return false;
+    return true;
+  }
+
+  function messageMatchesTalkFilters(message, filters) {
+    const query = normalizedQuery(filters.query);
+    if (query) {
+      const project = messageProject(message);
+      const haystack = [message.text, senderLabel(message), project.name, message.role || ''].join('\n').toLowerCase();
+      if (!query.split(' ').every(token => haystack.includes(token))) return false;
+    }
+    if (filters.project !== 'all' && messageProject(message).id !== filters.project) return false;
+    if (filters.sender !== 'all' && senderKey(message) !== filters.sender) return false;
+    return messageMatchesTalkType(message, filters.type);
+  }
+
+  function filteredTalkIndexes(messages = state.messages, filters = talkFilterState()) {
+    const indexes = [];
+    (Array.isArray(messages) ? messages : []).forEach((message, index) => {
+      if (message && messageMatchesTalkFilters(message, filters)) indexes.push(index);
+    });
+    return indexes;
+  }
+
+  function buildProjectOptions(messages) {
+    const projects = new Map();
+    messages.forEach(message => {
+      const project = messageProject(message);
+      if (project.id && !projects.has(project.id)) projects.set(project.id, project.name || project.id);
+    });
+    const order = new Map((state.apps || []).map((app, index) => [app.id, index]));
+    order.set('team-hub', (state.apps || []).length + 1000);
+    return [...projects.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => {
+        const orderA = order.has(a.id) ? order.get(a.id) : 5000;
+        const orderB = order.has(b.id) ? order.get(b.id) : 5000;
+        return orderA - orderB || a.name.localeCompare(b.name);
+      });
+  }
+
+  function buildSenderOptions(messages) {
+    const senders = new Map();
+    const addSender = name => {
+      const label = String(name || '').trim();
+      const key = label.toLowerCase();
+      if (key && !senders.has(key)) senders.set(key, label);
+    };
+    (Array.isArray(state.hubSenders) ? state.hubSenders : []).forEach(addSender);
+    messages.forEach(message => {
+      const key = senderKey(message);
+      if (key && !senders.has(key)) senders.set(key, senderLabel(message));
+    });
+    return [...senders.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }
+
+  function syncFilterSelect(select, options, allLabel, selected) {
+    if (!select) return;
+    const fragment = document.createDocumentFragment();
+    const allOption = document.createElement('option');
+    allOption.value = 'all';
+    allOption.textContent = allLabel;
+    fragment.appendChild(allOption);
+    options.forEach(item => {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.name;
+      fragment.appendChild(option);
+    });
+    select.replaceChildren(fragment);
+    select.value = selected;
+  }
+
+  function syncTalkFilters(messages) {
+    if (el.talkFilters) el.talkFilters.hidden = messages.length === 0;
+    const filters = talkFilterState();
+    const projects = buildProjectOptions(messages);
+    const senders = buildSenderOptions(messages);
+    if (filters.project !== 'all' && !projects.some(item => item.id === filters.project)) filters.project = 'all';
+    if (filters.sender !== 'all' && !senders.some(item => item.id === filters.sender)) filters.sender = 'all';
+    if (!TALK_TYPES.has(filters.type)) filters.type = 'all';
+    const nextProjectKey = projects.map(item => `${item.id}\u0001${item.name}`).join('\u0002');
+    if (nextProjectKey !== projectOptionsKey && el.talkFilterProject) {
+      projectOptionsKey = nextProjectKey;
+      syncFilterSelect(el.talkFilterProject, projects, 'All projects', filters.project);
+    } else if (el.talkFilterProject && el.talkFilterProject.value !== filters.project) {
+      el.talkFilterProject.value = filters.project;
+    }
+    const nextSenderKey = senders.map(item => `${item.id}\u0001${item.name}`).join('\u0002');
+    if (nextSenderKey !== senderOptionsKey && el.talkFilterSender) {
+      senderOptionsKey = nextSenderKey;
+      syncFilterSelect(el.talkFilterSender, senders, 'All senders', filters.sender);
+    } else if (el.talkFilterSender && el.talkFilterSender.value !== filters.sender) {
+      el.talkFilterSender.value = filters.sender;
+    }
+    if (el.talkSearch && el.talkSearch.value !== String(filters.query || '')) el.talkSearch.value = filters.query || '';
+    if (el.talkFilters) {
+      el.talkFilters.querySelectorAll('[data-talk-type]').forEach(button => {
+        const pressed = String(button.dataset.talkType === filters.type);
+        if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+      });
+    }
+    return filters;
+  }
+
+  function applyTalkFilterChange(skipHistoryLoad = false) {
+    const filters = talkFilterState();
+    const active = talkFiltersActive(filters);
+    if (active && !skipHistoryLoad && filterNeedsOlderHubNotes(filters) && state.hubNotesHasMore && !filterHistoryLoading && typeof RT.loadAllHubNotes === 'function') {
+      filterHistoryLoading = true;
+      const pending = RT.loadAllHubNotes();
+      if (pending && typeof pending.then === 'function') {
+        pending.then(() => {
+          filterHistoryLoading = false;
+          if (talkFiltersActive()) applyTalkFilterChange(true);
+        });
+      } else {
+        filterHistoryLoading = false;
+      }
+    }
+    const indexes = filteredTalkIndexes(state.messages, filters);
+    if (!state.override) {
+      if (!active) {
+        if (lastFilterActive || state.activeIndex < 0) state.activeIndex = indexes.length ? 0 : -1;
+      } else if (!indexes.length) {
+        state.activeIndex = -1;
+      } else if (!indexes.includes(state.activeIndex)) {
+        state.activeIndex = indexes[0];
+      }
+    }
+    renderFeed('top');
+    if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+  }
+
+  function resetTalkFilters(render = false) {
+    const filters = talkFilterState();
+    filters.query = FILTER_DEFAULTS.query;
+    filters.project = FILTER_DEFAULTS.project;
+    filters.sender = FILTER_DEFAULTS.sender;
+    filters.type = FILTER_DEFAULTS.type;
+    if (el.talkSearch) el.talkSearch.value = '';
+    if (el.talkFilterProject) el.talkFilterProject.value = 'all';
+    if (el.talkFilterSender) el.talkFilterSender.value = 'all';
+    if (el.talkFilters) {
+      el.talkFilters.querySelectorAll('[data-talk-type]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.talkType === 'all'));
+      });
+    }
+    if (!render) return;
+    if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
+    renderFeed('top');
+    if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+  }
+
+  function clearTalkFilters() {
+    resetTalkFilters(false);
+    if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
+    renderFeed('top');
+    if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+    const target = el.talkSearch || el.liveToggle;
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function initTalkFilters() {
+    if (filtersInitialized) return;
+    if (!el.talkSearch || !el.talkFilterProject || !el.talkFilterSender) return;
+    filtersInitialized = true;
+    el.talkSearch.value = talkFilterState().query || '';
+    el.talkSearch.addEventListener('input', () => {
+      talkFilterState().query = el.talkSearch.value;
+      applyTalkFilterChange();
+    });
+    el.talkFilterProject.addEventListener('change', () => {
+      talkFilterState().project = el.talkFilterProject.value || 'all';
+      applyTalkFilterChange();
+    });
+    el.talkFilterSender.addEventListener('change', () => {
+      talkFilterState().sender = el.talkFilterSender.value || 'all';
+      applyTalkFilterChange();
+    });
+    if (el.talkFilters) {
+      el.talkFilters.querySelectorAll('[data-talk-type]').forEach(button => {
+        button.addEventListener('click', () => {
+          const next = button.dataset.talkType || 'all';
+          talkFilterState().type = TALK_TYPES.has(next) ? next : 'all';
+          applyTalkFilterChange();
+        });
+      });
+    }
+    if (el.talkFilterClear) el.talkFilterClear.addEventListener('click', clearTalkFilters);
+  }
+
   function renderFeed(mode = 'top') {
-    const messages = state.messages;
+    const allMessages = Array.isArray(state.messages) ? state.messages : [];
     const active = document.activeElement;
     const focusedItem = active && active.closest ? active.closest('.talk-item') : null;
     const focusedMessageId = focusedItem ? focusedItem.dataset.messageId : '';
@@ -270,7 +550,38 @@
         };
       }
     }
-    if (!messages.length) {
+
+    const filters = syncTalkFilters(allMessages);
+    const filterActive = talkFiltersActive(filters);
+    lastFilterActive = filterActive;
+    const filteredIndexes = filterActive ? filteredTalkIndexes(allMessages, filters) : [];
+    const totalNotes = totalTalkCount(allMessages);
+    let visibleCount = 0;
+    if (!filterActive && allMessages.length) {
+      visibleCount = Math.min(Math.max(1, state.visibleCount), allMessages.length);
+      state.visibleCount = visibleCount;
+    }
+    const entries = filterActive
+      ? filteredIndexes.map(index => ({ message: allMessages[index], index }))
+      : allMessages.slice(0, visibleCount).map((message, index) => ({ message, index }));
+    const matches = entries.length;
+    const noteWord = count => count === 1 ? 'note' : 'notes';
+    const historyUnavailable = filterActive && hubNotesUnloaded() > 0 && !filterHistoryLoading && filterNeedsOlderHubNotes(filters) && Boolean(state.hubNotesError);
+    let summary = `${totalNotes} ${noteWord(totalNotes)}`;
+    if (filterActive) {
+      if (filterHistoryLoading) summary = `Loading older notes… ${totalNotes} ${noteWord(totalNotes)} total.`;
+      else if (historyUnavailable) summary = `Could not load older notes. Showing ${matches} of ${allMessages.length} loaded ${noteWord(allMessages.length)}.`;
+      else summary = matches
+        ? `Showing ${matches} of ${totalNotes} ${noteWord(totalNotes)}`
+        : `No notes match these filters. ${totalNotes} ${noteWord(totalNotes)} total.`;
+    }
+    setText(el.talkFilterSummary, summary);
+    if (el.talkFilterClear) el.talkFilterClear.hidden = !filterActive;
+    setAttr(el.talkList, 'aria-label', filterActive
+      ? `Filtered conversation, newest first. ${matches} matching ${noteWord(matches)}.`
+      : 'Conversation, newest first. Scroll down to open older updates.');
+
+    if (!allMessages.length) {
       el.talkList.replaceChildren();
       el.talkEmpty.hidden = false;
       el.talkEmpty.textContent = state.app
@@ -280,12 +591,25 @@
       if (focusedMessageId || focusedMore) el.liveToggle.focus({ preventScroll: true });
       return;
     }
+    if (!entries.length) {
+      el.talkList.replaceChildren();
+      el.talkEmpty.hidden = false;
+      el.talkEmpty.textContent = filterHistoryLoading
+        ? 'Loading older notes to search the full archive…'
+        : historyUnavailable
+          ? 'Could not load older notes. Check the local server and try again.'
+          : 'No notes match these filters. Change the search or choose Clear filters.';
+      syncStoryboard();
+      if (focusedMessageId || focusedMore) {
+        const fallback = el.talkSearch || el.liveToggle;
+        if (fallback) fallback.focus({ preventScroll: true });
+      }
+      return;
+    }
     el.talkEmpty.hidden = true;
-    const visibleCount = Math.min(Math.max(1, state.visibleCount), messages.length);
-    state.visibleCount = visibleCount;
     const fragment = document.createDocumentFragment();
     let previousDay = '';
-    messages.slice(0, visibleCount).forEach((message, index) => {
+    entries.forEach(({ message, index }, position) => {
       const dayKey = message.ts ? dateKeyLocal(new Date(message.ts)) : '';
       if (dayKey && dayKey !== previousDay) {
         const divider = document.createElement('li');
@@ -306,7 +630,8 @@
       button.dataset.agent = message.agent;
       if (message.projectId) button.dataset.app = message.projectId;
       if (state.newIds.has(message.id)) button.classList.add('is-new');
-      if (index > 0 && messages[index - 1].agent === message.agent && (messages[index - 1].author || '') === (message.author || '') && (messages[index - 1].session || '') === (message.session || '')) button.classList.add('is-followup');
+      const previous = position > 0 ? entries[position - 1] : null;
+      if (previous && previous.index === index - 1 && previous.message.agent === message.agent && (previous.message.author || '') === (message.author || '') && (previous.message.session || '') === (message.session || '')) button.classList.add('is-followup');
       const timeLabel = message.ts ? clockTime(message.ts) : '';
       const shots = message.screenshots || {};
       const shotCount = (shots.before ? 1 : 0) + (shots.after ? 1 : 0);
@@ -353,7 +678,7 @@
       const text = document.createElement('span');
       text.className = 'talk-text';
       text.textContent = message.text;
-      const replyName = replyTargetName(message, messages);
+      const replyName = replyTargetName(message, allMessages);
       if (replyName) {
         const reply = document.createElement('span');
         reply.className = 'talk-reply';
@@ -370,17 +695,22 @@
       li.appendChild(button);
       fragment.appendChild(li);
     });
-    const archived = messages.length - visibleCount;
+    const archived = filterActive ? 0 : Math.max(0, totalNotes - entries.length);
+    const archiveFailed = !filterActive && archived > 0 && Boolean(state.hubNotesError);
     const sentinel = document.createElement('li');
     sentinel.className = `talk-archive-sentinel${archived ? '' : ' is-end'}`;
     const note = document.createElement('span');
     note.id = 'talk-archive-note';
     note.className = 'talk-archive-note';
-    note.textContent = archived
-      ? `${archived} older update${archived === 1 ? '' : 's'} archived · scroll down to open`
-      : 'Start of conversation';
+    note.textContent = filterActive
+      ? 'End of matching notes'
+      : archiveFailed
+        ? `Could not load older notes. ${archived} older update${archived === 1 ? '' : 's'} remain.`
+        : archived
+          ? `${archived} older update${archived === 1 ? '' : 's'} archived · scroll down to open`
+          : 'Start of conversation';
     sentinel.appendChild(note);
-    if (archived > 0) {
+    if (!filterActive && archived > 0) {
       const more = document.createElement('button');
       more.type = 'button';
       more.id = 'talk-more';
@@ -422,7 +752,20 @@
     updateActiveTalkItem(false);
   }
 
-  function revealOlder() {
+  async function revealOlder() {
+    if (talkFiltersActive() || state.hubNotesLoading) return;
+    if (archiveNeedsOlderHubNotes() && typeof RT.loadOlderHubNotes === 'function') {
+      const result = await RT.loadOlderHubNotes(ARCHIVE_PAGE);
+      if (!result || !result.loaded) {
+        if (result?.error) el.liveRegion.textContent = 'Could not load older notes. Check the local server and try again.';
+        renderFeed('keep');
+        return;
+      }
+      state.visibleCount += ARCHIVE_PAGE;
+      if (typeof RT.rebuildTalkFromHubCache === 'function') RT.rebuildTalkFromHubCache('keep');
+      else renderFeed('keep');
+      return;
+    }
     if (state.visibleCount >= state.messages.length) return;
     state.visibleCount = Math.min(state.messages.length, state.visibleCount + ARCHIVE_PAGE);
     renderFeed('keep');
@@ -455,5 +798,5 @@
   }
 
 
-  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard });
+  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard, initTalkFilters, resetTalkFilters, talkFiltersActive });
 })(window.RoundTable);

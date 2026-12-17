@@ -90,7 +90,7 @@ Files (safe to read directly, write carefully from other tools):
   test-results/team-hub/roundtable/fix-request-inbox.jsonl new watcher events
   test-results/team-hub/roundtable/fix-request-inbox-read.json inbox read position
   test-results/team-hub/roundtable/live-log.jsonl    append-only hub events
-  HTTP API: GET/POST /api/team-hub, GET/POST /api/fix-requests
+  HTTP API: GET/POST /api/team-hub, GET /api/team-hub/notes?before=<id>&limit=<n>, GET/POST /api/fix-requests
 
 Examples:
   node tools/team-hub.mjs post --from "Buffy" --role "Coordinator" --text "Reporting app build started." --session main
@@ -390,7 +390,7 @@ function readHubStatus() {
     logPath: 'test-results/team-hub/roundtable/live-log.jsonl',
     updatedAt: notes.find(note => note.ts)?.ts || sessions.find(session => session.active)?.updatedAt || null,
     noteCount: notes.length,
-    notes: notes.slice(0, 60),
+    notes,
     sessions,
     stats: { currency: 'USD', todayKey: dateKey, today, totals, apps }
   };

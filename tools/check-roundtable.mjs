@@ -68,6 +68,19 @@ async function getJson(url, options) {
   try { body = JSON.parse(text); } catch { body = text; }
   return { status: response.status, body };
 }
+async function fetchAllHubNotes(base) {
+  const notes = [];
+  let before = '';
+  for (let guard = 0; guard < 30; guard += 1) {
+    const query = `limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}`;
+    const { status, body } = await getJson(`${base}/api/team-hub/notes?${query}`);
+    if (status !== 200 || !Array.isArray(body?.notes)) break;
+    notes.push(...body.notes);
+    if (!body.notesHasMore || !body.nextBefore) break;
+    before = body.nextBefore;
+  }
+  return notes;
+}
 
 // Browser modules parse and have no duplicate top-level function declarations.
 const modulePaths = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
@@ -122,6 +135,32 @@ try {
   for (const name of ['fix-request-watch.lock', 'fix-request-watch.json', 'fix-request-inbox.jsonl', 'fix-request-inbox-read.json', 'fix-requests.json']) {
     rmSync(join(tempRoot, 'test-results', 'team-hub', 'roundtable', name), { force: true });
   }
+  // Seed older Team Hub notes so the full history reaches Table talk beyond the newest 60.
+  const seedFeedPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'feed.json');
+  const seedFeed = JSON.parse(readFileSync(seedFeedPath, 'utf8'));
+  const seededMessages = Array.isArray(seedFeed.messages) ? seedFeed.messages : [];
+  const archiveBase = Date.parse('2026-12-01T00:00:00.000Z');
+  for (let index = 1; index <= 70; index += 1) {
+    seededMessages.push({
+      id: `hub-archive-${String(index).padStart(3, '0')}`,
+      ts: new Date(archiveBase + index * 60000).toISOString(),
+      from: 'Archive chat',
+      role: 'History',
+      session: 'chat-archive',
+      text: `Archived chat note ${index} for full Table talk history.`,
+      source: 'team-hub'
+    });
+  }
+  seededMessages.push({
+    id: 'hub-archive-000',
+    ts: new Date(archiveBase - 60000).toISOString(),
+    from: 'Early Sender',
+    role: 'History',
+    session: 'chat-archive',
+    text: 'Old-only sender note for the filter list.',
+    source: 'team-hub'
+  });
+  writeFileSync(seedFeedPath, `${JSON.stringify({ ...seedFeed, schema: 1, updatedAt: new Date().toISOString(), messages: seededMessages }, null, 2)}\n`);
   scratchDir = join(tempRoot, 'test-results', scratchId);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -193,6 +232,15 @@ try {
     const expectedTodayTotals = metricsTotal(state.apps.map(app => app.tracker.days?.[todayKey]).filter(Boolean));
     check('team hub is excluded from apps and exposes live shared totals', stateResponse.status === 200 && state.apps.every(app => app.id !== 'team-hub') && hub?.id === 'team-hub' && hub?.stats?.todayKey === todayKey && metricKeys.every(key => hub.stats.totals[key] === expectedAllTotals[key] && hub.stats.today[key] === expectedTodayTotals[key]) && hub.stats.apps.length === 3 && hub.stats.apps.every(item => state.apps.some(app => app.id === item.id && app.name === item.name)), JSON.stringify({ totals: hub?.stats?.totals, expectedAllTotals, today: hub?.stats?.today }));
     check('team hub starts with the shared seed note and a valid session list', hub?.notes?.some(note => note.id === 'hub-seed-1' && note.text.includes('Team Hub is live')) && hub?.noteCount >= 1 && Array.isArray(hub?.sessions) && hub.sessions.every(session => typeof session.id === 'string') && typeof hub?.updatedAt === 'string', JSON.stringify({ notes: hub?.notes, sessions: hub?.sessions }));
+    const fullHub = (await getJson(`${base}/api/team-hub`)).body;
+    const allHubFeedNotes = await fetchAllHubNotes(base);
+    const hubStateNotes = hub?.notes || [];
+    const hubApiNotes = fullHub?.notes || [];
+    const stateNewestMatches = hubStateNotes.length === 60 && allHubFeedNotes.length === hub.noteCount && hubStateNotes.every((note, index) => note.id === allHubFeedNotes[index]?.id) && !hubStateNotes.some(note => note.id === 'hub-archive-001') && allHubFeedNotes.some(note => note.id === 'hub-archive-001');
+    check('team hub state sends the newest 60 notes while the hub API keeps full history', hub?.noteCount === allHubFeedNotes.length && hub.noteCount > 60 && hubStateNotes.length === 60 && hub.notesLimit === 60 && hub.notesHasMore === true && stateNewestMatches && hub.senders?.includes('Early Sender') && hub.senders?.includes('Archive chat') && hubApiNotes.length === fullHub.noteCount && fullHub.noteCount === hub.noteCount && fullHub.notesHasMore === false && hubApiNotes[0]?.id === hubStateNotes[0]?.id && hubApiNotes[hubApiNotes.length - 1]?.id === 'hub-archive-000' && new Set(allHubFeedNotes.map(note => note.id)).size === allHubFeedNotes.length, JSON.stringify({ stateNotes: hubStateNotes.length, noteCount: hub?.noteCount, apiNotes: hubApiNotes.length, totalFetched: allHubFeedNotes.length, senders: hub?.senders?.length }));
+    const olderPage = await getJson(`${base}/api/team-hub/notes?before=${encodeURIComponent(hubStateNotes[hubStateNotes.length - 1].id)}&limit=20`);
+    const olderPageNotes = olderPage.body?.notes || [];
+    check('team hub notes endpoint pages older notes from a cursor', olderPage.status === 200 && olderPageNotes.length === 20 && olderPage.body.noteCount === hub.noteCount && olderPage.body.notesHasMore === true && olderPage.body.nextBefore === olderPageNotes[19]?.id && olderPageNotes.every(note => !hubStateNotes.some(item => item.id === note.id)) && olderPageNotes.every((note, index, list) => index === 0 || Date.parse(list[index - 1].ts) >= Date.parse(note.ts)) && (await getJson(`${base}/api/team-hub/notes?limit=bad`)).status === 400 && (await getJson(`${base}/api/team-hub/notes?limit=61`)).status === 400, JSON.stringify({ status: olderPage.status, count: olderPageNotes.length, hasMore: olderPage.body?.notesHasMore, nextBefore: olderPage.body?.nextBefore }));
 
     const notePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Horde', role: 'QA', text: 'Team Hub API check <b>live</b> <script>window.__hubApiXss=1</script>', session: 'check-chat' }) });
     check('team hub API posts and sanitizes a shared note', notePost.status === 201 && notePost.body.ok === true && notePost.body.entry?.from === 'Horde' && notePost.body.entry?.role === 'QA' && notePost.body.entry?.session === 'check-chat' && notePost.body.entry?.text === 'Team Hub API check live' && notePost.body.teamHub?.notes?.[0]?.id === notePost.body.entry.id, JSON.stringify({ status: notePost.status, entry: notePost.body.entry }));
@@ -511,6 +559,8 @@ try {
   // Main page: features, idle DOM stability, axe, mobile layout.
   {
     const { context, page, errors } = await openPage();
+    const archiveRequests = [];
+    page.on('request', request => { if (request.url().includes('/api/team-hub/notes')) archiveRequests.push(request.url()); });
     await waitReady(page);
     check('page uses shared tracker rules', await page.evaluate(() => Boolean(window.RoundTableTracker) && window.RoundTable.trackerRules === window.RoundTableTracker && window.RoundTableTracker.normalizeTrackerEntry({ notes: ' a\r\nb ' }).notes === 'a\nb'));
     check('default All projects scope shows 18 seats and 3 groups', await page.locator('.horde-member').count() === 18 && await page.locator('.horde-group').count() === 3 && await page.locator('.app-switch[data-app="all"]').getAttribute('aria-pressed') === 'true');
@@ -587,6 +637,60 @@ try {
     check('All projects events keep the newest 12 in time order', watchCap.count === 12 && watchCap.first === 'Cap App: Event 8' && watchCap.last === 'Cap App: Event 19' && watchCap.chronological, JSON.stringify(watchCap));
 
     // Archive and day filter.
+    const archiveStateNow = (await getJson(`${base}/api/state`)).body;
+    const archiveHubNotesNow = await fetchAllHubNotes(base);
+    const archiveExpectedTotal = archiveStateNow.apps.reduce((sum, app) => sum + (app.feed?.length || 0), 0) + archiveHubNotesNow.length;
+    const pageArchiveRequestsBefore = archiveRequests.length;
+    const initialArchive = await page.evaluate(() => ({
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      more: document.getElementById('talk-more')?.textContent || '',
+      hubLoaded: Array.isArray(window.RoundTable.state.hubNotes) ? window.RoundTable.state.hubNotes.length : -1,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      oldestHub: Boolean(document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"]')),
+      items: document.querySelectorAll('.talk-item').length
+    }));
+    check('Table talk starts with the newest 60 Team Hub notes and an archive button', initialArchive.hubLoaded === 60 && initialArchive.hubHasMore && !initialArchive.oldestHub && initialArchive.items === 4 && initialArchive.more === 'Load 20 older updates' && initialArchive.summary === `${archiveExpectedTotal} notes` && archiveRequests.length === pageArchiveRequestsBefore, JSON.stringify({ initialArchive, archiveExpectedTotal, requests: archiveRequests.length }));
+    const scrollStart = await page.evaluate(() => {
+      const rt = window.RoundTable;
+      const list = document.getElementById('talk-list');
+      rt.state.visibleCount = rt.state.messages.length;
+      rt.renderFeed('keep');
+      list.scrollTop = list.scrollHeight;
+      list.dispatchEvent(new Event('scroll'));
+      return { hub: rt.state.hubNotes.length, messages: rt.state.messages.length, hasMore: rt.state.hubNotesHasMore };
+    });
+    await page.waitForFunction(start => {
+      const rt = window.RoundTable;
+      return rt.state.hubNotes.length > start.hub && rt.state.messages.length > start.messages;
+    }, scrollStart, { timeout: 8000 });
+    const scrollLoaded = await page.evaluate(() => ({
+      hub: window.RoundTable.state.hubNotes.length,
+      messages: window.RoundTable.state.messages.length,
+      items: document.querySelectorAll('.talk-item').length,
+      more: document.getElementById('talk-more')?.textContent || ''
+    }));
+    check('Scrolling to the bottom of Table talk loads older Team Hub notes', scrollStart.hub === 60 && scrollStart.hasMore && scrollLoaded.hub > scrollStart.hub && scrollLoaded.messages > scrollStart.messages && scrollLoaded.items === scrollLoaded.messages && scrollLoaded.more.startsWith('Load '), JSON.stringify({ scrollStart, scrollLoaded }));
+    let archiveClicks = 0;
+    while (archiveClicks < 80) {
+      const hasMoreButton = await page.evaluate(() => Boolean(document.getElementById('talk-more')));
+      if (!hasMoreButton) break;
+      const beforeItems = await page.evaluate(() => {
+        const count = document.querySelectorAll('.talk-item').length;
+        document.getElementById('talk-more')?.click();
+        return count;
+      });
+      await page.waitForFunction(prev => {
+        const button = document.getElementById('talk-more');
+        return !button || document.querySelectorAll('.talk-item').length > prev;
+      }, beforeItems, { timeout: 8000 });
+      archiveClicks += 1;
+    }
+    const archiveEnd = await page.evaluate(() => ({
+      hubLoaded: window.RoundTable.state.hubNotes.length,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore,
+      hasMoreButton: Boolean(document.getElementById('talk-more')),
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || ''
+    }));
     const expectedTalk = await page.evaluate(() => {
       const { state, AGENT_BY_ID, SPEAKER_NAMES, dateKeyLocal } = window.RoundTable;
       const messages = state.messages;
@@ -601,13 +705,14 @@ try {
       const days = new Set(messages.filter(message => message.ts).map(message => dateKeyLocal(new Date(message.ts)))).size;
       return { count: messages.length, replies, days };
     });
-    await page.evaluate(() => { let guard = 0; while (document.getElementById('talk-more') && guard < 80) { document.getElementById('talk-more').click(); guard += 1; } });
     const talkSummary = await page.evaluate(() => ({
       items: document.querySelectorAll('.talk-item').length,
       replies: [...document.querySelectorAll('.talk-reply')].map(node => node.textContent).filter(text => text.startsWith('Replying to ')).length,
-      days: document.querySelectorAll('.talk-day').length
+      days: document.querySelectorAll('.talk-day').length,
+      oldestHub: document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"] .talk-text')?.textContent || ''
     }));
-    check('archive renders every talk note with reply labels and day dividers', talkSummary.items === expectedTalk.count && talkSummary.replies === expectedTalk.replies && talkSummary.days === expectedTalk.days && expectedTalk.count >= 134 && expectedTalk.replies >= 53 && expectedTalk.days >= 4, JSON.stringify({ expectedTalk, talkSummary }));
+    check('archive renders every talk note with reply labels and day dividers', talkSummary.items === expectedTalk.count && talkSummary.replies === expectedTalk.replies && talkSummary.days === expectedTalk.days && expectedTalk.count === archiveExpectedTotal && expectedTalk.count >= 134 && expectedTalk.replies >= 53 && expectedTalk.days >= 4, JSON.stringify({ expectedTalk, archiveExpectedTotal, talkSummary }));
+    check('Table talk archive fetches older Team Hub notes only when loading the archive', archiveRequests.length > pageArchiveRequestsBefore && archiveEnd.hubLoaded === archiveHubNotesNow.length && !archiveEnd.hubHasMore && !archiveEnd.hasMoreButton && archiveEnd.archiveNote === 'Start of conversation' && talkSummary.oldestHub.includes('Archived chat note 1 for full Table talk history.'), JSON.stringify({ archiveRequests: archiveRequests.length - pageArchiveRequestsBefore, archiveEnd, oldestHub: talkSummary.oldestHub }));
     await page.selectOption('#tracker-day-filter', '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
     check('day filter Dec 11 shows two logged projects', await page.locator('#tracker-tbody tr.has-data').count() === 2);
@@ -1104,14 +1209,16 @@ try {
     await waitReady(page);
     const feedCount = await page.evaluate(() => {
       const hub = (window.RoundTable.state.lastPayload?.teamHub?.notes || []).filter(note => note && note.id && note.text).length;
+      const hubTotal = Number(window.RoundTable.state.lastPayload?.teamHub?.noteCount) || 0;
       return {
         client: window.RoundTable.state.messages.length,
         server: window.RoundTable.state.apps.reduce((sum, app) => sum + (app.feed || []).length, 0),
         hub,
+        hubTotal,
         archive: document.getElementById('talk-archive-note')?.textContent || ''
       };
     });
-    check('talk feed and archive counts match the server feed', feedCount.client === feedCount.server + feedCount.hub && feedCount.hub > 0 && feedCount.archive.startsWith(`${feedCount.server + feedCount.hub - 4} older update`), JSON.stringify(feedCount));
+    check('talk feed count matches the server feed plus the newest 60 Team Hub notes', feedCount.client === feedCount.server + feedCount.hub && feedCount.hub === 60 && feedCount.hubTotal > 60 && feedCount.archive.startsWith(`${feedCount.server + feedCount.hubTotal - 4} older update`), JSON.stringify(feedCount));
     const sortCheck = await page.evaluate(() => {
       const sorted = window.RoundTable.sortNewestFirst([
         { id: 'same-1', ts: '2026-12-16T10:00:00.000Z', text: 'Repeated update text.' },
@@ -1121,22 +1228,33 @@ try {
       return { count: sorted.length, ids: sorted.map(item => item.id) };
     });
     check('talk sort keeps repeated text from new updates and drops only duplicate ids', sortCheck.count === 2 && sortCheck.ids[0] === 'same-2' && sortCheck.ids[1] === 'same-1', JSON.stringify(sortCheck));
+    const archiveBatch = await page.evaluate(() => ({
+      pageSize: window.RoundTable.ARCHIVE_PAGE,
+      archived: window.RoundTable.state.messages.length - document.querySelectorAll('.talk-item').length,
+      label: document.getElementById('talk-more')?.textContent || ''
+    }));
+    const firstBatch = Math.min(archiveBatch.pageSize, archiveBatch.archived);
+    const expectedBatchLabel = `Load ${firstBatch} older update${firstBatch === 1 ? '' : 's'}`;
     await page.evaluate(() => document.getElementById('talk-more').focus({ preventScroll: true }));
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 8);
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, 4 + archiveBatch.pageSize);
+    const firstLoadCount = await page.evaluate(() => document.querySelectorAll('.talk-item').length);
+    check('archive loads older updates in bigger batches than 4 per click', archiveBatch.pageSize === 20 && archiveBatch.archived >= archiveBatch.pageSize && archiveBatch.label === expectedBatchLabel && firstLoadCount === 4 + archiveBatch.pageSize, JSON.stringify({ archiveBatch, expectedBatchLabel, firstLoadCount }));
     check('archive focus stays on Load older after Enter', await page.evaluate(() => document.activeElement?.id === 'talk-more'));
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 12);
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, 4 + archiveBatch.pageSize * 2);
     check('archive focus stays on Load older after a second Enter', await page.evaluate(() => document.activeElement?.id === 'talk-more'));
+    await page.evaluate(() => window.RoundTable.loadAllHubNotes());
     const talkTotal = await page.evaluate(() => window.RoundTable.state.messages.length);
-    const archiveStart = Math.max(4, talkTotal - 4);
+    const archiveStart = Math.max(4, talkTotal - 3);
     await page.evaluate(count => { window.RoundTable.state.visibleCount = count; window.RoundTable.renderFeed('keep'); }, archiveStart);
     await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, archiveStart);
+    const lastBatchLabel = await page.evaluate(() => document.getElementById('talk-more')?.textContent || '');
     await page.evaluate(() => document.getElementById('talk-more').focus({ preventScroll: true }));
     await page.keyboard.press('Enter');
     await page.waitForFunction(total => document.querySelectorAll('.talk-item').length === total && !document.getElementById('talk-more'), talkTotal);
     const archiveEndFocus = await page.evaluate(() => ({ index: document.activeElement?.dataset?.index || '', cls: document.activeElement?.className || '' }));
-    check('archive focus moves to first newly loaded note at archive end', archiveEndFocus.index === String(archiveStart) && archiveEndFocus.cls.includes('talk-item'), JSON.stringify({ archiveStart, archiveEndFocus }));
+    check('archive focus moves to first newly loaded note at archive end', lastBatchLabel === 'Load 3 older updates' && archiveEndFocus.index === String(archiveStart) && archiveEndFocus.cls.includes('talk-item'), JSON.stringify({ archiveStart, lastBatchLabel, archiveEndFocus }));
     check('talk archive focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -1474,6 +1592,299 @@ try {
     check('offline banner clears immediately when a poll succeeds', await page.evaluate(() => !document.body.classList.contains('is-offline') && document.querySelector('#server-banner').hidden));
     const unexpectedErrors = errors.filter(item => !item.includes('net::ERR_FAILED'));
     check('offline recovery has no script errors', unexpectedErrors.length === 0, JSON.stringify(unexpectedErrors));
+    await context.close();
+  }
+
+  // Table talk search and filters.
+  {
+    const { context, page, errors } = await openPage();
+    const filterRequests = [];
+    page.on('request', request => { if (request.url().includes('/api/team-hub/notes')) filterRequests.push(request.url()); });
+    await waitReady(page);
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const filterState = (await getJson(`${base}/api/state`)).body;
+    const fullHubNotes = await fetchAllHubNotes(base);
+    const hubNotesCount = fullHubNotes.length;
+    const archiveCount = fullHubNotes.filter(note => note.from === 'Archive chat').length;
+    const workforceApp = filterState.apps.find(app => app.id === 'workforce');
+    const workforceFeedCount = workforceApp.feed.length;
+    const rawMessages = [
+      ...filterState.apps.flatMap(app => app.feed || []),
+      ...fullHubNotes.map(note => ({ id: `hub:${note.id}`, role: note.role, text: note.text, source: 'team-hub', kind: 'team-hub' }))
+    ];
+    const filterTotal = rawMessages.length;
+    const loadedHubNotes = filterState.teamHub.notes.length;
+    const initialLoadedTotal = filterState.apps.reduce((sum, app) => sum + (app.feed?.length || 0), 0) + loadedHubNotes;
+    const expectedFixCount = rawMessages.filter(message => /fix\s*request/i.test(message.role || '') || message.kind === 'fix-request' || message.source === 'fix-request' || /\bfix[\s-]?requests?\b/i.test(message.text || '')).length;
+    const expectedShotCount = rawMessages.filter(message => message.screenshots && (message.screenshots.before || message.screenshots.after)).length;
+    const workforceShots = workforceApp.feed.filter(message => message.screenshots && (message.screenshots.before || message.screenshots.after)).length;
+
+    const initial = await page.evaluate(() => ({
+      total: window.RoundTable.state.messages.length,
+      hubLoaded: Array.isArray(window.RoundTable.state.hubNotes) ? window.RoundTable.state.hubNotes.length : -1,
+      hubTotal: window.RoundTable.state.hubNotesTotal,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      items: document.querySelectorAll('.talk-item').length,
+      filtersHidden: document.getElementById('talk-filters')?.hidden,
+      projects: [...document.getElementById('talk-filter-project').options].map(option => option.value),
+      senders: [...document.getElementById('talk-filter-sender').options].map(option => option.textContent),
+      allPressed: document.querySelector('.talk-type[data-talk-type="all"]')?.getAttribute('aria-pressed'),
+      fixPressed: document.querySelector('.talk-type[data-talk-type="fix"]')?.getAttribute('aria-pressed'),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      clearHidden: document.getElementById('talk-filter-clear')?.hidden,
+      searchLabel: document.querySelector('label[for="talk-search"]')?.textContent || '',
+      more: document.getElementById('talk-more')?.textContent || ''
+    }));
+    check('Table talk shows search and filter controls with projects, senders and note types', initial.filtersHidden === false && initial.items === 4 && initial.total > 80 && initial.total === initialLoadedTotal && initial.hubLoaded === 60 && initial.hubTotal === hubNotesCount && initial.hubHasMore === true && initial.summary === `${filterTotal} notes` && initial.clearHidden === true && initial.allPressed === 'true' && initial.fixPressed === 'false' && initial.searchLabel === 'Search Table talk' && ['all', ...filterState.apps.map(app => app.id), 'team-hub'].every(id => initial.projects.includes(id)) && initial.projects.length === filterState.apps.length + 2 && initial.senders.includes('All senders') && initial.senders.includes('Buffy') && initial.senders.includes('Early Sender') && initial.more === 'Load 20 older updates' && filterRequests.length === 0, JSON.stringify({ initial, loadedHubNotes, hubNotesCount, filterTotal, filterRequests }));
+
+    await page.locator('#talk-filter-sender').selectOption('early sender');
+    await page.waitForFunction(expected => document.querySelectorAll('.talk-item').length === 1 && document.querySelector('.talk-item')?.dataset.messageId === 'hub:hub-archive-000' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal);
+    const oldSenderFilter = await page.evaluate(() => ({
+      id: document.querySelector('.talk-item')?.dataset.messageId || '',
+      name: document.querySelector('.talk-item .talk-name')?.textContent || '',
+      text: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      sender: document.getElementById('talk-filter-sender').value
+    }));
+    check('Sender filter reaches an older sender beyond the newest 60 Team Hub notes', oldSenderFilter.id === 'hub:hub-archive-000' && oldSenderFilter.name === 'Early Sender' && oldSenderFilter.text.includes('Old-only sender note') && oldSenderFilter.sender === 'early sender' && oldSenderFilter.summary === `Showing 1 of ${filterTotal} notes` && filterRequests.length > 0, JSON.stringify({ oldSenderFilter, filterRequests: filterRequests.length }));
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.getElementById('talk-filter-clear')?.hidden === true && document.querySelectorAll('.talk-item').length === 4);
+
+    await page.locator('#talk-search').fill('Archived chat note 70');
+    await page.waitForFunction(expected => document.querySelectorAll('.talk-item').length === 1 && document.querySelector('.talk-item')?.dataset.messageId === 'hub:hub-archive-070' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal);
+    const searchOne = await page.evaluate(() => ({
+      id: document.querySelector('.talk-item')?.dataset.messageId || '',
+      text: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      clearHidden: document.getElementById('talk-filter-clear')?.hidden,
+      more: Boolean(document.getElementById('talk-more')),
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || '',
+      focus: document.activeElement?.id || '',
+      index: document.querySelector('.talk-item')?.dataset.index || '',
+      expectedIndex: String(window.RoundTable.state.messages.findIndex(message => message.id === 'hub:hub-archive-070'))
+    }));
+    check('Table talk search finds one archived chat note with its full-list index', searchOne.id === 'hub:hub-archive-070' && searchOne.text.includes('Archived chat note 70 for full Table talk history.') && searchOne.summary === `Showing 1 of ${filterTotal} notes` && searchOne.clearHidden === false && !searchOne.more && searchOne.archiveNote === 'End of matching notes' && searchOne.focus === 'talk-search' && searchOne.index === searchOne.expectedIndex, JSON.stringify(searchOne));
+    check('Table talk filters fetch older Team Hub notes on demand', filterRequests.length > 0 && filterRequests.every(url => url.includes('before=')), JSON.stringify(filterRequests.slice(0, 4)));
+
+    await page.locator('#talk-search').fill('full Table talk history');
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 70);
+    const searchArchive = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      oldest: document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"] .talk-text')?.textContent || '',
+      newest: document.querySelector('.talk-item')?.dataset.messageId || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || ''
+    }));
+    check('Table talk search finds archived chat notes beyond the newest 60', searchArchive.items === 70 && searchArchive.items > 60 && searchArchive.oldest.includes('Archived chat note 1 for full Table talk history.') && searchArchive.newest === 'hub:hub-archive-070' && searchArchive.summary === `Showing 70 of ${filterTotal} notes` && searchArchive.archiveNote === 'End of matching notes', JSON.stringify(searchArchive));
+
+    await page.locator('#talk-search').fill('Archive chat');
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 70);
+    const searchSender = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      names: [...new Set([...document.querySelectorAll('.talk-item .talk-name')].map(node => node.textContent))],
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Table talk search matches sender names', archiveCount === 70 && searchSender.items === 70 && searchSender.names.length === 1 && searchSender.names[0] === 'Archive chat' && searchSender.summary === `Showing 70 of ${filterTotal} notes`, JSON.stringify({ archiveCount, searchSender }));
+
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.getElementById('talk-filter-clear')?.hidden === true && document.querySelectorAll('.talk-item').length === 4);
+    const cleared = await page.evaluate(() => ({
+      search: document.getElementById('talk-search').value,
+      project: document.getElementById('talk-filter-project').value,
+      sender: document.getElementById('talk-filter-sender').value,
+      pressed: [...document.querySelectorAll('.talk-type')].filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.talkType),
+      more: document.getElementById('talk-more')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      focus: document.activeElement?.id || ''
+    }));
+    check('Clear filters restores the Table talk list and moves focus to search', cleared.search === '' && cleared.project === 'all' && cleared.sender === 'all' && cleared.pressed.length === 1 && cleared.pressed[0] === 'all' && cleared.more === 'Load 20 older updates' && cleared.summary === `${filterTotal} notes` && cleared.focus === 'talk-search', JSON.stringify(cleared));
+
+    await page.locator('#talk-filter-project').selectOption('workforce');
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, workforceFeedCount);
+    const projectFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      apps: [...new Set([...document.querySelectorAll('.talk-item')].map(node => node.dataset.app || ''))],
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      more: Boolean(document.getElementById('talk-more')),
+      active: document.querySelector('.talk-item.is-active')?.dataset.messageId || '',
+      focus: document.activeElement?.id || ''
+    }));
+    check('Project filter shows only notes from that project', workforceFeedCount > 0 && projectFilter.items === workforceFeedCount && projectFilter.apps.length === 1 && projectFilter.apps[0] === 'workforce' && projectFilter.summary === `Showing ${workforceFeedCount} of ${filterTotal} notes` && !projectFilter.more && Boolean(projectFilter.active), JSON.stringify({ workforceFeedCount, projectFilter }));
+
+    await page.locator('.talk-type[data-talk-type="screenshots"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, workforceShots);
+    const projectShots = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      apps: [...new Set([...document.querySelectorAll('.talk-item')].map(node => node.dataset.app || ''))],
+      shots: document.querySelectorAll('.talk-item .talk-shots').length,
+      pressed: document.querySelector('.talk-type[data-talk-type="screenshots"]')?.getAttribute('aria-pressed'),
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Project and screenshot filters combine', workforceShots > 0 && projectShots.items === workforceShots && projectShots.apps.length === 1 && projectShots.apps[0] === 'workforce' && projectShots.shots === workforceShots && projectShots.pressed === 'true' && projectShots.summary === `Showing ${workforceShots} of ${filterTotal} notes`, JSON.stringify({ workforceShots, projectShots }));
+
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 4);
+    await page.locator('#talk-filter-sender').selectOption('archive chat');
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, archiveCount);
+    const senderFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      names: [...new Set([...document.querySelectorAll('.talk-item .talk-name')].map(node => node.textContent))],
+      oldest: Boolean(document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"]')),
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Sender filter shows only notes from that sender across the archive', archiveCount === 70 && senderFilter.items === 70 && senderFilter.names.length === 1 && senderFilter.names[0] === 'Archive chat' && senderFilter.oldest && senderFilter.summary === `Showing 70 of ${filterTotal} notes`, JSON.stringify({ archiveCount, senderFilter }));
+
+    await page.locator('.talk-type[data-talk-type="chat"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, archiveCount);
+    const chatSenderFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      names: [...new Set([...document.querySelectorAll('.talk-item .talk-name')].map(node => node.textContent))],
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Chat notes filter combines with the sender filter', chatSenderFilter.items === archiveCount && chatSenderFilter.names.length === 1 && chatSenderFilter.names[0] === 'Archive chat' && chatSenderFilter.summary === `Showing ${archiveCount} of ${filterTotal} notes`, JSON.stringify({ archiveCount, chatSenderFilter }));
+
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 4);
+    await page.locator('.talk-type[data-talk-type="chat"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, hubNotesCount);
+    const chatFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      hubOnly: [...document.querySelectorAll('.talk-item')].every(node => node.dataset.agent === 'team-hub'),
+      oldest: Boolean(document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"]')),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      pressed: document.querySelector('.talk-type[data-talk-type="chat"]')?.getAttribute('aria-pressed'),
+      more: Boolean(document.getElementById('talk-more')),
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || ''
+    }));
+    check('Chat notes filter shows every Team Hub chat note', hubNotesCount > 60 && chatFilter.items === hubNotesCount && chatFilter.hubOnly && chatFilter.oldest && chatFilter.pressed === 'true' && !chatFilter.more && chatFilter.archiveNote === 'End of matching notes' && chatFilter.summary === `Showing ${hubNotesCount} of ${filterTotal} notes`, JSON.stringify({ hubNotesCount, chatFilter }));
+
+    await page.locator('.talk-type[data-talk-type="fix"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, expectedFixCount);
+    const fixFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      wrong: [...document.querySelectorAll('.talk-item')].filter(node => !/fix\s*request/i.test(node.querySelector('.talk-role')?.textContent || '') && !/\bfix[\s-]?requests?\b/i.test(node.querySelector('.talk-text')?.textContent || '')).length,
+      pressed: document.querySelector('.talk-type[data-talk-type="fix"]')?.getAttribute('aria-pressed'),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      hasNewFix: [...document.querySelectorAll('.talk-item .talk-role')].some(node => node.textContent === 'Fix request')
+    }));
+    check('Fix requests filter shows request notes and their status notes', expectedFixCount > 0 && fixFilter.items === expectedFixCount && fixFilter.wrong === 0 && fixFilter.pressed === 'true' && fixFilter.hasNewFix && fixFilter.summary === `Showing ${expectedFixCount} of ${filterTotal} notes`, JSON.stringify({ expectedFixCount, fixFilter }));
+
+    await page.locator('.talk-type[data-talk-type="screenshots"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, expectedShotCount);
+    const shotFilter = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      badges: document.querySelectorAll('.talk-item .talk-shots').length,
+      texts: [...new Set([...document.querySelectorAll('.talk-item .talk-shots')].map(node => node.textContent))],
+      wrong: [...document.querySelectorAll('.talk-item')].filter(node => !node.querySelector('.talk-shots')).length,
+      pressed: document.querySelector('.talk-type[data-talk-type="screenshots"]')?.getAttribute('aria-pressed'),
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Screenshots filter shows only notes with before or after images', expectedShotCount > 0 && shotFilter.items === expectedShotCount && shotFilter.badges === expectedShotCount && shotFilter.wrong === 0 && shotFilter.pressed === 'true' && shotFilter.texts.every(text => ['Before + after', 'Before', 'After'].includes(text)) && shotFilter.summary === `Showing ${expectedShotCount} of ${filterTotal} notes`, JSON.stringify({ expectedShotCount, shotFilter }));
+
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 4);
+    await page.locator('#talk-filter-project').selectOption('team-hub');
+    await page.locator('.talk-type[data-talk-type="chat"]').click();
+    await page.locator('#talk-filter-sender').selectOption('archive chat');
+    await page.locator('#talk-search').fill('note 42');
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 1 && document.querySelector('.talk-item')?.dataset.messageId === 'hub:hub-archive-042');
+    const combined = await page.evaluate(() => ({
+      id: document.querySelector('.talk-item')?.dataset.messageId || '',
+      text: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      active: document.querySelector('.talk-item.is-active')?.dataset.messageId || '',
+      project: document.getElementById('talk-filter-project').value,
+      sender: document.getElementById('talk-filter-sender').value,
+      search: document.getElementById('talk-search').value
+    }));
+    check('Search, project, sender and type filters combine', combined.id === 'hub:hub-archive-042' && combined.text.includes('Archived chat note 42 for full Table talk history.') && combined.summary === `Showing 1 of ${filterTotal} notes` && combined.active === combined.id && combined.project === 'team-hub' && combined.sender === 'archive chat' && combined.search === 'note 42', JSON.stringify(combined));
+
+    await page.locator('.talk-item').click();
+    await page.waitForFunction(() => !document.getElementById('talk-board')?.hidden && document.getElementById('talk-board-text')?.textContent.includes('Archived chat note 42'));
+    await page.locator('#talk-board-back').click();
+    await page.waitForFunction(() => document.getElementById('talk-board')?.hidden && document.activeElement?.dataset?.messageId === 'hub:hub-archive-042');
+    const backFiltered = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      id: document.querySelector('.talk-item')?.dataset.messageId || '',
+      focus: document.activeElement?.dataset?.messageId || '',
+      boardOpen: !document.getElementById('talk-board')?.hidden
+    }));
+    check('Storyboard back returns to the filtered Table talk note', backFiltered.items === 1 && backFiltered.id === 'hub:hub-archive-042' && backFiltered.focus === 'hub:hub-archive-042' && !backFiltered.boardOpen, JSON.stringify(backFiltered));
+
+    await page.locator('#talk-search').fill('no-such-note-xyz');
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 0 && document.getElementById('talk-empty')?.hidden === false);
+    const noMatch = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      empty: document.getElementById('talk-empty')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      clearHidden: document.getElementById('talk-filter-clear')?.hidden,
+      focus: document.activeElement?.id || '',
+      boardOpen: !document.getElementById('talk-board')?.hidden,
+      bubbleVisible: document.getElementById('speech-bubble')?.classList.contains('is-visible')
+    }));
+    check('Table talk shows a clear empty state when no notes match', noMatch.items === 0 && noMatch.empty.includes('No notes match these filters') && noMatch.summary === `No notes match these filters. ${filterTotal} notes total.` && noMatch.clearHidden === false && noMatch.focus === 'talk-search' && !noMatch.boardOpen && noMatch.bubbleVisible === false, JSON.stringify(noMatch));
+
+    const axeFiltered = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(violation => violation.id));
+    check('Table talk filters and empty state have 0 axe violations', axeFiltered.length === 0, JSON.stringify(axeFiltered));
+
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 4 && document.getElementById('talk-filter-clear')?.hidden === true);
+    await page.locator('#talk-filter-project').selectOption('workforce');
+    await page.locator('.talk-type[data-talk-type="screenshots"]').click();
+    await page.locator('#talk-search').fill('Workforce');
+    await page.locator('.app-switch[data-app="workforce"]').click();
+    await page.waitForFunction(() => window.RoundTable.state.appId === 'workforce' && document.getElementById('talk-filter-clear')?.hidden === true);
+    const scoped = await page.evaluate(() => ({
+      app: window.RoundTable.state.appId,
+      search: document.getElementById('talk-search').value,
+      project: document.getElementById('talk-filter-project').value,
+      sender: document.getElementById('talk-filter-sender').value,
+      pressed: [...document.querySelectorAll('.talk-type')].filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.talkType),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      total: window.RoundTable.state.messages.length,
+      items: document.querySelectorAll('.talk-item').length,
+      projects: [...document.getElementById('talk-filter-project').options].map(option => option.value)
+    }));
+    check('Changing the project scope resets Table talk filters', scoped.app === 'workforce' && scoped.search === '' && scoped.project === 'all' && scoped.sender === 'all' && scoped.pressed.length === 1 && scoped.pressed[0] === 'all' && scoped.items === 4 && scoped.summary === `${scoped.total} notes` && scoped.projects.includes('workforce') && scoped.projects.includes('team-hub') && !scoped.projects.includes('act-managers'), JSON.stringify(scoped));
+
+    await page.locator('.app-switch[data-app="all"]').click();
+    await page.waitForFunction(() => window.RoundTable.state.appId === 'all' && document.querySelectorAll('.talk-item').length === 4 && document.getElementById('talk-filter-clear')?.hidden === true);
+    await page.locator('.talk-type[data-talk-type="chat"]').click();
+    await page.waitForFunction(count => document.querySelectorAll('.talk-item').length === count, hubNotesCount);
+    const livePayload = JSON.parse(JSON.stringify((await getJson(`${base}/api/state`)).body));
+    livePayload.apps[0].feed.unshift({ id: 'filter-live-001', ts: new Date(Date.now() + 1000).toISOString(), agent: 'buffy', kind: 'talk', text: 'Filtered Table talk live update.', source: 'feed' });
+    livePayload.apps[0].updatedAt = new Date().toISOString();
+    await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(livePayload) }));
+    await page.waitForFunction(() => document.getElementById('talk-new')?.hidden === false && document.getElementById('talk-new')?.textContent === 'Show 1 new update', null, { timeout: 8000 });
+    const filteredLive = await page.evaluate(() => ({
+      items: document.querySelectorAll('.talk-item').length,
+      hubOnly: [...document.querySelectorAll('.talk-item')].every(node => node.dataset.agent === 'team-hub'),
+      pressed: document.querySelector('.talk-type[data-talk-type="chat"]')?.getAttribute('aria-pressed'),
+      newHidden: document.getElementById('talk-new')?.hidden,
+      newText: document.getElementById('talk-new')?.textContent || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      total: window.RoundTable.state.messages.length
+    }));
+    check('New updates stay hidden while a Table talk filter is active', filteredLive.items === hubNotesCount && filteredLive.hubOnly && filteredLive.pressed === 'true' && filteredLive.newHidden === false && filteredLive.newText === 'Show 1 new update' && filteredLive.total === filterTotal + 1 && filteredLive.summary === `Showing ${hubNotesCount} of ${filterTotal + 1} notes`, JSON.stringify({ hubNotesCount, filteredLive }));
+
+    await page.locator('#talk-new').click();
+    await page.waitForFunction(() => document.querySelector('.talk-item')?.dataset.messageId.endsWith('filter-live-001') && document.getElementById('talk-filter-clear')?.hidden === true);
+    const newestAfterFilter = await page.evaluate(() => ({
+      id: document.querySelector('.talk-item')?.dataset.messageId || '',
+      text: document.querySelector('.talk-item .talk-text')?.textContent || '',
+      active: document.querySelector('.talk-item.is-active')?.dataset.messageId || '',
+      focus: document.activeElement?.dataset?.messageId || '',
+      search: document.getElementById('talk-search').value,
+      project: document.getElementById('talk-filter-project').value,
+      sender: document.getElementById('talk-filter-sender').value,
+      pressed: [...document.querySelectorAll('.talk-type')].filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.talkType),
+      newHidden: document.getElementById('talk-new')?.hidden,
+      clearHidden: document.getElementById('talk-filter-clear')?.hidden,
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }));
+    check('Show new updates clears filters and opens the newest note', newestAfterFilter.id.endsWith('filter-live-001') && newestAfterFilter.text === 'Filtered Table talk live update.' && newestAfterFilter.active === newestAfterFilter.id && newestAfterFilter.focus === newestAfterFilter.id && newestAfterFilter.search === '' && newestAfterFilter.project === 'all' && newestAfterFilter.sender === 'all' && newestAfterFilter.pressed.length === 1 && newestAfterFilter.pressed[0] === 'all' && newestAfterFilter.newHidden === true && newestAfterFilter.clearHidden === true && newestAfterFilter.summary.endsWith('notes'), JSON.stringify(newestAfterFilter));
+    await page.unroute('**/api/state*');
+    check('Table talk filter browser checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
 

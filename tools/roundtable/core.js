@@ -16,7 +16,7 @@
   const trackerRules = window.RoundTableTracker || {};
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const INITIAL_WINDOW = 4;
-  const ARCHIVE_PAGE = 4;
+  const ARCHIVE_PAGE = 20;
   const LIVE_FRESH_MS = 10 * 60 * 1000;
   const SPEAKER_NAMES = { table: 'Table', runner: 'Runner', buffy: 'Buffy' };
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -37,9 +37,20 @@
     app: null,
     messages: [],
     feedSignature: '',
+    hubNotes: [],
+    hubSenders: [],
+    hubIncomingIds: [],
+    hubNotesCursor: '',
+    hubNotesTotal: 0,
+    hubNotesHasMore: false,
+    hubNotesLoading: false,
+    hubNotesLoadPromise: null,
+    hubNotesFullLoadPromise: null,
+    hubNotesError: '',
     switcherKey: '',
     newIds: new Set(),
     visibleCount: INITIAL_WINDOW,
+    talkFilters: { query: '', project: 'all', sender: 'all', type: 'all' },
     activeIndex: -1,
     override: null,
     bubbleAgent: null,
@@ -79,6 +90,12 @@
     eventNote: document.getElementById('event-note'),
     talkCard: document.getElementById('table-talk'),
     talkPanel: document.getElementById('talk-panel'),
+    talkFilters: document.getElementById('talk-filters'),
+    talkSearch: document.getElementById('talk-search'),
+    talkFilterProject: document.getElementById('talk-filter-project'),
+    talkFilterSender: document.getElementById('talk-filter-sender'),
+    talkFilterClear: document.getElementById('talk-filter-clear'),
+    talkFilterSummary: document.getElementById('talk-filter-summary'),
     talkList: document.getElementById('talk-list'),
     talkNew: document.getElementById('talk-new'),
     talkNewBoard: document.getElementById('talk-new-board'),

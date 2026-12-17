@@ -45,6 +45,9 @@ const TEAM_HUB_FEED_FILE = 'feed.json';
 const TEAM_HUB_SESSIONS_FILE = 'sessions.json';
 const TEAM_HUB_LOG_FILE = 'live-log.jsonl';
 const TEAM_HUB_MAX_NOTES = 500;
+const TEAM_HUB_STATE_NOTE_LIMIT = 60;
+const TEAM_HUB_ARCHIVE_PAGE = 20;
+const TEAM_HUB_NOTES_MAX_PAGE = 60;
 // Same-text messages closer than this are one message stored in two places (feed.json and live log).
 // A repeated message after this window is a new update and stays in the feed.
 const DUPLICATE_TEXT_WINDOW_MS = 2 * 60 * 1000;
@@ -567,9 +570,12 @@ function readTeamHubFeed() {
     if (ta !== tb) return tb - ta;
     return b._order - a._order;
   });
+  const senders = [...new Set(notes.map(note => note.from).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   return {
     notes: notes.map(({ _order, ...note }) => note),
     total: notes.length,
+    senders,
     mtimeMs
   };
 }
@@ -753,8 +759,10 @@ function buildTeamHubStats(apps) {
   return { currency: 'USD', todayKey, today, totals, apps: perApp, updatedAt: latestUpdatedAt };
 }
 
-function readTeamHub(apps = sortedDiscoveredApps()) {
+function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
   const feed = readTeamHubFeed();
+  const hasLimit = Number.isInteger(noteLimit) && noteLimit > 0;
+  const notes = hasLimit ? feed.notes.slice(0, noteLimit) : feed.notes;
   const sessionData = readTeamHubSessions();
   const stats = buildTeamHubStats(apps);
   const logPath = join(teamHubDir(), TEAM_HUB_LOG_FILE);
@@ -783,9 +791,34 @@ function readTeamHub(apps = sortedDiscoveredApps()) {
     logPath: toPosix(relative(ROOT, logPath)),
     updatedAt,
     noteCount: feed.total,
-    notes: feed.notes.slice(0, 60),
+    notes,
+    notesLimit: hasLimit ? noteLimit : notes.length,
+    notesHasMore: feed.total > notes.length,
+    senders: feed.senders,
     sessions: sessionData.sessions,
     stats
+  };
+}
+
+function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE } = {}) {
+  const feed = readTeamHubFeed();
+  const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, TEAM_HUB_NOTES_MAX_PAGE) : TEAM_HUB_ARCHIVE_PAGE;
+  let start = 0;
+  if (before) {
+    const index = feed.notes.findIndex(note => note.id === before);
+    if (index < 0) {
+      return { notes: [], noteCount: feed.total, notesHasMore: false, nextBefore: '' };
+    }
+    start = index + 1;
+  }
+  const notes = feed.notes.slice(start, start + safeLimit);
+  const end = start + notes.length;
+  const hasMore = end < feed.total;
+  return {
+    notes,
+    noteCount: feed.total,
+    notesHasMore: hasMore,
+    nextBefore: hasMore && notes.length ? notes[notes.length - 1].id : ''
   };
 }
 
@@ -1147,7 +1180,7 @@ function buildState() {
     appCount: apps.length,
     tracker: combineTrackers(apps),
     apps,
-    teamHub: readTeamHub(discovered),
+    teamHub: readTeamHub(discovered, { noteLimit: TEAM_HUB_STATE_NOTE_LIMIT }),
     fixRequests: readFixRequestsState(),
     fixRequestInbox: readFixRequestInboxState()
   };
@@ -1388,6 +1421,24 @@ const server = createServer(async (request, response) => {
     } catch (error) {
       sendJson(response, error.status || 500, { error: String(error?.message || error) });
     }
+    return;
+  }
+  if (pathname === '/api/team-hub/notes') {
+    if (request.method !== 'GET') {
+      sendJson(response, 405, { error: 'method not allowed' });
+      return;
+    }
+    const before = cleanHubLine(parsedUrl?.searchParams?.get('before') || '', 100);
+    const limitRaw = parsedUrl?.searchParams?.get('limit');
+    let limit = TEAM_HUB_ARCHIVE_PAGE;
+    if (limitRaw !== null && limitRaw !== '') {
+      if (!/^\d+$/.test(limitRaw) || Number(limitRaw) < 1 || Number(limitRaw) > TEAM_HUB_NOTES_MAX_PAGE) {
+        sendJson(response, 400, { error: `limit must be a whole number from 1 to ${TEAM_HUB_NOTES_MAX_PAGE}.` });
+        return;
+      }
+      limit = Number(limitRaw);
+    }
+    sendJson(response, 200, readTeamHubNotesPage({ before, limit }));
     return;
   }
   if (pathname === '/api/team-hub') {
