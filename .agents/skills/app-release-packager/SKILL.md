@@ -9,8 +9,8 @@ Use when the director says the app passed the gate.
 Build one zip, check it, and report the path.
 
 ## Before you zip
-1. Read `TEST-REPORT.md`, `security-report.md`, `perf-report.md`, `REGRESSION.md` and `DIRECTOR-LOG.md`. Refuse if a Blocker or High is open, or a Critical or High security finding is open.
-2. Confirm the tested build: file hash, build tag and origin.
+1. Read `TEST-REPORT.md`, `security-report.md`, `perf-report.md`, `REGRESSION.md` and `DIRECTOR-LOG.md`. Refuse if a Blocker, High, Medium, Low, partial, "accepted limit" or any other finding that can be checked locally is still open, or if a Critical or High security finding is open. Only items marked "Needs live test" may stay open; list them as notes under Report and do not count them as open.
+2. Confirm the tested build: file hash, build tag and origin, and make sure the files to package are the same closure build that passed the round-table gate, not an older package copy.
 3. List what goes in: app files, assets, `README.md`, `TEST-REPORT.md`, `security-report.md`, `perf-report.md`, `REGRESSION.md`, `RELEASE.md`, tests and visual baselines, and `mock-data.json` only if it holds fake data.
 4. List what stays out: `node_modules`, `test-results`, `.env`, tokens, `session.json`, real customer data, OS junk.
 
@@ -28,5 +28,5 @@ Build one zip, check it, and report the path.
 4. Compare the result with the tested build.
 
 ## Report
-Give: zip path, bytes, checksum, file count, security and performance result, tests run, tests not run, and each file left out with the reason.
+Give: zip path, bytes, checksum, file count, security and performance result, tests run, tests not run, live-test notes (not counted as open), and each file left out with the reason.
 Do not call the package finished if any step failed.

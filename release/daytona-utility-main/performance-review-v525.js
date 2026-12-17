@@ -1317,6 +1317,54 @@ function waitForApp() {
   }, 100);
 }
 
+/* ---------- portal guards (history, date Tab stops, upload unload) ---------- */
+function installPortalGuards() {
+  // Browser Back stays in the portal: close an open review dialog, then keep a guard history entry.
+  const GUARD = '__portalHistoryGuard';
+  const markGuard = () => {
+    try {
+      if (history.state && typeof history.state === 'object' && history.state[GUARD] === true) return;
+      const base = history.state && typeof history.state === 'object' ? history.state : {};
+      history.pushState({ ...base, [GUARD]: true }, '', location.href);
+    } catch (error) {}
+  };
+  markGuard();
+  window.addEventListener('popstate', () => {
+    const openDialog = [...document.querySelectorAll('.review-draft-modal-v525.open')].find(node => node.getClientRects().length > 0);
+    if (openDialog) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    markGuard();
+  });
+
+  // Native date inputs take one Tab stop each. Arrow keys still move between and edit date parts.
+  const isTabbable = node => {
+    if (!node || node.disabled || node.tabIndex < 0) return false;
+    if (node.tagName === 'INPUT' && node.type === 'hidden') return false;
+    if (node.closest('[inert], [aria-hidden="true"]')) return false;
+    const style = getComputedStyle(node);
+    return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+  };
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement) || field.type !== 'date' || (field.id !== 'review-date' && field.id !== 'hire-date')) return;
+    if (!isTabbable(field)) return;
+    const stops = [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')].filter(isTabbable);
+    const index = stops.indexOf(field);
+    if (index < 0) return;
+    const next = stops[index + (event.shiftKey ? -1 : 1)];
+    if (!next && event.shiftKey) return;
+    event.preventDefault();
+    if (next) next.focus();
+  }, true);
+
+  // Warn before unload while a completed-review upload is still in flight.
+  window.addEventListener('beforeunload', event => {
+    if (!completedUploadBusy.size) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+}
+
 /* ---------- boot ---------- */
 let draftKeysAtBoot = new Set();
 function boot() {
@@ -1412,6 +1460,7 @@ window.ReviewDraftsV525 = Object.freeze({
     return { edited: kpiEdited, applying: applyingBaseline, dirty: kpiDirty(), baseline: [...baseline.entries()].slice(0, 6), baselineSize: baseline.size, captureError, rows: document.querySelectorAll(KPI_ROW_SELECTOR).length, firstRow };
   }
 });
+installPortalGuards();
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
 else boot();
 })();

@@ -1,6 +1,6 @@
-# Director log — ACT
+# Director log
 
-> **Current status:** see `TEST-REPORT-round2.md`. The next round listed below has now run.
+> **Current status:** Performance Review Reporting and the shared Team Hub passed the local release gate on 2026-12-16. See `test-results/performance-review/FINAL-10-REPORT.md` and `TEST-REPORT-round3.md`. The earlier ACT round stays below as history.
 
 
 ## Round 1 — 2026-12-10
@@ -47,3 +47,18 @@
 1. Fix or accept F1, F2, F3 and F6.
 2. Re-run the failing steps and the smoke set.
 3. Rebuild the package and check the gate again.
+
+
+## Local closure — Performance Review Reporting — 2026-12-16
+
+- Owner: director skill `app-release-director`
+- Target: `release/daytona-utility-main/PerformanceReviewReporting.html` (194,245 bytes, 2,755 lines, LF, SHA-256 `b33138eeb8a059ad0998eba16c7c257533a4ee8868a1753cd8544762dcceb858`)
+- Scope: local only; no online publish, push, or commit.
+- Role reports: `test-results/performance-review/final-agents/{ui,ux,security,data-engineer,horde,dev}.md`
+- Gate: **PASS for local closure** — 28 unique locally checkable findings fixed (UI 5, UX 9, Security 5, Data Engineer 7, Horde 4, Dev 6, with overlap), 0 open across all severities, 0 Critical/High security findings. Only "Needs live test" notes remain.
+- Security: 0 Critical, 0 High; the 5 locally checkable security findings are fixed (CSV formula neutralization, exact-origin nextLink guard, sign-out cache clear with warning, friendly errors, pinned MSAL SRI).
+- Checks: app 129/129, round table 134/134, app skills 21 with no problems, zip checks 12/12, extracted Portal/Reporting zip smoke 200 with zero errors and matching reporting hash.
+- Live-test notes (not counted as open): real tenant MSAL popup/consent/refresh/logout; Dataverse roles, record sharing, team-only enforcement and tenant schema/populated fields; hosting headers and production redirect URI; screen-reader and real touch-device passes.
+- Package: `release/packages/PerformanceReviewPortal/` and `release/packages/PerformanceReviewPortal.zip` (12 files, 1,113,356 bytes, SHA-256 `bbc804fd9f2448b70a9c450fd3b1035422ae17a9f2fbcd9cae9ce48cd19bbbd5`); manifest updated.
+- Interface update evidence: `test-results/performance-review/roundtable/screenshots/reporting-before.png` and `reporting-after.png` attached to the round-table note; stacked-storyboard pass evidence `storyboard-stacked-before.png` and `storyboard-stacked-after.png` attached to the live log.
+- Tests not run: live Microsoft sign-in/Dataverse/Graph/Power Automate calls, screen-reader and physical device tests.

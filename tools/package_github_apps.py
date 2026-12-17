@@ -30,10 +30,11 @@ PACKAGES = ROOT / "release" / "packages"
 # repository copy; each destination keeps the exact existing file name.
 APPS = {
     "PerformanceReviewPortal": {
-        "description": "Performance Review Portal (root index.html, companion bundles, and fictional demo review assets)",
+        "description": "Performance Review Portal and Reporting workspace (root index.html, companion bundles, fictional demo review assets, and PerformanceReviewReporting.html)",
         "files": [
             "index.html",
             "PerformanceReviewPortal.html",
+            "PerformanceReviewReporting.html",
             "performance-review-portal.v524.css",
             "performance-review-template.v524.js",
             "performance-review-core.v524.js",

@@ -7,8 +7,8 @@
 - Inputs: Reports, app files, tests, baselines.
 - Output: `release/<name>.zip` and `MANIFEST.txt`.
 - Proof: Entry sizes match the manifest; no secret or real data; smoke passes.
-- Limits: Refuse if a High is open.
-- Failures that count: a zip built while a High or a Critical security finding is open, an entry that does not match the manifest, a blocked file in the zip (`.env`, `session.json`, token, real data), a smoke test that fails from the unpacked zip, an app hash that differs from the tested build.
+- Limits: Refuse if a High or Critical security finding is open, or if any finding that can be checked locally is still open. Only "Needs live test" notes may stay open, and they are not counted as open.
+- Failures that count: a zip built while a High or a Critical security finding is open, a locally checkable finding left open as an "accepted limit", a live-test note counted as open, an entry that does not match the manifest, a blocked file in the zip (`.env`, `session.json`, token, real data), a smoke test that fails from the unpacked zip, an app hash that differs from the tested build, a zip built from an older copy than the tested closure build.
 
 ## Eval
 
