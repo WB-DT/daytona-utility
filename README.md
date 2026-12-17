@@ -30,13 +30,19 @@ All apps on one local shelf:
 node tools/local_apps_server.mjs
 ```
 
-Open `http://127.0.0.1:4440/` to test every full app from the team: ACT Prerelease, Manager Console, Performance Review Portal, Performance Review Reporting, the docx reader and the round table. Each app lists its live source; the packaged apps also list their frozen release package copy, and ACT and the Manager Console list the earlier snapshot in `build/`. The page shows live file changes, whether the live copy matches its package, Team Hub notes and a reload-on-change preview. For the round table link and status, start the watcher too:
+Open `http://127.0.0.1:4440/` to test every full app from the team: ACT Prerelease, Manager Console, Performance Review Portal, Performance Review Reporting, the docx reader and the round table. Each app lists its live source; the packaged apps also list their frozen release package copy, and ACT and the Manager Console list the earlier snapshot in `build/`. The page shows live file changes, whether the live copy matches its package, Team Hub notes and a reload-on-change preview.
+
+The shelf starts the round-table server automatically when nothing answers on `127.0.0.1:4417`, so one command brings up both. It reuses a round-table server that is already running and starts it again if it exits. The round-table card shows **Watcher running** when it is ready. When the shelf stops, it stops only the round-table server it started.
+
+The shelf binds `127.0.0.1` only and makes no external network calls. Set `PORT` to change the shelf port, `ROUNDTABLE_AUTOSTART=0` to turn off round-table auto-start, or `LOCAL_APPS_ROOT` to read app files from another folder. On the shelf, ACT, Manager Console and the Portal skip Microsoft sign-in and use local test data (`mock-data.json` for ACT and `tools/manager-fixture-data.json` for Manager Console); the Portal opens the demo review. The shelf injects `tools/local_auth_bypass.js` into served app HTML, so the shipped app files stay unchanged and direct or GitHub Pages copies still require sign-in.
+
+Run the shelf check again with:
 
 ```
-node tools/agent-roundtable-server.mjs
+node tools/check-local-apps.mjs
 ```
 
-The shelf binds `127.0.0.1` only and makes no external network calls. Set `PORT` to change the port; set `LOCAL_APPS_ROOT` to read app files from another folder.
+The check uses free local ports and a temporary folder. It checks routes, the host guard, local test-data auth bypass injection and real shelf pages (ACT, Manager Console live and snapshot, Portal live and alias, Portal demo editability, value preservation, archive PDF state, archive entry preview and comparison preview), live change tracking, preview reload, restart recovery, and round-table auto-start, reuse, restart and stop. It does not change repo files. Last result: 62 of 62 checks pass.
 
 ### Checks
 
@@ -138,7 +144,7 @@ The check verifies the inline payload loader, one hydrated email image, the pack
 
 `agent-roundtable.html` shows the six reviewer seats and the live table-talk conversation for every monitored project. It reads all project folders under `test-results/` every 1.5 seconds through a small local server, so new projects, seats, counts, notes, trackers, and running updates change while work happens.
 
-Start the watcher from the repo root:
+The local app shelf starts this watcher automatically when it is not already running. To run the round table without the shelf, start the watcher from the repo root:
 
 ```
 node tools/agent-roundtable-server.mjs

@@ -5,7 +5,11 @@
 // Usage:
 //   node tools/local_apps_server.mjs
 //   PORT=4440 node tools/local_apps_server.mjs
+//   ROUNDTABLE_AUTOSTART=0 node tools/local_apps_server.mjs   (do not start the round table)
+//   ROUNDTABLE_PORT=<port> node tools/local_apps_server.mjs   (test hook)
+//   ROUNDTABLE_SERVER=<file> node tools/local_apps_server.mjs (test hook)
 //   LOCAL_APPS_ROOT=<dir> node tools/local_apps_server.mjs   (test hook)
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -19,8 +23,26 @@ const PAGE_FILE = join(REPO_ROOT, 'local-apps.html');
 const DEFAULT_PORT = 4440;
 const POLL_MS = 1500;
 const MAX_CHANGES = 60;
-const ROUNDTABLE_URL = 'http://127.0.0.1:4417/agent-roundtable.html';
-const ROUNDTABLE_STATE = 'http://127.0.0.1:4417/api/state';
+const ROUNDTABLE_PORT = (() => {
+  const value = Number(process.env.ROUNDTABLE_PORT);
+  return Number.isInteger(value) && value > 0 && value < 65536 ? value : 4417;
+})();
+const ROUNDTABLE_AUTOSTART = process.env.ROUNDTABLE_AUTOSTART !== '0';
+const ROUNDTABLE_URL = `http://127.0.0.1:${ROUNDTABLE_PORT}/agent-roundtable.html`;
+const ROUNDTABLE_HEALTH = `http://127.0.0.1:${ROUNDTABLE_PORT}/api/health`;
+const ROUNDTABLE_SERVER = process.env.ROUNDTABLE_SERVER
+  ? resolve(process.env.ROUNDTABLE_SERVER)
+  : join(REPO_ROOT, 'tools', 'agent-roundtable-server.mjs');
+const ROUNDTABLE_RETRY_MS = 5000;
+const ROUNDTABLE_PROBE_MS = 4000;
+const ROUNDTABLE_READY_POLL_MS = 700;
+const ROUNDTABLE_START_TIMEOUT_MS = 15000;
+const LIVE_ROOT = join(DATA_ROOT, 'release', 'daytona-utility-main');
+const LOCAL_BYPASS_FILE = join(REPO_ROOT, 'tools', 'local_auth_bypass.js');
+const LOCAL_FIXTURE_ROUTES = new Map([
+  ['/__local/mock-data.json', [join(DATA_ROOT, 'mock-data.json'), join(REPO_ROOT, 'mock-data.json')]],
+  ['/__local/manager-fixture.json', [join(REPO_ROOT, 'tools', 'manager-fixture-data.json')]]
+]);
 
 // Packaged apps take their file list from release/packages/MANIFEST.json.
 // `except` and `only` pick the files that belong to one app in a shared package.
@@ -30,7 +52,7 @@ const APPS = [
     name: 'ACT Prerelease',
     mark: 'ACT',
     tone: 'blue',
-    build: 'ACT lane · build 6.10.26-act44-cache-hardening-1',
+    build: 'ACT lane · build 6.10.26-act44-cadence-visibility-1',
     summary: 'Representative account workspace. It keeps the single-file shape and adds the Manager Console notification bridge.',
     versions: [
       {
@@ -123,6 +145,51 @@ const APPS = [
         root: 'docx', prefix: '/docx/', entry: 'index.html', files: ['index.html', 'demo.css', 'demo.js', 'docx-parse.js']
       }
     ]
+  },
+  {
+    id: 'action-tracker',
+    name: 'Action Tracker',
+    mark: 'PBI',
+    tone: 'amber',
+    build: 'Local Power BI report demo · 7 pages',
+    summary: 'Track actions from start to finish: compare the Dataverse Audit Log with the Fact Table and the upcoming 3 Month Only Fact Table by rep, SR manager, manager, department and activity type.',
+    versions: [
+      {
+        id: 'local', label: 'Local test data', note: 'No sign-in. Local Power BI-style report with test data only.',
+        root: 'release/action-tracker', prefix: '/action-tracker/', entry: 'index.html',
+        files: ['index.html', 'styles.css', 'app.js', 'test-data.json']
+      }
+    ]
+  },
+  {
+    id: 'reporting-suite',
+    name: 'Reporting Suite',
+    mark: 'RS',
+    tone: 'teal',
+    build: 'Local reporting suite · 8 pages · 5-min refresh',
+    summary: 'Sales, actions, calls, logins, logistics, leads and workforce in one local report. Includes 12-month sales by action, account, rep and status and logged-in-today visibility.',
+    versions: [
+      {
+        id: 'local', label: 'Local test data', note: 'No sign-in. Local reporting suite with test data only.',
+        root: 'release/reporting-suite', prefix: '/reporting-suite/', entry: 'index.html',
+        files: ['index.html', 'styles.css', 'render.js', 'app.js', 'test-data.json']
+      }
+    ]
+  },
+  {
+    id: 'top-secret',
+    name: 'TOP SECRET',
+    mark: 'TS',
+    tone: 'slate',
+    build: 'REDACTED',
+    summary: 'REDACTED',
+    versions: [
+      {
+        id: 'local', label: 'Local test version', note: 'No sign-in. Uses local test data only.',
+        root: 'release/redacted', prefix: '/redacted/', entry: 'REDACTED.html',
+        files: ['REDACTED.html', 'ACT101_Email_Assets.payload.txt']
+      }
+    ]
   }
 ];
 
@@ -131,6 +198,9 @@ const ROUTES = [
   { prefix: '/package/', base: 'release/packages' },
   { prefix: '/snapshot/', base: 'build' },
   { prefix: '/docx/', base: 'docx' },
+  { prefix: '/redacted/', base: 'release/redacted' },
+  { prefix: '/action-tracker/', base: 'release/action-tracker' },
+  { prefix: '/reporting-suite/', base: 'release/reporting-suite' },
   { prefix: '/guide/', base: 'guide' }
 ];
 
@@ -230,7 +300,20 @@ const changes = [];
 let changeSeq = 0;
 let lastScanAt = 0;
 const startedAt = new Date().toISOString();
-const roundtable = { url: ROUNDTABLE_URL, up: null, checkedAt: null };
+const roundtable = {
+  url: ROUNDTABLE_URL,
+  up: null,
+  checkedAt: null,
+  autoStart: ROUNDTABLE_AUTOSTART,
+  starting: false,
+  managed: false,
+  pid: null
+};
+let roundtableChild = null;
+let roundtableStartedAt = 0;
+let nextRoundtableStartAt = 0;
+let roundtableMissingNoticeShown = false;
+let shuttingDown = false;
 
 function cleanText(value, max) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -419,12 +502,128 @@ function refresh() {
   };
 }
 
-async function probeRoundtable() {
-  try {
-    const res = await fetch(ROUNDTABLE_STATE, { signal: AbortSignal.timeout(1200), cache: 'no-store' });
-    roundtable.up = res.ok;
-  } catch {
+function forwardRoundtableOutput(stream, write) {
+  let pending = '';
+  stream.setEncoding('utf8');
+  stream.on('data', chunk => {
+    pending += chunk;
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop() || '';
+    for (const line of lines) if (line.trim()) write(`[roundtable] ${line}`);
+  });
+  stream.on('end', () => {
+    if (pending.trim()) write(`[roundtable] ${pending}`);
+  });
+}
+
+function roundtableChildAlive() {
+  return Boolean(roundtableChild && roundtableChild.exitCode === null && roundtableChild.signalCode === null);
+}
+
+function resetRoundtableChild(child = null) {
+  if (child && roundtableChild !== child) return false;
+  roundtableChild = null;
+  roundtable.managed = false;
+  roundtable.pid = null;
+  roundtable.starting = false;
+  roundtableStartedAt = 0;
+  return true;
+}
+
+function startRoundtableIfNeeded() {
+  if (!ROUNDTABLE_AUTOSTART || shuttingDown || roundtableChildAlive()) return false;
+  const now = Date.now();
+  if (now < nextRoundtableStartAt) return false;
+  nextRoundtableStartAt = now + ROUNDTABLE_RETRY_MS;
+  if (!existsSync(ROUNDTABLE_SERVER)) {
+    roundtable.starting = false;
     roundtable.up = false;
+    if (!roundtableMissingNoticeShown) {
+      console.error(`[roundtable] Server file not found: ${ROUNDTABLE_SERVER}`);
+      roundtableMissingNoticeShown = true;
+    }
+    return false;
+  }
+  let child;
+  try {
+    child = spawn(process.execPath, [ROUNDTABLE_SERVER, '--port', String(ROUNDTABLE_PORT)], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ROUNDTABLE_PORT: String(ROUNDTABLE_PORT), ROUNDTABLE_PARENT_PIPE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+  } catch (error) {
+    console.error(`[roundtable] Could not start: ${error.message}`);
+    roundtable.starting = false;
+    roundtable.up = false;
+    return false;
+  }
+  roundtableChild = child;
+  roundtable.managed = true;
+  roundtable.pid = child.pid ?? null;
+  roundtable.starting = true;
+  roundtable.up = false;
+  roundtableStartedAt = now;
+  if (child.stdout) forwardRoundtableOutput(child.stdout, line => console.log(line));
+  if (child.stderr) forwardRoundtableOutput(child.stderr, line => console.error(line));
+  child.once('error', error => {
+    console.error(`[roundtable] Could not start: ${error.message}`);
+    if (resetRoundtableChild(child)) roundtable.up = false;
+  });
+  child.once('exit', (code, signal) => {
+    const wasCurrent = resetRoundtableChild(child);
+    if (wasCurrent) roundtable.up = false;
+    if (!shuttingDown && wasCurrent) {
+      console.log(`[roundtable] Server stopped (${signal || `exit ${code}`}). The shelf will start it again.`);
+    }
+  });
+  console.log(`[roundtable] Starting the round-table server on 127.0.0.1:${ROUNDTABLE_PORT} (PID ${child.pid ?? 'unknown'}).`);
+  setTimeout(() => { if (!shuttingDown) probeRoundtable(); }, ROUNDTABLE_READY_POLL_MS).unref?.();
+  return true;
+}
+
+function stopRoundtableChild(force = false) {
+  const child = roundtableChild;
+  resetRoundtableChild();
+  if (!child) return;
+  // The child exits when its stdin pipe closes, so it also stops if the shelf is killed.
+  try {
+    if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+  } catch {}
+  if (!force) return;
+  try {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  } catch {}
+}
+
+async function probeRoundtable() {
+  let ok = false;
+  try {
+    const res = await fetch(ROUNDTABLE_HEALTH, { signal: AbortSignal.timeout(1200), cache: 'no-store' });
+    if (res.ok) {
+      const health = await res.json();
+      ok = health?.ok === true && health?.service === 'agent-roundtable';
+    }
+  } catch {
+    ok = false;
+  }
+  if (ok) {
+    roundtable.up = true;
+    roundtable.starting = false;
+    roundtableStartedAt = 0;
+  } else {
+    roundtable.up = false;
+    if (roundtableChildAlive()) {
+      if (roundtableStartedAt && Date.now() - roundtableStartedAt >= ROUNDTABLE_START_TIMEOUT_MS) {
+        console.error('[roundtable] Server did not answer in time. Restarting it.');
+        stopRoundtableChild(true);
+      } else {
+        roundtable.starting = true;
+      }
+    } else {
+      roundtable.starting = false;
+      if (ROUNDTABLE_AUTOSTART) startRoundtableIfNeeded();
+    }
   }
   roundtable.checkedAt = new Date().toISOString();
 }
@@ -491,6 +690,68 @@ function serveFile(req, res, file) {
   stream.pipe(res);
 }
 
+function localShelfConfig() {
+  const manager = { rep: 'Test Manager', account: { name: 'Test Manager', username: 'manager@company.com', homeAccountId: 'local-manager-1' } };
+  let actRep = 'Test Rep';
+  try {
+    const mock = JSON.parse(readFileSync(join(DATA_ROOT, 'mock-data.json'), 'utf8'));
+    if (mock?.meta?.rep) actRep = mock.meta.rep;
+  } catch {}
+  try {
+    const fixture = JSON.parse(readFileSync(join(REPO_ROOT, 'tools', 'manager-fixture-data.json'), 'utf8'));
+    if (fixture?.rep) manager.rep = fixture.rep;
+    if (fixture?.account) manager.account = { ...manager.account, ...fixture.account };
+  } catch {}
+  return { act: { rep: actRep, username: 'test.rep@example.com' }, manager };
+}
+
+function serveLocalConfig(req, res) {
+  const body = Buffer.from(`window.__LOCAL_SHELF_CONFIG__=${JSON.stringify(localShelfConfig()).replace(/</g, '\\u003c')};\n`, 'utf8');
+  const headers = {
+    'content-type': 'text/javascript; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  };
+  if (req.method === 'HEAD') {
+    res.writeHead(200, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(200, headers);
+  res.end(body);
+}
+
+// Local shelf apps run with test data and no Microsoft sign-in. The bypass
+// script is injected only into HTML served from the shelf, never into the
+// shipped app files or the production site.
+function serveInjectedHtml(req, res, file) {
+  let html;
+  try {
+    html = readFileSync(file, 'utf8');
+  } catch {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  const tag = '<script src="/__local/auth-config.js"></script>\n<script src="/__local/auth-bypass.js"></script>';
+  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, match => `${match}\n${tag}`);
+  else html = `${tag}\n${html}`;
+  const body = Buffer.from(html, 'utf8');
+  const headers = {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff'
+  };
+  if (req.method === 'HEAD') {
+    res.writeHead(200, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(200, headers);
+  res.end(body);
+}
+
 const server = createServer((req, res) => {
   const address = server.address();
   const actualPort = address && typeof address === 'object' ? address.port : DEFAULT_PORT;
@@ -512,6 +773,33 @@ const server = createServer((req, res) => {
     return;
   }
   const pathname = url.pathname;
+  if (pathname === '/__local/auth-config.js') {
+    serveLocalConfig(req, res);
+    return;
+  }
+  if (pathname === '/__local/auth-bypass.js') {
+    serveFile(req, res, LOCAL_BYPASS_FILE);
+    return;
+  }
+  // The Portal demo loader uses root-absolute demo asset paths. On the shelf
+  // the Portal lives under /live/ or /package/, so map those assets to the
+  // live app root.
+  if (/^\/demo-review-[a-z0-9.-]+$/i.test(pathname)) {
+    const demoFile = join(LIVE_ROOT, pathname.slice(1));
+    if (isFile(demoFile)) {
+      serveFile(req, res, demoFile);
+      return;
+    }
+  }
+  if (LOCAL_FIXTURE_ROUTES.has(pathname)) {
+    const fixture = LOCAL_FIXTURE_ROUTES.get(pathname).find(isFile);
+    if (!fixture) {
+      sendText(res, 404, 'not found');
+      return;
+    }
+    serveFile(req, res, fixture);
+    return;
+  }
   if (pathname === '/api/state') {
     sendJson(res, refresh());
     return;
@@ -574,16 +862,29 @@ const server = createServer((req, res) => {
     sendText(res, 404, 'not found');
     return;
   }
-  serveFile(req, res, file);
+  const isAppRoute = route.prefix === '/live/' || route.prefix === '/package/' || route.prefix === '/snapshot/' || route.prefix === '/redacted/' || route.prefix === '/action-tracker/' || route.prefix === '/reporting-suite/';
+  if (isAppRoute && file.toLowerCase().endsWith('.html')) serveInjectedHtml(req, res, file);
+  else serveFile(req, res, file);
 });
 
 scan(true);
-probeRoundtable();
 setInterval(() => scan(false), 1000).unref?.();
-setInterval(() => probeRoundtable(), 4000).unref?.();
+setInterval(() => probeRoundtable(), ROUNDTABLE_PROBE_MS).unref?.();
+
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopRoundtableChild();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref?.();
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('exit', () => stopRoundtableChild());
 
 const port = Number(process.argv[2] || process.env.PORT) || DEFAULT_PORT;
 server.on('error', error => {
+  stopRoundtableChild(true);
   console.error(`Local App Shelf failed on 127.0.0.1:${port}: ${error.message}`);
   process.exit(1);
 });
@@ -592,5 +893,7 @@ server.listen(port, '127.0.0.1', () => {
   const versions = APPS.reduce((sum, app) => sum + app.versions.length, 0);
   console.log(`Local App Shelf on http://127.0.0.1:${address.port}/`);
   console.log(`Watching ${ownersByKey.size} app files in ${versions} versions across ${APPS.length} apps.`);
+  console.log(`Round-table watcher: ${ROUNDTABLE_AUTOSTART ? `auto-start on 127.0.0.1:${ROUNDTABLE_PORT}` : 'auto-start off'}.`);
   if (process.env.LOCAL_APPS_ROOT) console.log(`Data root: ${DATA_ROOT}`);
+  probeRoundtable();
 });
