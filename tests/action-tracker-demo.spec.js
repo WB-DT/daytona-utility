@@ -18,6 +18,11 @@ const STEPS = [
     screenshot: "01-executive-summary.png",
     asserts: [
       ["kpi-total-actions", "158"],
+      ["kpi-action-emails", "77"],
+      ["kpi-action-notes", "81"],
+      ["kpi-action-completed", "80"],
+      ["kpi-action-in-progress", "42"],
+      ["kpi-action-pending", "25"],
       ["kpi-audit-coverage", "72.8%"],
       ["kpi-finish-coverage", "93.0%"],
       ["kpi-avg-days", "3.1 d"],
@@ -104,6 +109,50 @@ test("Action Tracker local Power BI demo: guided tour of all 7 pages", async ({ 
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto(BASE_URL, { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("kpi-total-actions")).toHaveText("158");
+  await expect(page.getByTestId("kpi-action-emails")).toHaveText("77");
+  await expect(page.getByTestId("kpi-action-notes")).toHaveText("81");
+  await expect(page.getByTestId("kpi-action-completed")).toHaveText("80");
+  await expect(page.getByTestId("kpi-action-in-progress")).toHaveText("42");
+  await expect(page.getByTestId("kpi-action-pending")).toHaveText("25");
+
+  // Action, Action Tag and Effective Action filters narrow the action-count cards together.
+  await page.locator("#f-action").selectOption("Follow Up");
+  await expect(page.getByTestId("kpi-total-actions")).toHaveText("45");
+  await expect(page.getByTestId("kpi-action-emails")).toHaveText("24");
+  await expect(page.getByTestId("kpi-action-notes")).toHaveText("21");
+  await expect(page.getByTestId("kpi-action-completed")).toHaveText("23");
+  await expect(page.getByTestId("kpi-action-in-progress")).toHaveText("15");
+  await expect(page.getByTestId("kpi-action-pending")).toHaveText("4");
+  await expect(page.locator("#filterStatus")).toHaveText("45 assigned · Follow Up");
+  await page.locator("#resetFilters").click();
+  await expect(page.getByTestId("kpi-total-actions")).toHaveText("158");
+  await expect(page.locator("#filterStatus")).toHaveText("All data · 158 assigned");
+
+  await page.locator("#f-tag").selectOption("Follow-up");
+  await expect(page.getByTestId("kpi-total-actions")).toHaveText("30");
+  await expect(page.getByTestId("kpi-action-emails")).toHaveText("17");
+  await expect(page.getByTestId("kpi-action-notes")).toHaveText("13");
+  await expect(page.getByTestId("kpi-action-completed")).toHaveText("17");
+  await expect(page.getByTestId("kpi-action-in-progress")).toHaveText("9");
+  await expect(page.getByTestId("kpi-action-pending")).toHaveText("4");
+  await expect(page.locator("#filterStatus")).toHaveText("30 assigned · Follow-up");
+  await page.locator("#resetFilters").click();
+
+  await page.locator("#f-effective").selectOption("Completed");
+  await expect(page.getByTestId("kpi-total-actions")).toHaveText("80");
+  await expect(page.getByTestId("kpi-action-emails")).toHaveText("41");
+  await expect(page.getByTestId("kpi-action-notes")).toHaveText("39");
+  await expect(page.getByTestId("kpi-action-completed")).toHaveText("80");
+  await expect(page.getByTestId("kpi-action-in-progress")).toHaveText("0");
+  await expect(page.getByTestId("kpi-action-pending")).toHaveText("0");
+  await expect(page.locator("#filterStatus")).toHaveText("80 assigned · Completed");
+  await page.locator("#resetFilters").click();
+  await expect(page.getByTestId("kpi-total-actions")).toHaveText("158");
+  await expect(page.getByTestId("kpi-action-emails")).toHaveText("77");
+  await expect(page.getByTestId("kpi-action-notes")).toHaveText("81");
+  await expect(page.getByTestId("kpi-action-completed")).toHaveText("80");
+  await expect(page.getByTestId("kpi-action-in-progress")).toHaveText("42");
+  await expect(page.getByTestId("kpi-action-pending")).toHaveText("25");
 
   await page.getByTestId("tour-start").click();
   await expect(page.getByTestId("tour-bar")).toBeVisible();

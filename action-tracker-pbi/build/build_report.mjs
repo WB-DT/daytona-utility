@@ -98,7 +98,7 @@ function headerVisuals(title, subtitle) {
     }
   };
   const titleBox = textbox(24, 6, 760, 30, [{ runs: [{ text: title, size: 19, color: WHITE, family: FONT_SEMI }] }], { noChrome: true, pad: 0 });
-  const subBox = textbox(24, 36, 820, 20, [{ runs: [{ text: subtitle, size: 11, color: '#BFD0E2', family: FONT }] }], { noChrome: true, pad: 0 });
+  const subBox = textbox(24, 36, 960, 20, [{ runs: [{ text: subtitle, size: 11, color: '#BFD0E2', family: FONT }] }], { noChrome: true, pad: 0 });
   const badge = textbox(1020, 14, 236, 34, [{ runs: [{ text: 'POWER BI  ·  LOCAL TEST DATA', size: 10, color: '#D7F3EF', family: FONT_SEMI }], align: 'right' }], { noChrome: true, pad: 0 });
   return [hdr, accent, titleBox, subBox, badge];
 }
@@ -136,7 +136,17 @@ function textbox(x, y, w, h, paragraphs, opts = {}) {
 }
 
 function card(x, y, w, h, entity, measureName, opts = {}) {
-  const { accent = BLUE } = opts;
+  const { accent = BLUE, valueSize = 25, format = null, compact = false } = opts;
+  const valueProps = { fontSize: lit(valueSize) };
+  if (format) {
+    valueProps.customFormatString = lit(format);
+    valueProps.labelDisplayUnits = rawLit('1D');
+    valueProps.labelPrecision = lit(0);
+  }
+  const contentPad = compact ? 4 : 6;
+  const vco = compact
+    ? cardVco({ padding: [{ properties: { top: lit(4), bottom: lit(4), left: lit(8), right: lit(8) } }] })
+    : cardVco();
   return {
     name: nextVisualName(),
     position: position(x, y, w, h, 1000),
@@ -148,13 +158,13 @@ function card(x, y, w, h, entity, measureName, opts = {}) {
         }
       },
       objects: {
-        value: [{ properties: { fontSize: lit(25) }, selector: { id: 'default' } }],
+        value: [{ properties: valueProps, selector: { id: 'default' } }],
         label: [{ properties: { fontSize: lit(8) }, selector: { id: 'default' } }],
-        padding: [{ properties: { paddingUniform: lit(6) }, selector: { id: 'default' } }],
+        padding: [{ properties: { paddingUniform: lit(contentPad) }, selector: { id: 'default' } }],
         layout: [{ properties: { paddingUniform: lit(0) }, selector: { id: 'default' } }]
       },
       visualContainerObjects: {
-        ...cardVco()
+        ...vco
       }
     }
   };
@@ -197,12 +207,18 @@ function slicer(x, y, w, h, entity, columnName, headerText) {
 }
 
 function chart(x, y, w, h, type, title, category, yProjections, opts = {}) {
-  const { colors = [BLUE, TEAL, AMBER, CORAL], showLabels = true } = opts;
+  const { colors = [BLUE, TEAL, AMBER, CORAL], showLabels = true, exactLabels = false, axisFont = null } = opts;
   const obj = {};
   if (showLabels) {
-    obj.labels = [{ properties: { show: lit(true), fontSize: lit(9), color: colorFill(INK) } }];
+    const labelProps = { show: lit(true), fontSize: lit(9), color: colorFill(INK) };
+    if (exactLabels) {
+      labelProps.labelDisplayUnits = rawLit('1D');
+      labelProps.labelPrecision = lit(0);
+    }
+    obj.labels = [{ properties: labelProps }];
   }
-  const vco = { ...cardVco(), ...titleVco(title) };
+  if (axisFont) obj.categoryAxis = [{ properties: { fontSize: lit(axisFont) } }];
+  const vco = { ...cardVco(), ...titleVco(title), subTitle: [{ properties: { show: lit(false) } }] };
   if (yProjections.length > 1) {
     obj.legend = [{ properties: { show: lit(true), position: rawLit("'Bottom'"), fontSize: lit(9) } }];
   }
@@ -267,7 +283,8 @@ function table(x, y, w, h, title, projections, opts = {}) {
   };
 }
 
-function matrix(x, y, w, h, title, rows, values) {
+function matrix(x, y, w, h, title, rows, values, opts = {}) {
+  const { font = 9 } = opts;
   return {
     name: nextVisualName(),
     position: position(x, y, w, h, 1000),
@@ -282,17 +299,17 @@ function matrix(x, y, w, h, title, rows, values) {
             fontColor: colorFill(WHITE),
             backColor: colorFill(NAVY),
             bold: lit(true),
-            fontSize: lit(9)
+            fontSize: lit(font)
           }
         }],
-        rowHeaders: [{ properties: { fontColor: colorFill(INK), backColor: colorFill('#F1F5F9'), fontSize: lit(9) } }],
+        rowHeaders: [{ properties: { fontColor: colorFill(INK), backColor: colorFill('#F1F5F9'), fontSize: lit(font) } }],
         values: [{
           properties: {
             backColorPrimary: colorFill(WHITE),
             backColorSecondary: colorFill('#F7F9FC'),
             fontColorPrimary: colorFill(INK),
             fontColorSecondary: colorFill(INK),
-            fontSize: lit(9)
+            fontSize: lit(font)
           }
         }],
         rowTotal: [{ properties: { fontColor: colorFill(WHITE), backColor: colorFill(TEAL) } }],
@@ -327,28 +344,33 @@ function addPage(name, displayName, visuals) {
 // 01 Executive Summary
 {
   const v = [
-    ...headerVisuals('Action Tracker | Executive Summary', 'Actions start to finish: audit coverage, lifecycle and the upcoming 3-month view'),
-    slicer(24, 76, 196, 80, 'ACT_Org_Hierarchy', 'Department', 'Department'),
-    slicer(230, 76, 196, 80, 'ACT_Org_Hierarchy', 'SR Manager', 'SR Manager'),
-    slicer(436, 76, 196, 80, 'ACT_Org_Hierarchy', 'Manager', 'Manager'),
-    slicer(642, 76, 196, 80, 'ACT_Org_Hierarchy', 'Rep', 'Rep'),
-    textbox(856, 84, 400, 64, [
-      { runs: [{ text: 'One report for the full action journey', size: 12, color: NAVY, family: FONT_SEMI }] },
-      { text: 'Filter by org or rep. Every page reads the same model and updates together.', size: 10, color: MUTED },
+    ...headerVisuals('Action Tracker | Action Counts', 'Action fields first: total assigned, emails sent, notes saved, effective action and audit coverage'),
+    slicer(24, 76, 196, 72, 'ACT_Facts', 'FactAction', 'Action'),
+    slicer(230, 76, 196, 72, 'ACT_Facts', 'FactActionFromNoteTag', 'Action tag'),
+    slicer(436, 76, 196, 72, 'ACT_Facts', 'FactEffectiveAction', 'Effective action'),
+    slicer(642, 76, 196, 72, 'ACT_Org_Hierarchy', 'Rep', 'Rep'),
+    textbox(856, 76, 400, 72, [
+      { runs: [{ text: 'Per action counts', size: 12, color: NAVY, family: FONT_SEMI }] },
+      { text: 'Action is the fact action field. Action tag is parsed from the saved note. Effective action is the finish value.', size: 10, color: MUTED }
     ], { pad: 8 }),
-    card(24, 168, 232, 92, 'ACT_Facts', 'Total Actions', { accent: BLUE }),
-    card(272, 168, 232, 92, 'ACT_Facts', 'Audit Coverage %', { accent: TEAL }),
-    card(520, 168, 232, 92, 'ACT_Facts', 'Actions with Audit', { accent: TEAL }),
-    card(768, 168, 232, 92, 'ACT_Facts', 'Avg Start to Finish Days', { accent: AMBER }),
-    card(1016, 168, 240, 92, 'ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions', { accent: CORAL }),
-    chart(24, 280, 392, 186, 'clusteredBarChart', 'Actions by department', col('ACT_Org_Hierarchy', 'Department'), [meas('ACT_Facts', 'Total Actions')], { colors: [BLUE] }),
-    chart(432, 280, 392, 186, 'clusteredBarChart', 'Actions by activity type', col('ACT_Facts', 'ActivityType'), [meas('ACT_Facts', 'Total Actions')], { colors: [TEAL] }),
-    chart(840, 280, 416, 186, 'clusteredColumnChart', 'Top reps by actions', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Total Actions')], { colors: [AMBER] }),
-    table(24, 476, 1232, 228, 'Rep snapshot', [
-      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Department'),
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts', 'Audit Coverage %'),
-      meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions'),
-      meas('Sales', '12M Sales')
+    card(24, 154, 302, 64, 'ACT_Facts', 'Total Assigned', { accent: BLUE, valueSize: 18, compact: true }),
+    card(334, 154, 302, 64, 'ACT_Facts', 'Emails Sent', { accent: TEAL, valueSize: 18, compact: true }),
+    card(644, 154, 302, 64, 'ACT_Facts', 'Notes Saved', { accent: AMBER, valueSize: 18, compact: true }),
+    card(954, 154, 302, 64, 'ACT_Facts', 'Actions Completed', { accent: TEAL, valueSize: 18, compact: true }),
+    card(24, 224, 302, 64, 'ACT_Facts', 'Actions In Progress', { accent: AMBER, valueSize: 18, compact: true }),
+    card(334, 224, 302, 64, 'ACT_Facts', 'Actions Pending', { accent: CORAL, valueSize: 18, compact: true }),
+    card(644, 224, 302, 64, 'ACT_Facts', 'Audit Coverage %', { accent: BLUE, valueSize: 18, compact: true }),
+    card(954, 224, 302, 64, 'ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions', { accent: TEAL, valueSize: 18, compact: true }),
+    chart(24, 296, 400, 144, 'clusteredColumnChart', 'Action counts by action', col('ACT_Facts', 'FactAction'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    chart(440, 296, 400, 144, 'clusteredColumnChart', 'Action counts by effective action', col('ACT_Facts', 'FactEffectiveAction'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    chart(856, 296, 400, 144, 'clusteredColumnChart', 'Action counts by action tag', col('ACT_Facts', 'FactActionFromNoteTag'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    matrix(24, 448, 1232, 258, 'Per action scorecard', [
+      col('ACT_Facts', 'FactAction')
+    ], [
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved'),
+      meas('ACT_Facts', 'Actions Completed'), meas('ACT_Facts', 'Actions with Audit'),
+      meas('ACT_Facts', 'Audit Coverage %'), meas('ACT_Facts', 'Actions with Finish Value'),
+      meas('ACT_Facts', 'Avg Start to Finish Days')
     ])
   ];
   addPage('a0000000000000000001', 'Executive Summary', v);
@@ -357,53 +379,64 @@ function addPage(name, displayName, visuals) {
 // 02 Audit vs Fact
 {
   const v = [
-    ...headerVisuals('Audit vs Fact | Reconciliation', 'Dataverse audit log compared with the ACT fact table by record and by rep'),
+    ...headerVisuals('Audit vs Fact | Action-Level Reconciliation', 'Audit log reconciliation by action, action tag and effective action with per action coverage counts'),
     card(24, 80, 232, 92, 'ACT_Audits_Prepared', 'Audit Log Rows', { accent: BLUE }),
     card(272, 80, 232, 92, 'ACT_Audits_Prepared', 'Audited Actions', { accent: TEAL }),
     card(520, 80, 232, 92, 'ACT_Audits_Prepared', 'Audit Rows Missing in Fact', { accent: CORAL }),
     card(768, 80, 232, 92, 'ACT_Audits_Prepared', 'Audit Match Rate %', { accent: TEAL }),
     card(1016, 80, 240, 92, 'ACT_Facts', 'Actions without Audit', { accent: AMBER }),
-    chart(24, 188, 620, 206, 'clusteredColumnChart', 'Audit coverage by rep: all actions vs audited', col('ACT_Org_Hierarchy', 'Rep'), [
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts', 'Actions with Audit')
-    ], { colors: [BLUE, TEAL] }),
-    chart(660, 188, 596, 206, 'clusteredColumnChart', 'Fact actions without an audit by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Actions without Audit')], { colors: [CORAL] }),
-    table(24, 404, 1232, 300, 'Rep reconciliation detail', [
-      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Manager'), col('ACT_Org_Hierarchy', 'Department'),
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts', 'Actions with Audit'), meas('ACT_Facts', 'Actions without Audit'),
-      meas('ACT_Facts', 'Audit Coverage %'), meas('ACT_Facts', 'Finish Coverage %')
+    chart(24, 188, 404, 206, 'clusteredColumnChart', 'Assigned vs audited by action', col('ACT_Facts', 'FactAction'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Actions with Audit')], { colors: [BLUE, TEAL] }),
+    chart(440, 188, 404, 206, 'clusteredColumnChart', 'Audit gaps by action', col('ACT_Facts', 'FactAction'), [meas('ACT_Facts', 'Actions with Audit'), meas('ACT_Facts', 'Actions without Audit')], { colors: [TEAL, CORAL] }),
+    chart(856, 188, 400, 206, 'clusteredColumnChart', 'Audit coverage by action tag', col('ACT_Facts', 'FactActionFromNoteTag'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Actions with Audit')], { colors: [BLUE, TEAL] }),
+    matrix(24, 406, 640, 290, 'Audit by action and effective action', [
+      col('ACT_Facts', 'FactAction'), col('ACT_Facts', 'FactEffectiveAction')
+    ], [
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Actions with Audit'),
+      meas('ACT_Facts', 'Actions without Audit'), meas('ACT_Facts', 'Audit Coverage %')
     ]),
-    guideBox(24, 80, 0, 0, '', [])
+    matrix(676, 406, 580, 290, 'Action tag counts and audit coverage', [
+      col('ACT_Facts', 'FactActionFromNoteTag')
+    ], [
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved'),
+      meas('ACT_Facts', 'Audit Coverage %')
+    ])
   ];
-  v.pop();
   addPage('a0000000000000000002', 'Audit vs Fact', v);
 }
 
 // 03 Action Lifecycle
 {
   const v = [
-    ...headerVisuals('Action Lifecycle | Start to Finish', 'Audit field changes, finish coverage and days from first audit event to last'),
-    card(24, 80, 232, 92, 'ACT_Audit_Changes', 'Action Change Events', { accent: BLUE }),
-    card(272, 80, 232, 92, 'ACT_Audit_Changes', 'Actions with Action Changes', { accent: TEAL }),
-    card(520, 80, 232, 92, 'ACT_Facts', 'Actions with Finish Value', { accent: AMBER }),
-    card(768, 80, 232, 92, 'ACT_Facts', 'Finish Coverage %', { accent: CORAL }),
-    card(1016, 80, 240, 92, 'ACT_Facts', 'Avg Start to Finish Days', { accent: TEAL }),
-    chart(24, 188, 420, 214, 'clusteredColumnChart', 'Audit field changes by field', col('ACT_Audit_Changes', 'Field Label'), [meas('ACT_Audit_Changes', 'Action Change Events')], { colors: [BLUE] }),
-    chart(456, 188, 280, 214, 'clusteredColumnChart', 'Avg start-to-finish days by activity type', col('ACT_Facts', 'ActivityType'), [meas('ACT_Facts', 'Avg Start to Finish Days')], { colors: [AMBER] }),
-    table(748, 188, 508, 214, 'Lifecycle by activity type', [
-      col('ACT_Facts', 'ActivityType'), meas('ACT_Facts', 'Total Actions'),
-      meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts', 'Avg Start to Finish Days')
-    ]),
-    table(24, 414, 860, 290, 'Rep lifecycle detail', [
-      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Department'),
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Audit_Changes', 'Actions with Action Changes'),
-      meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts', 'Avg Start to Finish Days')
-    ]),
-    guideBox(900, 414, 356, 290, 'What this page answers', [
+    ...headerVisuals('Action Lifecycle | Action Field Changes', 'Action, action tag and effective action changes, finish values and cycle time by action'),
+    slicer(24, 76, 196, 72, 'ACT_Facts', 'FactAction', 'Action'),
+    slicer(230, 76, 196, 72, 'ACT_Facts', 'FactActionFromNoteTag', 'Action tag'),
+    slicer(436, 76, 196, 72, 'ACT_Facts', 'FactEffectiveAction', 'Effective action'),
+    slicer(642, 76, 196, 72, 'ACT_Facts', 'ActivityType', 'Activity type'),
+    textbox(856, 76, 400, 72, [
+      { runs: [{ text: 'Three action fields', size: 12, color: NAVY, family: FONT_SEMI }] },
+      { text: 'Action is the trigger field. Action tag is parsed from the note. Effective action is the finish value.', size: 10, color: MUTED }
+    ], { pad: 8 }),
+    card(24, 160, 232, 84, 'ACT_Audit_Changes', 'Action Change Events', { accent: BLUE }),
+    card(272, 160, 232, 84, 'ACT_Audit_Changes', 'Actions with Action Changes', { accent: TEAL }),
+    card(520, 160, 232, 84, 'ACT_Facts', 'Actions with Finish Value', { accent: AMBER }),
+    card(768, 160, 232, 84, 'ACT_Facts', 'Finish Coverage %', { accent: CORAL }),
+    card(1016, 160, 240, 84, 'ACT_Facts', 'Avg Start to Finish Days', { accent: TEAL }),
+    chart(24, 254, 404, 176, 'clusteredColumnChart', 'Audit changes by action field', col('ACT_Audit_Changes', 'Field Label'), [meas('ACT_Audit_Changes', 'Action Change Events')], { colors: [BLUE] }),
+    chart(440, 254, 404, 176, 'clusteredColumnChart', 'Assigned and finished actions by action', col('ACT_Facts', 'FactAction'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts', 'Actions Completed')], { colors: [BLUE, AMBER, TEAL] }),
+    chart(856, 254, 400, 176, 'clusteredColumnChart', 'Assigned actions by effective action', col('ACT_Facts', 'FactEffectiveAction'), [meas('ACT_Facts', 'Total Assigned')], { colors: [CORAL] }),
+    matrix(24, 440, 800, 264, 'Action lifecycle detail', [
+      col('ACT_Facts', 'FactAction')
+    ], [
+      meas('ACT_Facts', 'Total Assigned'),
+      meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts', 'Finish Coverage %'),
+      meas('ACT_Audit_Changes', 'Action Change Events'), meas('ACT_Facts', 'Avg Start to Finish Days')
+    ], { font: 8 }),
+    guideBox(836, 440, 420, 264, 'What this page answers', [
       '• Which action fields change most often in the audit log?',
-      '• How many actions have a finish value recorded?',
-      '• How long does an action take from first audit event to last?',
-      '• Which activity types and reps take longest?',
-      '• Start = first audit row. Finish = last audit row. Finish value = FactEffectiveAction.'
+      '• How do total assigned and finished counts split by action?',
+      '• How many actions have a finish value and how long do they take?',
+      '• Which action has the slowest start-to-finish cycle?',
+      '• Start = first audit row. Finish = last audit row. Finish value = Effective Action.'
     ])
   ];
   addPage('a0000000000000000003', 'Action Lifecycle', v);
@@ -412,25 +445,28 @@ function addPage(name, displayName, visuals) {
 // 04 Rep Performance
 {
   const v = [
-    ...headerVisuals('Rep Performance | By Rep and Team', 'Action volume, audit coverage, finish coverage and cycle time for each rep'),
-    slicer(24, 76, 196, 80, 'ACT_Org_Hierarchy', 'Department', 'Department'),
-    slicer(230, 76, 196, 80, 'ACT_Org_Hierarchy', 'SR Manager', 'SR Manager'),
-    slicer(436, 76, 196, 80, 'ACT_Org_Hierarchy', 'Manager', 'Manager'),
-    slicer(642, 76, 196, 80, 'ACT_Facts', 'ActivityType', 'Activity type'),
-    card(24, 168, 293, 92, 'ACT_Facts', 'Active Reps', { accent: BLUE }),
-    card(329, 168, 293, 92, 'ACT_Facts', 'Avg Actions per Rep', { accent: TEAL }),
-    card(634, 168, 293, 92, 'ACT_Facts', 'Total Actions', { accent: AMBER }),
-    card(939, 168, 293, 92, 'ACT_Facts', 'Audit Coverage %', { accent: CORAL }),
-    chart(24, 276, 620, 168, 'clusteredColumnChart', 'Actions by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Total Actions')], { colors: [BLUE] }),
-    chart(660, 276, 596, 168, 'clusteredColumnChart', 'Audit vs finish coverage by rep', col('ACT_Org_Hierarchy', 'Rep'), [
-      meas('ACT_Facts', 'Audit Coverage %'), meas('ACT_Facts', 'Finish Coverage %')
-    ], { colors: [TEAL, AMBER] }),
-    table(24, 454, 1232, 250, 'Rep performance detail', [
-      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Manager'), col('ACT_Org_Hierarchy', 'SR Manager'), col('ACT_Org_Hierarchy', 'Department'),
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts', 'Actions with Audit'), meas('ACT_Facts', 'Audit Coverage %'),
-      meas('ACT_Facts', 'Actions with Finish Value'), meas('ACT_Facts', 'Finish Coverage %'), meas('ACT_Facts', 'Avg Start to Finish Days'),
-      meas('Sales', '12M Sales'), meas('Sales', 'Gross Margin %')
-    ])
+    ...headerVisuals('Rep Performance | Action Counts by Rep', 'Per rep action counts: total assigned, emails sent, notes saved, completion and audit coverage'),
+    slicer(24, 76, 196, 72, 'ACT_Facts', 'FactAction', 'Action'),
+    slicer(230, 76, 196, 72, 'ACT_Facts', 'FactActionFromNoteTag', 'Action tag'),
+    slicer(436, 76, 196, 72, 'ACT_Facts', 'FactEffectiveAction', 'Effective action'),
+    slicer(642, 76, 196, 72, 'ACT_Org_Hierarchy', 'Department', 'Department'),
+    textbox(856, 76, 400, 72, [
+      { runs: [{ text: 'Action counts by rep', size: 12, color: NAVY, family: FONT_SEMI }] },
+      { text: 'Rep action counts are computed on fact rows after the action and org filters apply.', size: 10, color: MUTED }
+    ], { pad: 8 }),
+    card(24, 160, 293, 84, 'ACT_Facts', 'Total Assigned', { accent: BLUE }),
+    card(329, 160, 293, 84, 'ACT_Facts', 'Emails Sent', { accent: TEAL }),
+    card(634, 160, 293, 84, 'ACT_Facts', 'Notes Saved', { accent: AMBER }),
+    card(939, 160, 293, 84, 'ACT_Facts', 'Active Reps', { accent: CORAL }),
+    chart(24, 254, 404, 150, 'clusteredColumnChart', 'Action counts by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER], showLabels: false, axisFont: 8 }),
+    chart(440, 254, 404, 150, 'clusteredColumnChart', 'Emails sent by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Emails Sent')], { colors: [TEAL], axisFont: 8 }),
+    chart(856, 254, 400, 150, 'clusteredColumnChart', 'Notes saved by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('ACT_Facts', 'Notes Saved')], { colors: [AMBER], axisFont: 8 }),
+    table(24, 412, 1232, 298, 'Rep action scorecard', [
+      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Department'),
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved'),
+      meas('ACT_Facts', 'Actions Completed'), meas('ACT_Facts', 'Audit Coverage %'),
+      meas('ACT_Facts', 'Finish Coverage %'), meas('ACT_Facts', 'Avg Start to Finish Days')
+    ], { font: 7 })
   ];
   addPage('a0000000000000000004', 'Rep Performance', v);
 }
@@ -438,25 +474,27 @@ function addPage(name, displayName, visuals) {
 // 05 Org Rollup
 {
   const v = [
-    ...headerVisuals('Org Rollup | Managers, SR Managers and Departments', 'Roll action totals and quality measures up the org hierarchy'),
-    card(24, 80, 293, 92, 'ACT_Facts', 'Active Reps', { accent: BLUE }),
-    card(329, 80, 293, 92, 'ACT_Facts', 'Avg Actions per Rep', { accent: TEAL }),
-    card(634, 80, 293, 92, 'ACT_Org_Hierarchy', 'Reps with Upcoming Actions', { accent: CORAL }),
-    card(939, 80, 293, 92, 'ACT_Facts', 'Avg Start to Finish Days', { accent: AMBER }),
-    chart(24, 188, 392, 244, 'clusteredBarChart', 'Actions by manager', col('ACT_Org_Hierarchy', 'Manager'), [meas('ACT_Facts', 'Total Actions')], { colors: [BLUE] }),
-    chart(432, 188, 392, 244, 'clusteredBarChart', 'Actions by SR manager', col('ACT_Org_Hierarchy', 'SR Manager'), [meas('ACT_Facts', 'Total Actions')], { colors: [TEAL] }),
-    chart(840, 188, 416, 244, 'clusteredBarChart', 'Actions by department', col('ACT_Org_Hierarchy', 'Department'), [meas('ACT_Facts', 'Total Actions')], { colors: [AMBER] }),
-    matrix(24, 448, 620, 256, 'Department and activity type', [
-      col('ACT_Org_Hierarchy', 'Department'), col('ACT_Facts', 'ActivityType')
+    ...headerVisuals('Org Rollup | Action Counts by Team', 'Action counts rolled up by department, manager and SR manager with per action counts'),
+    card(24, 80, 232, 84, 'ACT_Facts', 'Total Assigned', { accent: BLUE }),
+    card(272, 80, 232, 84, 'ACT_Facts', 'Emails Sent', { accent: TEAL }),
+    card(520, 80, 232, 84, 'ACT_Facts', 'Notes Saved', { accent: AMBER }),
+    card(768, 80, 232, 84, 'ACT_Facts', 'Actions Completed', { accent: CORAL }),
+    card(1016, 80, 240, 84, 'ACT_Facts', 'Avg Start to Finish Days', { accent: TEAL }),
+    chart(24, 176, 404, 260, 'clusteredBarChart', 'Action counts by department', col('ACT_Org_Hierarchy', 'Department'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    chart(440, 176, 404, 260, 'clusteredBarChart', 'Action counts by manager', col('ACT_Org_Hierarchy', 'Manager'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    chart(856, 176, 400, 260, 'clusteredBarChart', 'Action counts by SR manager', col('ACT_Org_Hierarchy', 'SR Manager'), [meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved')], { colors: [BLUE, TEAL, AMBER] }),
+    matrix(24, 448, 640, 256, 'Action by department counts', [
+      col('ACT_Facts', 'FactAction'), col('ACT_Org_Hierarchy', 'Department')
     ], [
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts', 'Audit Coverage %'), meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved'),
+      meas('ACT_Facts', 'Actions with Audit'), meas('ACT_Facts', 'Audit Coverage %')
     ]),
-    matrix(660, 448, 596, 256, 'Manager rollup', [
+    matrix(676, 448, 580, 256, 'Manager action rollup', [
       col('ACT_Org_Hierarchy', 'Manager')
     ], [
-      meas('ACT_Facts', 'Total Actions'),
-      meas('ACT_Facts', 'Audit Coverage %'), meas('ACT_Facts', 'Finish Coverage %'), meas('ACT_Facts', 'Avg Start to Finish Days')
-    ])
+      meas('ACT_Facts', 'Total Assigned'), meas('ACT_Facts', 'Emails Sent'), meas('ACT_Facts', 'Notes Saved'),
+      meas('ACT_Facts', 'Actions Completed'), meas('ACT_Facts', 'Audit Coverage %')
+    ], { font: 8 })
   ];
   addPage('a0000000000000000005', 'Org Rollup', v);
 }
@@ -464,26 +502,25 @@ function addPage(name, displayName, visuals) {
 // 06 Upcoming 3 Months
 {
   const v = [
-    ...headerVisuals('Upcoming 3 Months | Forward View', 'Upcoming 3 Month Only Fact Table compared with the audit log and the full fact table'),
+    ...headerVisuals('Upcoming 3 Months | Actions and Counts', 'Upcoming 3-month actions by action, action tag and effective action with audit coverage and contact counts'),
     card(24, 80, 232, 92, 'ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions', { accent: CORAL }),
     card(272, 80, 232, 92, 'ACT_Facts_3Month_Only', 'Upcoming 3 Month with Audit', { accent: TEAL }),
     card(520, 80, 232, 92, 'ACT_Facts_3Month_Only', 'Upcoming 3 Month without Audit', { accent: AMBER }),
     card(768, 80, 232, 92, 'ACT_Facts_3Month_Only', 'Upcoming Audit Coverage %', { accent: TEAL }),
     card(1016, 80, 240, 92, 'ACT_Facts_3Month_Only', 'Upcoming Share of Actions %', { accent: BLUE }),
-    chart(24, 188, 360, 212, 'clusteredColumnChart', 'Upcoming actions by month', col('ACT_Facts_3Month_Only', 'HorizonMonth'), [meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')], { colors: [TEAL] }),
-    chart(400, 188, 360, 212, 'clusteredColumnChart', 'Upcoming actions by activity type', col('ACT_Facts_3Month_Only', 'ActivityType'), [meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')], { colors: [CORAL] }),
-    chart(776, 188, 480, 212, 'clusteredColumnChart', 'All actions vs upcoming 3 months by rep', col('ACT_Org_Hierarchy', 'Rep'), [
-      meas('ACT_Facts', 'Total Actions'), meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')
-    ], { colors: [BLUE, CORAL] }),
-    table(24, 412, 860, 292, 'Upcoming 3-month actions by rep', [
-      col('ACT_Org_Hierarchy', 'Rep'), col('ACT_Org_Hierarchy', 'Manager'), col('ACT_Org_Hierarchy', 'Department'),
+    chart(24, 188, 360, 212, 'clusteredColumnChart', 'Upcoming actions by action', col('ACT_Facts_3Month_Only', 'FactAction'), [meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')], { colors: [CORAL] }),
+    chart(400, 188, 360, 212, 'clusteredColumnChart', 'Upcoming actions by action tag', col('ACT_Facts_3Month_Only', 'FactActionFromNoteTag'), [meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')], { colors: [BLUE] }),
+    chart(776, 188, 480, 212, 'clusteredColumnChart', 'Upcoming actions by effective action', col('ACT_Facts_3Month_Only', 'FactEffectiveAction'), [meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions')], { colors: [TEAL] }),
+    table(24, 412, 860, 292, 'Upcoming 3-month actions by action', [
+      col('ACT_Facts_3Month_Only', 'FactAction'),
       meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month Actions'), meas('ACT_Facts_3Month_Only', 'Upcoming 3 Month with Audit'),
-      meas('ACT_Facts_3Month_Only', 'Upcoming Audit Coverage %')
-    ]),
+      meas('ACT_Facts_3Month_Only', 'Upcoming Audit Coverage %'),
+      meas('ACT_Facts_3Month_Only', 'Upcoming Emails Sent'), meas('ACT_Facts_3Month_Only', 'Upcoming Notes Saved')
+    ], { font: 8 }),
     guideBox(900, 412, 356, 292, 'What this page answers', [
       '• Which actions fall in the upcoming three calendar months?',
       '• Do those upcoming actions already have audit evidence?',
-      '• Which reps carry the most upcoming work?',
+      '• How many upcoming actions are emails or saved notes by action?',
       '• The 3-month table is current month plus the next two months, filtered by activity date.'
     ])
   ];
@@ -494,32 +531,34 @@ function addPage(name, displayName, visuals) {
 {
   const v = [
     ...headerVisuals('How to Use This Report | Page Guide', 'What each page answers, how the measures are defined, and how to refresh the data'),
-    textbox(24, 84, 608, 296, [
+    textbox(24, 84, 560, 380, [
       { runs: [{ text: 'Page-by-page guide', size: 14, color: NAVY, family: FONT_SEMI }] },
-      { text: '01 Executive Summary — Headline totals: actions, audit coverage, finish coverage, average start-to-finish days and upcoming 3-month actions. Use the org and rep slicers to focus the page.', size: 11, color: INK },
-      { text: '02 Audit vs Fact — Reconciles the Dataverse audit log with the fact table. Shows audit rows matched or missing in the fact table, actions with no audit row, and coverage by rep.', size: 11, color: INK },
-      { text: '03 Action Lifecycle — Tracks changes to Action, Action Tag and Effective Action. Shows finish coverage, average days from first audit row to last, and activity type detail.', size: 11, color: INK },
-      { text: '04 Rep Performance — One table and two charts per rep: action volume, audit coverage, finish coverage and average start-to-finish days.', size: 11, color: INK },
-      { text: '05 Org Rollup — Rolls actions and quality measures up to Manager, SR Manager and Department, with a department by activity type matrix.', size: 11, color: INK },
-      { text: '06 Upcoming 3 Months — Compares the upcoming 3 Month Only Fact Table (current month plus next two months) with the audit log and the full fact table.', size: 11, color: INK },
+      { text: '01 Executive Summary — Per action counts first: Total Assigned, Emails Sent, Notes Saved, then effective action and audit coverage. Filter by Action, Action tag, Effective action or Rep.', size: 11, color: INK },
+      { text: '02 Audit vs Fact — Reconciles audit rows with fact actions by Action, Action Tag and Effective Action. Shows assigned vs audited counts and the audit gap for each action.', size: 11, color: INK },
+      { text: '03 Action Lifecycle — Tracks changes to Action, Action Tag and Effective Action. Shows assigned, finished and completed counts by action plus start-to-finish cycle time.', size: 11, color: INK },
+      { text: '04 Rep Performance — Per rep action scorecard: total assigned, emails sent, notes saved, completed actions, audit coverage, finish coverage and average days.', size: 11, color: INK },
+      { text: '05 Org Rollup — Rolls action counts (assigned, emails sent, notes saved, completed) up to Department, Manager and SR Manager, with an action by department matrix.', size: 11, color: INK },
+      { text: '06 Upcoming 3 Months — Upcoming action counts by action, action tag and effective action, with audit coverage, upcoming emails sent and upcoming notes saved.', size: 11, color: INK },
       { text: '07 How to Use — This page. Definitions, data sources, refresh checklist and the guided demo entry point.', size: 11, color: INK },
-      { text: '08-15 Reporting Suite — Sales Performance, Sales by Action & Account, Calls & Avaya, Login / Logout, Logistics & Leads, Workforce, MVGO & Prospecting, Data Sources & Field Dictionary.', size: 11, color: INK },
+      { text: '08-15 Reporting Suite — Sales, Calls & Avaya, Login / Logout, Logistics & Leads, Workforce, MVGO & Prospecting (page 14, MVGO first) and Data Sources & Field Dictionary.', size: 11, color: INK },
     ], { pad: 14 }),
-    textbox(652, 84, 296, 296, [
+    textbox(604, 84, 360, 380, [
       { runs: [{ text: 'Metric definitions', size: 14, color: NAVY, family: FONT_SEMI }] },
-      { text: '• Total Actions = COUNTROWS(ACT_Facts).', size: 10, color: INK },
+      { text: '• Total Assigned = COUNTROWS(ACT_Facts). Also shown as Total Actions.', size: 10, color: INK },
+      { text: '• Emails Sent = fact rows with an email activity, email status or email flag.', size: 10, color: INK },
+      { text: '• Notes Saved = non-email fact rows with saved note text or a note activity.', size: 10, color: INK },
+      { text: '• Actions Completed / In Progress / Pending = fact rows by Effective Action value.', size: 10, color: INK },
       { text: '• Actions with Audit = fact rows with at least one matching audit row on FactRecordID.', size: 10, color: INK },
-      { text: '• Audit Coverage % = Actions with Audit ÷ Total Actions.', size: 10, color: INK },
-      { text: '• Audit Match Rate % = audit rows matched to Fact ÷ all audit rows.', size: 10, color: INK },
-      { text: '• Finish Coverage % = facts with a nonblank FactEffectiveAction ÷ Total Actions.', size: 10, color: INK },
-      { text: '• Avg Start to Finish Days = average DATEDIFF(first audit createdon, last audit createdon) in days.', size: 10, color: INK },
+      { text: '• Audit Coverage % = Actions with Audit ÷ Total Assigned. Audit Match Rate % = matched audit rows ÷ all audit rows.', size: 10, color: INK },
+      { text: '• Finish Coverage % = facts with a nonblank Effective Action ÷ Total Assigned.', size: 10, color: INK },
+      { text: '• Avg Start to Finish Days = average days from first audit row to last audit row.', size: 10, color: INK },
       { text: '• Upcoming 3 Month Actions = rows in ACT_Facts_3Month_Only; window = current month plus two months.', size: 10, color: INK },
-      { text: '• Upcoming Audit Coverage % = upcoming facts with a matching audit row ÷ upcoming facts.', size: 10, color: INK },
+      { text: '• Upcoming Emails Sent and Upcoming Notes Saved use the same email and note rules on the 3-month table.', size: 10, color: INK },
     ], { pad: 14 }),
-    textbox(968, 84, 288, 296, [
+    textbox(984, 84, 272, 380, [
       { runs: [{ text: 'Data sources and refresh', size: 14, color: NAVY, family: FONT_SEMI }] },
       { text: 'Sources in the Power BI project:', size: 10, color: MUTED, family: FONT_SEMI },
-      { text: '• ACT_Facts_Raw → Dataverse ACT fact table.', size: 10, color: INK },
+      { text: '• ACT_Facts_Raw → Dataverse ACT fact table, including saved note text and email flag.', size: 10, color: INK },
       { text: '• ACT_Audits_Raw / ACT_Audits_Prepared → Dataverse audits for the fact table.', size: 10, color: INK },
       { text: '• ACT_Audit_Changes → flattened action-field changes parsed from the audit log.', size: 10, color: INK },
       { text: '• ACT_Facts_3Month_Only → upcoming 3-month window from the fact source.', size: 10, color: INK },
@@ -527,20 +566,20 @@ function addPage(name, displayName, visuals) {
       { text: '• Reporting suite tables → local test JSON built from Employee HUB, Garage, Avaya, Login Logout and Excel examples.', size: 10, color: INK },
       { text: 'Refresh: open Action Tracker.pbip in Power BI Desktop, sign in to Dataverse, then Refresh. This demo uses synthetic local test data; no sign-in is needed.', size: 10, color: MUTED },
     ], { pad: 14 }),
-    textbox(24, 400, 760, 304, [
+    textbox(24, 476, 760, 228, [
       { runs: [{ text: 'How to read the numbers', size: 14, color: NAVY, family: FONT_SEMI }] },
-      { text: '1. Start with the Executive Summary. Check Total Actions and Audit Coverage % first. A coverage gap means fact actions exist without audit evidence.', size: 11, color: INK },
-      { text: '2. Open Audit vs Fact to see whether the gap is on the audit side (audit rows not in the fact table) or the fact side (facts with no audit row).', size: 11, color: INK },
-      { text: '3. Open Action Lifecycle to see which fields change and how long actions take from the first audit row to the last. Long cycle times point to stalled actions.', size: 11, color: INK },
-      { text: '4. Use Rep Performance and Org Rollup to find which reps, managers, SR managers and departments carry the gaps. The slicers apply across pages.', size: 11, color: INK },
-      { text: '5. Use Upcoming 3 Months before the next planning cycle. Upcoming actions without audit evidence need attention now.', size: 11, color: INK },
+      { text: '1. Start with the Executive Summary. Read Total Assigned, Emails Sent and Notes Saved first, then the per action scorecard for each Action value.', size: 11, color: INK },
+      { text: '2. Use Action, Action tag and Effective action slicers to change the fact context. Every count updates for the selected action fields.', size: 11, color: INK },
+      { text: '3. Open Audit vs Fact to see which actions lack audit evidence, then Action Lifecycle for action field changes and cycle time.', size: 11, color: INK },
+      { text: '4. Use Rep Performance and Org Rollup to compare assigned, emails sent, notes saved and completed actions by rep, manager and department.', size: 11, color: INK },
+      { text: '5. Use Upcoming 3 Months for the forward action count, then open page 14 for MVGO requests, concerns, categories and prospecting.', size: 11, color: INK },
       { text: 'This local demo mirrors the Power BI report with synthetic test data so you can try every page without signing in. The packaged project includes the PBIP, semantic model, report pages, measures, test data and this guide.', size: 10, color: MUTED },
     ], { pad: 14 }),
-    guideBox(800, 400, 456, 304, 'Refresh checklist and packaging', [
+    guideBox(800, 476, 456, 228, 'Refresh checklist and packaging', [
       '1. Open Action Tracker.pbip in Power BI Desktop and sign in to the Dataverse org URL.',
       '2. Confirm the employee org columns map to Manager, SR Manager and Department. If a column name differs, edit the candidate list in ACT_Org_Hierarchy_Raw.',
       '3. Refresh the model. The 3-month window uses the current UTC month plus the next two months.',
-      '4. Check Audit Coverage % and Audit Match Rate % before sharing.',
+      '4. Check Total Assigned, Emails Sent, Notes Saved, Audit Coverage % and Audit Match Rate % before sharing. On page 14, check MVGO Requests, MVGO Notes Saved, action mix, primary concern and primary category counts.',
       '5. Save as .pbix if you need a single-file build; the PBIP stays the source for version control.',
       '6. This package is local only. Nothing was published to Power BI Service.'
     ])
@@ -556,11 +595,11 @@ function addPage(name, displayName, visuals) {
 {
   const v = [
     ...headerVisuals('Sales Performance | 12-Month Tracking', 'Trailing 12 months of sales and gross profit from the Employee HUB sales schema, tied to actions, accounts and reps'),
-    slicer(24, 76, 196, 80, 'Sales Reps', 'Rep Name', 'Rep'),
+    slicer(24, 76, 196, 80, 'ACT_Org_Hierarchy', 'Rep', 'Rep'),
     slicer(230, 76, 196, 80, 'Customers', 'Classification', 'Account class'),
     slicer(436, 76, 196, 80, 'Sales', 'Action', 'Action'),
     slicer(642, 76, 196, 80, 'Sales', 'Status', 'Status'),
-    textbox(856, 84, 400, 64, [
+    textbox(856, 76, 400, 80, [
       { runs: [{ text: 'Local test sales: 12 months ending 11/30/2026', size: 12, color: NAVY, family: FONT_SEMI }] },
       { text: 'Sales tables in the HUB are live connections with no local cache. These rows use the same schema and relationships so every page can be tested.', size: 10, color: MUTED }
     ], { pad: 8 }),
@@ -571,7 +610,7 @@ function addPage(name, displayName, visuals) {
     card(844, 168, 195, 92, 'Sales', 'Avg Order Value', { accent: CORAL }),
     card(1049, 168, 195, 92, 'Sales', 'Sales per Rep', { accent: BLUE }),
     chart(24, 272, 392, 190, 'clusteredColumnChart', '12M sales by month', col('Calendar', 'Month Key'), [meas('Sales', '12M Sales')], { colors: [BLUE] }),
-    chart(432, 272, 392, 190, 'clusteredBarChart', '12M sales by rep', col('Sales Reps', 'Rep Name'), [meas('Sales', '12M Sales')], { colors: [TEAL] }),
+    chart(432, 272, 392, 190, 'clusteredBarChart', '12M sales by rep', col('ACT_Org_Hierarchy', 'Rep'), [meas('Sales', '12M Sales')], { colors: [TEAL] }),
     chart(840, 272, 416, 190, 'clusteredColumnChart', '12M sales by action', col('Sales', 'Action'), [meas('Sales', '12M Sales')], { colors: [AMBER] }),
     chart(24, 474, 392, 230, 'clusteredColumnChart', '12M sales by status', col('Sales', 'Status'), [meas('Sales', '12M Sales')], { colors: [CORAL] }),
     chart(432, 474, 392, 230, 'clusteredBarChart', '12M sales by item group', col('Items', 'Item Group'), [meas('Sales', '12M Sales')], { colors: [TEAL] }),
@@ -586,7 +625,7 @@ function addPage(name, displayName, visuals) {
 {
   const v = [
     ...headerVisuals('Sales by Action, Account, Rep and Status', 'One view for per-action, per-account, per-rep and per-status sales tracking'),
-    slicer(24, 76, 196, 80, 'Sales Reps', 'Rep Name', 'Rep'),
+    slicer(24, 76, 196, 80, 'ACT_Org_Hierarchy', 'Rep', 'Rep'),
     slicer(230, 76, 196, 80, 'Customers', 'Account Name', 'Account'),
     slicer(436, 76, 196, 80, 'Sales', 'Action', 'Action'),
     slicer(642, 76, 196, 80, 'Sales', 'Status', 'Status'),
@@ -598,11 +637,11 @@ function addPage(name, displayName, visuals) {
     matrix(24, 272, 560, 190, 'Sales by action and status', [
       col('Sales', 'Action'), col('Sales', 'Status')
     ], [meas('Sales', '12M Sales'), meas('Sales', 'Gross Margin %')]),
-    chart(604, 272, 652, 190, 'clusteredBarChart', '12M sales by rep and action', col('Sales Reps', 'Rep Name'), [
+    chart(604, 272, 652, 190, 'clusteredBarChart', '12M sales by rep and action', col('ACT_Org_Hierarchy', 'Rep'), [
       meas('Sales', '12M Sales'), meas('Sales', '12M Gross Profit')
     ], { colors: [BLUE, TEAL] }),
     table(24, 474, 1232, 230, 'Account, rep, action and status detail', [
-      col('Customers', 'Account Name'), col('Sales Reps', 'Rep Name'), col('Sales', 'Action'), col('Sales', 'Status'),
+      col('Customers', 'Account Name'), col('ACT_Org_Hierarchy', 'Rep'), col('Sales', 'Action'), col('Sales', 'Status'),
       meas('Sales', '12M Sales'), meas('Sales', '12M Gross Profit'), meas('Sales', 'Gross Margin %'), meas('Sales', 'Sales Orders')
     ], { font: 8 })
   ];
@@ -623,7 +662,7 @@ function addPage(name, displayName, visuals) {
     card(844, 168, 195, 92, 'Calls', 'Answer Rate %', { accent: CORAL }),
     card(1049, 168, 195, 92, 'Calls', 'Call Minutes', { accent: BLUE }),
     chart(24, 272, 400, 190, 'clusteredColumnChart', 'Calls by month', col('Calls', 'CallMonth'), [meas('Calls', 'Total Calls')], { colors: [BLUE] }),
-    chart(440, 272, 400, 190, 'clusteredColumnChart', 'Calls by hour', col('Call Hours', 'CallHour'), [meas('Call Hours', 'Hour Calls')], { colors: [TEAL] }),
+    chart(440, 272, 400, 190, 'clusteredColumnChart', 'Calls by hour (all calls)', col('Call Hours', 'CallHour'), [meas('Call Hours', 'Hour Calls')], { colors: [TEAL] }),
     chart(856, 272, 400, 190, 'clusteredBarChart', 'Calls by result', col('Calls', 'Result'), [meas('Calls', 'Total Calls')], { colors: [AMBER] }),
     table(24, 474, 760, 230, 'Calls by rep and month', [
       col('Calls', 'RepName'), col('Calls', 'CallMonth'), col('Calls', 'Direction'), col('Calls', 'Result'),
@@ -633,7 +672,7 @@ function addPage(name, displayName, visuals) {
       '• Avaya PBIX: 8 call pages and 45 measures ingested into the source catalog.',
       '• Avaya table rows could not be decoded from the local cache, so call facts use CSW Calls in the Employee HUB.',
       '• CSW Calls range: 2026-01 to 2026-08 in this local extract.',
-      '• Direction, result, rep, hour and monthly trends are all available on this page.'
+      '• Calls by hour uses the Call Hours month x hour aggregate. It follows Calendar dates only and ignores the rep, direction and result slicers.'
     ])
   ];
   addPage('a0000000000000000010', 'Calls & Avaya', v);
@@ -645,18 +684,18 @@ function addPage(name, displayName, visuals) {
     ...headerVisuals('Login / Logout | Logged In Today', 'Who is logged in on the latest data day, plus login volume, hours and short or extended shifts'),
     slicer(24, 76, 196, 80, 'Logins', 'ShiftFlag', 'Shift'),
     slicer(230, 76, 196, 80, 'Logins', 'IsLatestDay', 'Latest day only'),
-    textbox(436, 84, 820, 64, [
+    textbox(436, 84, 820, 72, [
       { runs: [{ text: 'Logged In Today shows the latest data day in local test data', size: 12, color: NAVY, family: FONT_SEMI }] },
-      { text: 'Local latest day: 2026-07-29. In a live refresh, the same measure uses today.', size: 10, color: MUTED }
+      { text: 'Local latest day: 2026-07-29. In a live refresh, the same measure uses today. Monthly charts use Logins rows so the slicers filter them.', size: 10, color: MUTED }
     ], { pad: 8 }),
     card(24, 168, 195, 92, 'Logins', 'Logged In Today', { accent: TEAL }),
-    card(229, 168, 195, 92, 'Logins', 'Latest Login Date', { accent: BLUE }),
+    card(229, 168, 195, 92, 'Logins', 'Latest Login Date', { accent: BLUE, valueSize: 18 }),
     card(434, 168, 195, 92, 'Logins', 'Avg Hours Worked', { accent: AMBER }),
     card(639, 168, 195, 92, 'Logins', 'Short Shifts', { accent: CORAL }),
     card(844, 168, 195, 92, 'Logins', 'Still Logged In', { accent: TEAL }),
     card(1049, 168, 195, 92, 'Logins', 'Login Rows', { accent: BLUE }),
-    chart(24, 272, 392, 190, 'clusteredColumnChart', 'Monthly logins', col('Login Monthly', 'MonthKey'), [meas('Login Monthly', 'Monthly Logins')], { colors: [BLUE] }),
-    chart(432, 272, 392, 190, 'clusteredColumnChart', 'Avg hours by month', col('Login Monthly', 'MonthKey'), [meas('Login Monthly', 'Monthly Avg Hours')], { colors: [TEAL] }),
+    chart(24, 272, 392, 190, 'clusteredColumnChart', 'Monthly logins', col('Logins', 'LoginMonth'), [meas('Logins', 'Login Rows')], { colors: [BLUE] }),
+    chart(432, 272, 392, 190, 'clusteredColumnChart', 'Avg hours by month', col('Logins', 'LoginMonth'), [meas('Logins', 'Avg Hours Worked')], { colors: [TEAL] }),
     chart(840, 272, 416, 190, 'clusteredColumnChart', 'Logins by shift flag', col('Logins', 'ShiftFlag'), [meas('Logins', 'Login Rows')], { colors: [AMBER] }),
     table(24, 474, 1232, 230, 'Agent login detail (use Latest day only slicer for today)', [
       col('Logins', 'AgentName'), col('Logins', 'LoginDate'), col('Logins', 'LoginTime'), col('Logins', 'LogoutTime'),
@@ -717,23 +756,35 @@ function addPage(name, displayName, visuals) {
 // 14 MVGO & Prospecting
 {
   const v = [
-    ...headerVisuals('MVGO & Prospecting | Requests and Account Actions', 'MVGO manual requests and prospecting actions from the supplied Excel examples'),
-    card(24, 168, 195, 92, 'MVGO Requests', 'MVGO Requests', { accent: BLUE }),
-    card(229, 168, 195, 92, 'MVGO Requests', 'MVGO Completed', { accent: TEAL }),
-    card(434, 168, 195, 92, 'MVGO Requests', 'MVGO Completion %', { accent: AMBER }),
-    card(639, 168, 195, 92, 'Prospecting', 'Prospecting Accounts', { accent: CORAL }),
-    card(844, 168, 195, 92, 'Prospecting', 'Prospecting Reps', { accent: TEAL }),
-    card(1049, 168, 195, 92, 'Prospecting', 'Prospecting Actions', { accent: BLUE }),
-    chart(24, 272, 392, 190, 'clusteredBarChart', 'MVGO requests by requested action', col('MVGO Requests', 'RequestedAction'), [meas('MVGO Requests', 'MVGO Requests')], { colors: [BLUE] }),
-    chart(432, 272, 392, 190, 'clusteredBarChart', 'MVGO requests by concern', col('MVGO Requests', 'Concern'), [meas('MVGO Requests', 'MVGO Requests')], { colors: [TEAL] }),
-    chart(840, 272, 416, 190, 'clusteredBarChart', 'Prospecting by action', col('Prospecting', 'Action'), [meas('Prospecting', 'Prospecting Accounts')], { colors: [AMBER] }),
-    table(24, 474, 760, 230, 'Recent MVGO manual requests', [
-      col('MVGO Requests', 'RequestDate'), col('MVGO Requests', 'EmployeeName'), col('MVGO Requests', 'Company'),
-      col('MVGO Requests', 'RequestedAction'), col('MVGO Requests', 'Concern'), col('MVGO Requests', 'Status')
-    ], { font: 8 }),
-    table(800, 474, 456, 230, 'Recent prospecting rows', [
-      col('Prospecting', 'AccountName'), col('Prospecting', 'Rep'), col('Prospecting', 'Action'), col('Prospecting', 'HelpStatus')
-    ], { font: 8 })
+    ...headerVisuals('MVGO & Prospecting | Requests, Action Mix and Account Actions', 'MVGO is the focus: recent 5,000 requests with requested action, concern and category counts plus prospect coverage'),
+    card(24, 76, 195, 84, 'MVGO Requests', 'MVGO Requests', { accent: BLUE, format: '#,0' }),
+    card(229, 76, 195, 84, 'MVGO Requests', 'MVGO Action Requests', { accent: TEAL, format: '#,0' }),
+    card(434, 76, 195, 84, 'MVGO Requests', 'MVGO Category Requests', { accent: AMBER, format: '#,0' }),
+    card(639, 76, 195, 84, 'MVGO Requests', 'MVGO Notes Saved', { accent: CORAL, format: '#,0' }),
+    card(844, 76, 195, 84, 'MVGO Requests', 'MVGO Pricing Concerns', { accent: TEAL, format: '#,0' }),
+    card(1049, 76, 195, 84, 'MVGO Requests', 'MVGO Reps', { accent: BLUE, format: '#,0' }),
+    slicer(24, 166, 280, 76, 'MVGO Requests', 'RequestedAction', 'MVGO requested action'),
+    slicer(316, 166, 280, 76, 'MVGO Requests', 'PrimaryConcern', 'MVGO primary concern'),
+    slicer(608, 166, 280, 76, 'MVGO Requests', 'PrimaryCategory', 'MVGO primary category'),
+    textbox(900, 166, 356, 76, [
+      { runs: [{ text: 'MVGO normalized view', size: 12, color: NAVY, family: FONT_SEMI }] },
+      { text: 'Normalized view: reps, requested actions, categories and concerns are standardized. Pricing Concerns counts Pricing anywhere in the concern field; the chart uses primary concern only.', size: 8, color: MUTED }
+    ], { pad: 6 }),
+    chart(24, 248, 396, 224, 'clusteredBarChart', 'MVGO requests by requested action', col('MVGO Requests', 'RequestedAction'), [meas('MVGO Requests', 'MVGO Requests')], { colors: [BLUE], exactLabels: true }),
+    chart(432, 248, 396, 224, 'clusteredBarChart', 'MVGO requests by primary concern', col('MVGO Requests', 'PrimaryConcern'), [meas('MVGO Requests', 'MVGO Requests')], { colors: [TEAL], exactLabels: true }),
+    chart(840, 248, 416, 224, 'clusteredColumnChart', 'MVGO requests by primary category', col('MVGO Requests', 'PrimaryCategory'), [meas('MVGO Requests', 'MVGO Requests')], { colors: [AMBER], exactLabels: true }),
+    chart(24, 476, 300, 228, 'clusteredColumnChart', 'MVGO requests by month', col('MVGO Requests', 'RequestMonth'), [meas('MVGO Requests', 'MVGO Requests'), meas('MVGO Requests', 'MVGO Notes Saved')], { colors: [BLUE, TEAL] }),
+    table(336, 476, 320, 228, 'MVGO by rep', [
+      col('MVGO Requests', 'EmployeeName'), meas('MVGO Requests', 'MVGO Requests'),
+      meas('MVGO Requests', 'MVGO Action Requests')
+    ], { font: 7 }),
+    table(668, 476, 300, 228, 'Recent MVGO', [
+      col('MVGO Requests', 'RequestDate'), col('MVGO Requests', 'EmployeeName'),
+      col('MVGO Requests', 'RequestedAction')
+    ], { font: 7 }),
+    table(980, 476, 276, 228, 'Prospects', [
+      col('Prospecting', 'Rep'), meas('Prospecting', 'Prospecting Accounts')
+    ], { font: 7 })
   ];
   addPage('a0000000000000000014', 'MVGO & Prospecting', v);
 }
@@ -741,7 +792,7 @@ function addPage(name, displayName, visuals) {
 // 15 Data Sources & Field Dictionary
 {
   const v = [
-    ...headerVisuals('Data Sources & Field Dictionary', 'What was ingested, how each table is used, and the normalized field names shown in the report'),
+    ...headerVisuals('Data Sources & Field Dictionary', 'What was ingested, how each table is used, and the normalized field names shown in the report. Catalog: 108 items (22 Garage pages, 32 fields, 1 measure, 8 Avaya pages, 45 measures).'),
     table(24, 80, 760, 420, 'Source catalog', [
       col('Data Sources', 'Source'), col('Data Sources', 'File'), col('Data Sources', 'Table'), col('Data Sources', 'Rows'), col('Data Sources', 'Refresh')
     ], { font: 8 }),
@@ -751,11 +802,13 @@ function addPage(name, displayName, visuals) {
       { text: 'Sales: Invoice Date, Invoice Month, Order Account, Sales Rep, Action, Status, Sales, Gross Profit, Margin %.', size: 10, color: INK },
       { text: 'Accounts: Account Number, Account Name, Address, City, State, Zip, Phone, Email, Classification, Sales Rep, Rep Group.', size: 10, color: INK },
       { text: 'Logins: Login Date, Login Month, Agent Name, Login Time, Logout Time, Hours Worked, Shift Flag, Latest Day.', size: 10, color: INK },
-      { text: 'Calls: Call Month, Rep Name, Direction, Result, Calls, Duration Minutes, Ring Seconds, Wrap Seconds, Call Hour.', size: 10, color: INK },
+      { text: 'Calls: Call Month, Call Date, Rep Name, Direction, Result, Calls, Duration Minutes, Ring Seconds, Wrap Seconds, Call Hour.', size: 10, color: INK },
       { text: 'Logistics: Log Date, Rep, Account Number, Status, Issue Type, Process, Warehouse, Completion Hours, Coaching Opp.', size: 10, color: INK },
       { text: 'Leads: Upload Date, Assigned Rep, Action, Region, Quote, Large Opp, Converted, Leads.', size: 10, color: INK },
       { text: 'Workforce: Employee Name, Login Name, Status, Manager, SR Manager, Department, Title, Shift, Leave Type, PTO Hours, Approval Status, Result, Overall Rating.', size: 10, color: INK },
-      { text: 'MVGO: Request Date, Employee Name, Company, Account Number, Requested Action, Category Opportunity, Concern, Status.', size: 10, color: INK },
+      { text: 'Action counts: Action, Action Tag and Effective Action split Total Assigned, Emails Sent, Notes Saved, Completed, In Progress, Pending and Audit Coverage %.', size: 10, color: INK },
+      { text: 'MVGO: Request Date, Request Month, Employee Name, Company, Account Number, Requested Action, Primary Category, Category Opportunity, Primary Concern, Concern, Status, Notes.', size: 10, color: INK },
+      { text: 'MVGO counts: MVGO Requests, Reps, Accounts, Notes Saved, Action Requests, Category Requests, Pricing Concerns, Completed, Completion %, Active. Local view keeps the latest 5,000 requests.', size: 10, color: INK },
       { text: 'Prospecting: Account Number, Account Name, Rep, Action, Action Message, Help Status, Record Status, Follow Up, Team, Classification.', size: 10, color: INK }
     ], { pad: 12 }),
     table(24, 512, 520, 192, 'Data source notes', [

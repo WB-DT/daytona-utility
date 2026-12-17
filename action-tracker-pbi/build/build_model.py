@@ -209,6 +209,24 @@ facts_measures = "".join([
             "Distinct reps that appear on fact actions in the current filter context."),
     measure("Avg Actions per Rep", "DIVIDE([Total Actions], [Active Reps])", "#,##0.0", "01 Headline",
             "Average number of fact actions per active rep."),
+    measure("Total Assigned", "COUNTROWS(ACT_Facts)", "#,##0", "04 Action counts",
+            "Assigned fact actions in the current filter. One row is one assigned action."),
+    measure("Emails Sent",
+            "COUNTROWS(FILTER(ACT_Facts, CONTAINSSTRING(LOWER(ACT_Facts[ActivityType]), \"email\") || ACT_Facts[IsEmailActivityRaw] = \"Yes\" || ACT_Facts[IsEmailActivityRaw] = \"True\" || (NOT ISBLANK(ACT_Facts[EmailStatus]) && TRIM(ACT_Facts[EmailStatus]) <> \"\")))",
+            "#,##0", "04 Action counts", "Fact actions with an email activity, email status or email flag."),
+    measure("Notes Saved",
+            "COUNTROWS(FILTER(ACT_Facts, NOT CONTAINSSTRING(LOWER(ACT_Facts[ActivityType]), \"email\") && NOT CONTAINSSTRING(LOWER(ACT_Facts[ActivityType]), \"mvgo\") && ((NOT ISBLANK(ACT_Facts[FactNoteText]) && TRIM(ACT_Facts[FactNoteText]) <> \"\") || CONTAINSSTRING(LOWER(ACT_Facts[ActivityType]), \"note\"))))",
+            "#,##0", "04 Action counts", "Non-email fact actions with a saved note or a note activity."),
+    measure("Actions Completed", "COUNTROWS(FILTER(ACT_Facts, ACT_Facts[FactEffectiveAction] = \"Completed\"))",
+            "#,##0", "04 Action counts", "Fact actions with Effective Action set to Completed."),
+    measure("Actions In Progress", "COUNTROWS(FILTER(ACT_Facts, ACT_Facts[FactEffectiveAction] = \"In Progress\"))",
+            "#,##0", "04 Action counts", "Fact actions with Effective Action set to In Progress."),
+    measure("Actions Pending", "COUNTROWS(FILTER(ACT_Facts, ACT_Facts[FactEffectiveAction] = \"Pending\"))",
+            "#,##0", "04 Action counts", "Fact actions with Effective Action set to Pending."),
+    measure("Email Opened", "COUNTROWS(FILTER(ACT_Facts, ACT_Facts[EmailStatus] = \"Opened\"))",
+            "#,##0", "04 Action counts", "Fact actions with Email Status set to Opened."),
+    measure("Email Replied", "COUNTROWS(FILTER(ACT_Facts, ACT_Facts[EmailStatus] = \"Replied\"))",
+            "#,##0", "04 Action counts", "Fact actions with Email Status set to Replied."),
 ])
 
 facts_columns = "".join([
@@ -223,7 +241,9 @@ facts_columns = "".join([
     column("FactEffectiveAction", "string", "FactEffectiveAction", desc="Effective finish action stored on the fact row."),
     column("FactActivityDate", "dateTime", "FactActivityDate", fmt="mm/dd/yyyy", desc="Date of the activity."),
     column("ActivityType", "string", "ActivityType", desc="Email, Call, Meeting, Task or source activity type."),
+    column("IsEmailActivityRaw", "string", "IsEmailActivityRaw", hidden=True, desc="Raw email activity flag from the fact source."),
     column("EmailStatus", "string", "EmailStatus", desc="Email status for email activities."),
+    column("FactNoteText", "string", "FactNoteText", hidden=True, desc="Saved note text for the fact action."),
     column("RecordStatus", "string", "RecordStatus", desc="Record status stored on the fact row."),
     column("RepKey", "string", "RepKey", hidden=True, desc="Normalized rep key used to join the org hierarchy."),
 ])
@@ -237,7 +257,7 @@ facts_m = '''let
             "FactRecordID", "FactCreatedOn", "FactCreatedBy", "AccountNumber",
             "AccountRep", "RepFromNote", "FactAction", "FactActionFromNoteTag",
             "FactEffectiveAction", "FactActivityDate", "ActivityType",
-            "EmailStatus", "RecordStatus", "RepKey"
+            "IsEmailActivityRaw", "EmailStatus", "FactNoteText", "RecordStatus", "RepKey"
         },
         MissingField.UseNull
     )
@@ -285,6 +305,12 @@ three_measures = "".join([
             "0.0%", "01 Headline", "Upcoming 3-month actions as a share of all fact actions in scope."),
     measure("Upcoming Reps", "DISTINCTCOUNT(ACT_Facts_3Month_Only[AccountRep])", "#,##0", "01 Headline",
             "Distinct reps with actions in the upcoming 3-month window."),
+    measure("Upcoming Emails Sent",
+            "COUNTROWS(FILTER(ACT_Facts_3Month_Only, CONTAINSSTRING(LOWER(ACT_Facts_3Month_Only[ActivityType]), \"email\") || ACT_Facts_3Month_Only[IsEmailActivityRaw] = \"Yes\" || ACT_Facts_3Month_Only[IsEmailActivityRaw] = \"True\" || (NOT ISBLANK(ACT_Facts_3Month_Only[EmailStatus]) && TRIM(ACT_Facts_3Month_Only[EmailStatus]) <> \"\")))",
+            "#,##0", "04 Action counts", "Upcoming 3-month facts with an email activity, email status or email flag."),
+    measure("Upcoming Notes Saved",
+            "COUNTROWS(FILTER(ACT_Facts_3Month_Only, NOT CONTAINSSTRING(LOWER(ACT_Facts_3Month_Only[ActivityType]), \"email\") && NOT CONTAINSSTRING(LOWER(ACT_Facts_3Month_Only[ActivityType]), \"mvgo\") && ((NOT ISBLANK(ACT_Facts_3Month_Only[FactNoteText]) && TRIM(ACT_Facts_3Month_Only[FactNoteText]) <> \"\") || CONTAINSSTRING(LOWER(ACT_Facts_3Month_Only[ActivityType]), \"note\"))))",
+            "#,##0", "04 Action counts", "Upcoming 3-month facts with a saved note or a note activity."),
 ])
 
 three_columns = "".join([
@@ -299,7 +325,9 @@ three_columns = "".join([
     column("FactEffectiveAction", "string", "FactEffectiveAction", desc="Effective finish action stored on the fact row."),
     column("FactActivityDate", "dateTime", "FactActivityDate", fmt="mm/dd/yyyy", desc="Date of the activity."),
     column("ActivityType", "string", "ActivityType", desc="Activity type."),
+    column("IsEmailActivityRaw", "string", "IsEmailActivityRaw", hidden=True, desc="Raw email activity flag from the fact source."),
     column("EmailStatus", "string", "EmailStatus", desc="Email status for email activities."),
+    column("FactNoteText", "string", "FactNoteText", hidden=True, desc="Saved note text for the fact action."),
     column("RecordStatus", "string", "RecordStatus", desc="Record status stored on the fact row."),
     column("HorizonMonth", "string", "HorizonMonth", desc="Activity month in yyyy-MM form inside the 3-month window."),
     column("RepKey", "string", "RepKey", hidden=True, desc="Normalized rep key used to join the org hierarchy."),
@@ -314,7 +342,7 @@ three_m = '''let
             "FactRecordID", "FactCreatedOn", "FactCreatedBy", "AccountNumber",
             "AccountRep", "RepFromNote", "FactAction", "FactActionFromNoteTag",
             "FactEffectiveAction", "FactActivityDate", "ActivityType",
-            "EmailStatus", "RecordStatus", "HorizonMonth", "RepKey"
+            "IsEmailActivityRaw", "EmailStatus", "FactNoteText", "RecordStatus", "HorizonMonth", "RepKey"
         },
         MissingField.UseNull
     )

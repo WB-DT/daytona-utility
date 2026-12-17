@@ -87,6 +87,7 @@ def make_fact(index: int, activity_day: date) -> dict:
         "ActivityType": activity_type,
         "IsEmailActivityRaw": "Yes" if activity_type == "Email" else "No",
         "EmailStatus": RNG.choice(["Sent", "Opened", "Replied"]) if activity_type == "Email" else "",
+        "FactNoteText": "" if activity_type == "Email" else f"{action} note saved for {account} ({activity_type.lower()}).",
         "SourceRecordID": guid("source", index),
         "SourceTable": RNG.choice(["activitypointer", "email", "task", "phonecall"]),
         "SourceType": "Dataverse activity",

@@ -7,27 +7,27 @@
   const TOUR_TEXT = {
     summary: {
       title: 'Executive Summary',
-      text: 'Start here for the health of Action tracking. The six cards show action volume, audit coverage, finish coverage, average start-to-finish days and the upcoming three months. Use the filters at the top to narrow every visual.'
+      text: 'Start with per action counts: Total Assigned, Emails Sent, Notes Saved and Actions Completed, then audit coverage, finish coverage and the upcoming three months. Action, Action Tag and Effective Action filters narrow every visual together.'
     },
     audit: {
       title: 'Audit vs Fact',
-      text: 'This page reconciles the Dataverse Audit Log to the Fact Table on FactRecordID. It separates audit rows that match a fact from orphan rows, and shows which reps have actions with no audit row. Audit Match Rate measures the audit side; Audit Coverage measures the fact side.'
+      text: 'This page reconciles the Dataverse Audit Log to the Fact Table on FactRecordID. It shows audit coverage and gaps by Action, with full counts by rep. Audit Match Rate measures the audit side; Audit Coverage measures the fact side.'
     },
     lifecycle: {
       title: 'Action Lifecycle',
-      text: 'Follow each action from its first audit event to its finish value. Trigger changes show movement in the action field, effective action changes show finish progress, and average days measures the gap between the first and last audit row.'
+      text: 'Follow Action, Action Tag and Effective Action changes from trigger to finish. It shows emails sent, notes saved, finish coverage and average days from the first to the last audit row by activity type and rep.'
     },
     reps: {
       title: 'Rep Performance',
-      text: 'Compare every rep on volume, audit coverage, finish coverage, cycle time and upcoming workload. The scatter plot puts audit coverage against finish coverage so reps with weak tracking stand out. Sort or search the scorecard for one-to-ones.'
+      text: 'Compare every rep on total assigned, emails sent, notes saved, completed actions, audit coverage, finish coverage and cycle time. The scatter plot puts audit coverage against finish coverage so reps with weak tracking stand out.'
     },
     org: {
       title: 'Org Rollup',
-      text: 'Roll the same measures up by Department, Manager and SR Manager using the rep hierarchy. Use it to find a team whose tracking trails the rest, then open Rep Performance to see the people behind the gap.'
+      text: 'Roll total assigned, emails sent, notes saved and completed actions up by Department, Manager and SR Manager using the rep hierarchy. Find a team that trails, then open Rep Performance for the people behind the gap.'
     },
     upcoming: {
       title: 'Upcoming 3 Months',
-      text: 'Look forward with the upcoming 3 Month Only Fact Table, which holds actions due from the start of this month through the next two months. Compare it with total actions and check whether each upcoming action already has an audit row.'
+      text: 'Look forward with the upcoming 3 Month Only Fact Table. It holds actions due from the start of this month through the next two months, with upcoming total assigned, emails sent, notes saved and audit coverage.'
     },
     guide: {
       title: 'How to Use',
@@ -41,7 +41,7 @@
     factById: new Map(),
     auditFactIds: new Set(),
     auditsByFact: new Map(),
-    filters: { department: '', srManager: '', manager: '', activityType: '' },
+    filters: { department: '', srManager: '', manager: '', action: '', actionTag: '', effectiveAction: '', activityType: '' },
     currentPage: 'summary',
     tables: new Map(),
     search: { auditTableSearch: '', repTableSearch: '' },
@@ -123,6 +123,9 @@
     fill('f-department', unique(data.org.map(row => row.Department)), 'All departments');
     fill('f-sr', unique(data.org.map(row => row['SR Manager'])), 'All SR managers');
     fill('f-manager', unique(data.org.map(row => row.Manager)), 'All managers');
+    fill('f-action', unique([...data.facts, ...data.facts3Month].map(row => row.FactAction)), 'All actions');
+    fill('f-tag', unique([...data.facts, ...data.facts3Month].map(row => row.FactActionFromNoteTag)), 'All action tags');
+    fill('f-effective', unique([...data.facts, ...data.facts3Month].map(row => row.FactEffectiveAction)), 'All effective actions');
     fill('f-activity', unique([...data.facts, ...data.facts3Month].map(row => row.ActivityType)), 'All activity types');
   }
 
@@ -130,7 +133,22 @@
     state.filters.department = byId('f-department')?.value || '';
     state.filters.srManager = byId('f-sr')?.value || '';
     state.filters.manager = byId('f-manager')?.value || '';
+    state.filters.action = byId('f-action')?.value || '';
+    state.filters.actionTag = byId('f-tag')?.value || '';
+    state.filters.effectiveAction = byId('f-effective')?.value || '';
     state.filters.activityType = byId('f-activity')?.value || '';
+  }
+
+  function isEmailFact(f) {
+    const activity = String(f.ActivityType || '').toLowerCase();
+    const flag = String(f.IsEmailActivityRaw || '').toLowerCase();
+    return activity.includes('email') || flag === 'yes' || flag === 'true' || String(f.EmailStatus || '').trim() !== '';
+  }
+
+  function hasNoteFact(f) {
+    const activity = String(f.ActivityType || '').toLowerCase();
+    if (activity.includes('email') || activity.includes('mvgo')) return false;
+    return String(f.FactNoteText || '').trim() !== '' || activity.includes('note');
   }
 
   function computeMetrics(facts, upcoming) {
@@ -140,6 +158,11 @@
     const withAudit = facts.filter(f => auditFactIds.has(f.FactRecordID)).length;
     const finish = facts.filter(f => String(f.FactEffectiveAction || '').trim() !== '').length;
     const tracked = facts.filter(f => auditFactIds.has(f.FactRecordID) && String(f.FactEffectiveAction || '').trim() !== '').length;
+    const emails = facts.filter(isEmailFact).length;
+    const notes = facts.filter(hasNoteFact).length;
+    const completed = facts.filter(f => String(f.FactEffectiveAction || '').trim() === 'Completed').length;
+    const inProgress = facts.filter(f => String(f.FactEffectiveAction || '').trim() === 'In Progress').length;
+    const pending = facts.filter(f => String(f.FactEffectiveAction || '').trim() === 'Pending').length;
     let daysSum = 0;
     let daysCount = 0;
     for (const fact of facts) {
@@ -156,8 +179,15 @@
     }
     const upcomingTotal = upcoming.length;
     const upcomingWithAudit = upcoming.filter(f => auditFactIds.has(f.FactRecordID)).length;
+    const upcomingEmails = upcoming.filter(isEmailFact).length;
+    const upcomingNotes = upcoming.filter(hasNoteFact).length;
     return {
       total,
+      emails,
+      notes,
+      completed,
+      inProgress,
+      pending,
       withAudit,
       withoutAudit: total - withAudit,
       coverage: pct(withAudit, total),
@@ -168,6 +198,8 @@
       avgDays: daysCount ? daysSum / daysCount : null,
       auditedFacts: daysCount,
       upcomingTotal,
+      upcomingEmails,
+      upcomingNotes,
       upcomingWithAudit,
       upcomingWithoutAudit: upcomingTotal - upcomingWithAudit,
       upcomingCoverage: pct(upcomingWithAudit, upcomingTotal)
@@ -184,12 +216,17 @@
       (!f.manager || row.Manager === f.manager)
     ).map(row => row.Rep));
     const repAllowed = rep => !orgActive || allowedReps.has(rep);
-    const activityMatch = row => !f.activityType || row.ActivityType === f.activityType;
+    const actionFilterActive = Boolean(f.action || f.actionTag || f.effectiveAction);
+    const rowMatch = row => repAllowed(row.AccountRep) &&
+      (!f.activityType || row.ActivityType === f.activityType) &&
+      (!f.action || row.FactAction === f.action) &&
+      (!f.actionTag || row.FactActionFromNoteTag === f.actionTag) &&
+      (!f.effectiveAction || row.FactEffectiveAction === f.effectiveAction);
 
-    const facts = data.facts.filter(row => repAllowed(row.AccountRep) && activityMatch(row));
-    const upcoming = data.facts3Month.filter(row => repAllowed(row.AccountRep) && activityMatch(row));
+    const facts = data.facts.filter(rowMatch);
+    const upcoming = data.facts3Month.filter(rowMatch);
     const factIds = new Set(facts.map(row => row.FactRecordID));
-    const anyFilter = orgActive || Boolean(f.activityType);
+    const anyFilter = orgActive || actionFilterActive || Boolean(f.activityType);
     const audits = anyFilter ? data.audits.filter(row => factIds.has(row.FactRecordID)) : data.audits.slice();
     const auditIds = new Set(audits.map(row => row.auditid));
     const changes = data.auditChanges.filter(row => auditIds.has(row.auditid));
@@ -270,6 +307,21 @@
       };
     }).sort((a, b) => b.total - a.total);
 
+    const groupActionField = keyFn => {
+      const names = [...new Set([...facts, ...upcoming].map(keyFn).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      return names.map(name => {
+        const groupFacts = facts.filter(row => keyFn(row) === name);
+        const groupUpcoming = upcoming.filter(row => keyFn(row) === name);
+        const gm = computeMetrics(groupFacts, groupUpcoming);
+        const ids = new Set(groupFacts.map(row => row.FactRecordID));
+        const gc = changes.filter(c => ids.has(c.FactRecordID));
+        return { name, ...gm, changeEvents: gc.length };
+      }).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+    };
+    const actionStats = groupActionField(row => row.FactAction || '(Blank)');
+    const tagStats = groupActionField(row => row.FactActionFromNoteTag || '(Blank)');
+    const effectiveStats = groupActionField(row => row.FactEffectiveAction || '(Blank)');
+
     // Org rollups from filtered rep stats (so filters apply consistently).
     function rollup(keyFn, extraFn) {
       const groups = new Map();
@@ -283,6 +335,11 @@
         const withAudit = rows.reduce((s, r) => s + r.withAudit, 0);
         const finish = rows.reduce((s, r) => s + r.finish, 0);
         const tracked = rows.reduce((s, r) => s + r.tracked, 0);
+        const emails = rows.reduce((s, r) => s + (r.emails || 0), 0);
+        const notes = rows.reduce((s, r) => s + (r.notes || 0), 0);
+        const completed = rows.reduce((s, r) => s + (r.completed || 0), 0);
+        const inProgress = rows.reduce((s, r) => s + (r.inProgress || 0), 0);
+        const pending = rows.reduce((s, r) => s + (r.pending || 0), 0);
         const upcomingTotal = rows.reduce((s, r) => s + r.upcomingTotal, 0);
         const upcomingWithAudit = rows.reduce((s, r) => s + r.upcomingWithAudit, 0);
         const audited = rows.reduce((s, r) => s + r.auditedFacts, 0);
@@ -293,6 +350,11 @@
           reps: rows.length,
           repNames: rows.map(r => r.Rep).sort(),
           total,
+          emails,
+          notes,
+          completed,
+          inProgress,
+          pending,
           withAudit,
           withoutAudit: total - withAudit,
           coverage: pct(withAudit, total),
@@ -324,12 +386,18 @@
       const weightedDays = rows.reduce((s, r) => s + (r.avgDays ?? 0) * r.auditedFacts, 0);
       const upcomingTotal = rows.reduce((s, r) => s + r.upcomingTotal, 0);
       const upcomingWithAudit = rows.reduce((s, r) => s + r.upcomingWithAudit, 0);
+      const emails = rows.reduce((s, r) => s + (r.emails || 0), 0);
+      const notes = rows.reduce((s, r) => s + (r.notes || 0), 0);
+      const completed = rows.reduce((s, r) => s + (r.completed || 0), 0);
       return {
         Department: rows[0].Department,
         Manager: rows[0].Manager,
         'SR Manager': rows[0]['SR Manager'],
         reps: rows.length,
         total,
+        emails,
+        notes,
+        completed,
         withAudit,
         withoutAudit: total - withAudit,
         coverage: pct(withAudit, total),
@@ -357,6 +425,9 @@
       repStats,
       activeReps,
       typeStats,
+      actionStats,
+      tagStats,
+      effectiveStats,
       deptStats,
       managerStats,
       srStats,
@@ -652,9 +723,9 @@
   function renderSummary(view) {
     const m = view.metrics;
     const snapshot = byId('summarySnapshot');
-    if (snapshot) snapshot.textContent = `${fmtInt(m.total)} actions in scope · synthetic data`;
+    if (snapshot) snapshot.textContent = `${fmtInt(m.total)} assigned · ${fmtInt(m.emails)} emails · ${fmtInt(m.notes)} notes`;
     byId('kpiTotalActions').textContent = fmtInt(m.total);
-    byId('kpiTotalActionsSub').textContent = `${view.activeReps.length ? view.activeReps.length : 0} reps · Fact Table rows`;
+    byId('kpiTotalActionsSub').textContent = `${view.activeReps.length ? view.activeReps.length : 0} reps · Total Assigned`;
     byId('kpiAuditCoverage').textContent = fmtPct(m.coverage);
     byId('kpiAuditCoverageSub').textContent = `${fmtInt(m.withAudit)} with audit · ${fmtInt(m.withoutAudit)} without`;
     byId('kpiFinishCoverage').textContent = fmtPct(m.finishCoverage);
@@ -663,33 +734,42 @@
     byId('kpiUpcomingActions').textContent = fmtInt(m.upcomingTotal);
     byId('kpiUpcomingSub').textContent = `${windowRangeLabel()} · ${fmtInt(m.upcomingWithAudit)} with audit`;
     byId('kpiUpcomingCoverage').textContent = fmtPct(m.upcomingCoverage);
+    byId('kpiActionEmails').textContent = fmtInt(m.emails);
+    byId('kpiActionNotes').textContent = fmtInt(m.notes);
+    byId('kpiActionCompleted').textContent = fmtInt(m.completed);
+    byId('kpiActionInProgress').textContent = fmtInt(m.inProgress);
+    byId('kpiActionPending').textContent = fmtInt(m.pending);
 
-    renderBars('summaryDeptBars', view.deptStats.map(row => ({
+    renderBars('summaryActionBars', view.actionStats.map(row => ({
       label: row.name, value: row.total, display: fmtInt(row.total),
-      sub: fmtPct(row.coverage), tip: `${fmtInt(row.total)} actions · audit coverage ${fmtPct(row.coverage)} · finish coverage ${fmtPct(row.finishCoverage)}`
+      sub: `${fmtInt(row.emails)} emails · ${fmtInt(row.notes)} notes`,
+      tip: `${fmtInt(row.total)} assigned · ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved · ${fmtInt(row.completed)} completed · audit ${fmtPct(row.coverage)}`
     })), { color: '#0e7c7b' });
 
-    renderDonut('summaryTypeDonut', view.typeStats.map(row => ({ label: row.ActivityType, value: row.total })), {
-      label: 'Activity type mix', centerLabel: 'Actions'
+    renderDonut('summaryTagDonut', view.tagStats.map(row => ({ label: row.name, value: row.total })), {
+      label: 'Action tag mix', centerLabel: 'Assigned'
     });
 
-    renderColumns('summaryTypeColumns', view.typeStats.map(row => ({
-      label: row.ActivityType, value: row.coverage * 100, display: fmtPct(row.coverage),
-      sub: `${fmtInt(row.withAudit)} of ${fmtInt(row.total)}`, tip: `${fmtInt(row.withAudit)} of ${fmtInt(row.total)} actions have an audit row`
-    })), { max: 100, color: '#2f6fed' });
+    renderColumns('summaryActionColumns', view.actionStats.map(row => ({
+      label: row.name, value: row.emails, display: fmtInt(row.emails),
+      sub: `${fmtInt(row.notes)} notes`, tip: `${row.name}: ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved · ${fmtInt(row.total)} assigned`
+    })), { color: '#2f6fed', emptyText: 'No email actions in this filter.' });
 
-    mountTable('summaryRepTable', {
-      title: 'Top reps snapshot',
-      caption: 'Top six reps by action volume',
-      rows: view.repStats.filter(row => row.total > 0).slice(0, 6),
+    mountTable('summaryActionTable', {
+      title: 'Per action scorecard',
+      caption: 'Per action scorecard',
+      rows: view.actionStats,
       initialSort: { key: 'total', dir: 'desc' },
-      emptyText: 'No reps match these filters.',
+      searchKeys: ['name'],
+      emptyText: 'No actions match these filters.',
       columns: [
-        { key: 'Rep', label: 'Rep', get: r => r.Rep, strong: true },
-        { key: 'Department', label: 'Department', get: r => r.Department },
-        { key: 'total', label: 'Actions', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'name', label: 'Action', get: r => r.name, strong: true },
+        { key: 'total', label: 'Assigned', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'emails', label: 'Emails Sent', numeric: true, get: r => r.emails, format: v => fmtInt(v) },
+        { key: 'notes', label: 'Notes Saved', numeric: true, get: r => r.notes, format: v => fmtInt(v) },
+        { key: 'completed', label: 'Completed', numeric: true, get: r => r.completed, format: v => fmtInt(v) },
         { key: 'coverage', label: 'Audit Coverage', numeric: true, get: r => r.coverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
-        { key: 'avgDays', label: 'Avg Days', numeric: true, get: r => r.avgDays ?? -1, format: v => (v < 0 ? '–' : fmtDays(v)) }
+        { key: 'finishCoverage', label: 'Finish Coverage', numeric: true, get: r => r.finishCoverage, format: v => fmtPct(v), badge: v => badgeFor(v) }
       ]
     });
   }
@@ -704,9 +784,10 @@
     byId('kpiAuditMatchRate').textContent = fmtPct(view.auditMatchRate);
     if (byId('kpiAuditRowsSub')) byId('kpiAuditRowsSub').textContent = view.audits.length === state.data.audits.length ? 'Rows from ACT_Audits_Prepared (all rows)' : 'Audit rows for actions in the current filter';
 
-    renderBars('auditRepBars', view.repStats.filter(row => row.total > 0).sort((a, b) => b.coverage - a.coverage).map(row => ({
-      label: row.Rep, value: row.coverage * 100, display: fmtPct(row.coverage),
-      sub: `${fmtInt(row.withAudit)} / ${fmtInt(row.total)}`, tip: `${fmtInt(row.withoutAudit)} actions without an audit row`,
+    renderBars('auditRepBars', view.actionStats.slice().sort((a, b) => b.coverage - a.coverage).map(row => ({
+      label: row.name, value: row.coverage * 100, display: fmtPct(row.coverage),
+      sub: `${fmtInt(row.withAudit)} / ${fmtInt(row.total)} · ${fmtInt(row.emails)} emails · ${fmtInt(row.notes)} notes`,
+      tip: `${fmtInt(row.total)} assigned · ${fmtInt(row.withAudit)} audited · ${fmtInt(row.withoutAudit)} without audit · ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved`,
       color: badgeFor(row.coverage) === 'badge-good' ? '#0e7c7b' : badgeFor(row.coverage) === 'badge-warn' ? '#d99a22' : '#e4634b'
     })), { max: 100 });
 
@@ -759,7 +840,9 @@
         { key: 'Rep', label: 'Rep', get: r => r.Rep, strong: true },
         { key: 'Department', label: 'Department', get: r => r.Department },
         { key: 'Manager', label: 'Manager', get: r => r.Manager },
-        { key: 'total', label: 'Actions', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'total', label: 'Assigned', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'emails', label: 'Emails Sent', numeric: true, get: r => r.emails, format: v => fmtInt(v) },
+        { key: 'notes', label: 'Notes Saved', numeric: true, get: r => r.notes, format: v => fmtInt(v) },
         { key: 'withAudit', label: 'With Audit', numeric: true, get: r => r.withAudit, format: v => fmtInt(v) },
         { key: 'withoutAudit', label: 'No Audit', numeric: true, get: r => r.withoutAudit, format: v => fmtInt(v) },
         { key: 'coverage', label: 'Coverage', numeric: true, get: r => r.coverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
@@ -787,23 +870,25 @@
     ]);
 
     renderBars('lifecycleFieldBars', [
-      { label: 'cr714_action', value: view.triggerChanges, display: fmtInt(view.triggerChanges), color: '#0e7c7b' },
-      { label: 'cr714_actionfromnotetag', value: view.tagChanges, display: fmtInt(view.tagChanges), color: '#2f6fed' },
-      { label: 'cr714_effectiveaction', value: view.effectiveChanges, display: fmtInt(view.effectiveChanges), color: '#d99a22' }
+      { label: 'Action', value: view.triggerChanges, display: fmtInt(view.triggerChanges), color: '#0e7c7b' },
+      { label: 'Action Tag', value: view.tagChanges, display: fmtInt(view.tagChanges), color: '#2f6fed' },
+      { label: 'Effective Action', value: view.effectiveChanges, display: fmtInt(view.effectiveChanges), color: '#d99a22' }
     ], { emptyText: 'No action-field changes in this filter.' });
 
     mountTable('lifecycleTypeTable', {
-      title: 'Cycle time by activity type',
-      caption: 'Cycle time by activity type',
+      title: 'Action counts by activity type',
+      caption: 'Action counts by activity type',
       rows: view.typeStats,
       initialSort: { key: 'total', dir: 'desc' },
       columns: [
         { key: 'ActivityType', label: 'Activity Type', get: r => r.ActivityType, strong: true },
-        { key: 'total', label: 'Actions', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'total', label: 'Assigned', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'emails', label: 'Emails Sent', numeric: true, get: r => r.emails, format: v => fmtInt(v) },
+        { key: 'notes', label: 'Notes Saved', numeric: true, get: r => r.notes, format: v => fmtInt(v) },
         { key: 'withAudit', label: 'With Audit', numeric: true, get: r => r.withAudit, format: v => fmtInt(v) },
         { key: 'finishCoverage', label: 'Finish Coverage', numeric: true, get: r => r.finishCoverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
         { key: 'avgDays', label: 'Avg Days', numeric: true, get: r => r.avgDays ?? -1, format: v => (v < 0 ? '–' : fmtDays(v)) },
-        { key: 'triggerChanges', label: 'Trigger Changes', numeric: true, get: r => r.triggerChanges, format: v => fmtInt(v) },
+        { key: 'triggerChanges', label: 'Action Changes', numeric: true, get: r => r.triggerChanges, format: v => fmtInt(v) },
         { key: 'effectiveChanges', label: 'Effective Changes', numeric: true, get: r => r.effectiveChanges, format: v => fmtInt(v) }
       ]
     });
@@ -828,7 +913,8 @@
 
     renderBars('repsVolumeBars', active.map(row => ({
       label: row.Rep, value: row.total, display: fmtInt(row.total),
-      sub: fmtPct(row.coverage), tip: `${row.Department} · audit ${fmtPct(row.coverage)} · finish ${fmtPct(row.finishCoverage)}`,
+      sub: `${fmtInt(row.emails)} emails · ${fmtInt(row.notes)} notes`,
+      tip: `${row.Department} · ${fmtInt(row.total)} assigned · ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved · ${fmtInt(row.completed)} completed · audit ${fmtPct(row.coverage)} · finish ${fmtPct(row.finishCoverage)}`,
       color: '#2f6fed'
     })), { color: '#2f6fed' });
 
@@ -846,7 +932,9 @@
         { key: 'Department', label: 'Department', get: r => r.Department },
         { key: 'Manager', label: 'Manager', get: r => r.Manager },
         { key: 'SR Manager', label: 'SR Manager', get: r => r['SR Manager'] },
-        { key: 'total', label: 'Actions', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'total', label: 'Assigned', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'emails', label: 'Emails Sent', numeric: true, get: r => r.emails, format: v => fmtInt(v) },
+        { key: 'notes', label: 'Notes Saved', numeric: true, get: r => r.notes, format: v => fmtInt(v) },
         { key: 'withAudit', label: 'With Audit', numeric: true, get: r => r.withAudit, format: v => fmtInt(v) },
         { key: 'coverage', label: 'Audit Coverage', numeric: true, get: r => r.coverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
         { key: 'finishCoverage', label: 'Finish Coverage', numeric: true, get: r => r.finishCoverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
@@ -865,13 +953,13 @@
     byId('kpiDeptAvgCoverage').textContent = fmtPct(deptAvg);
 
     renderBars('orgDeptBars', view.deptStats.map(row => ({
-      label: row.name, value: row.total, display: fmtInt(row.total), sub: fmtPct(row.coverage),
-      tip: `${fmtInt(row.total)} actions · coverage ${fmtPct(row.coverage)} · finish ${fmtPct(row.finishCoverage)} · ${row.reps} reps`
+      label: row.name, value: row.total, display: fmtInt(row.total), sub: `${fmtPct(row.coverage)} · ${fmtInt(row.emails)} emails · ${fmtInt(row.notes)} notes`,
+      tip: `${fmtInt(row.total)} assigned · ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved · ${fmtInt(row.completed)} completed · coverage ${fmtPct(row.coverage)} · finish ${fmtPct(row.finishCoverage)} · ${row.reps} reps`
     })), { color: '#0e7c7b' });
 
     renderColumns('orgManagerColumns', view.managerStats.map(row => ({
       label: row.name, value: row.total, display: fmtInt(row.total),
-      sub: fmtPct(row.coverage), tip: `${fmtInt(row.total)} actions · audit coverage ${fmtPct(row.coverage)} · ${row.reps} reps`
+      sub: fmtPct(row.coverage), tip: `${fmtInt(row.total)} assigned · ${fmtInt(row.emails)} emails sent · ${fmtInt(row.notes)} notes saved · ${fmtInt(row.completed)} completed · audit coverage ${fmtPct(row.coverage)} · ${row.reps} reps`
     })), { color: '#0f2a43' });
 
     renderDonut('orgSrDonut', view.srStats.map(row => ({ label: row.name, value: row.total })), {
@@ -889,7 +977,10 @@
         { key: 'Manager', label: 'Manager', get: r => r.Manager },
         { key: 'SR Manager', label: 'SR Manager', get: r => r['SR Manager'] },
         { key: 'reps', label: 'Reps', numeric: true, get: r => r.reps, format: v => fmtInt(v) },
-        { key: 'total', label: 'Actions', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'total', label: 'Assigned', numeric: true, get: r => r.total, format: v => fmtInt(v) },
+        { key: 'emails', label: 'Emails Sent', numeric: true, get: r => r.emails, format: v => fmtInt(v) },
+        { key: 'notes', label: 'Notes Saved', numeric: true, get: r => r.notes, format: v => fmtInt(v) },
+        { key: 'completed', label: 'Completed', numeric: true, get: r => r.completed, format: v => fmtInt(v) },
         { key: 'withAudit', label: 'With Audit', numeric: true, get: r => r.withAudit, format: v => fmtInt(v) },
         { key: 'coverage', label: 'Audit Coverage', numeric: true, get: r => r.coverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
         { key: 'finishCoverage', label: 'Finish Coverage', numeric: true, get: r => r.finishCoverage, format: v => fmtPct(v), badge: v => badgeFor(v) },
@@ -913,9 +1004,12 @@
     renderColumns('upcomingMonthColumns', months.map(month => {
       const rows = view.upcoming.filter(row => (row.HorizonMonth || row.FactActivityDate.slice(0, 7)) === month);
       const withAudit = rows.filter(row => state.auditFactIds.has(row.FactRecordID)).length;
+      const monthEmails = rows.filter(isEmailFact).length;
+      const monthNotes = rows.filter(hasNoteFact).length;
       return {
         label: monthLabel(month), value: rows.length, display: fmtInt(rows.length),
-        sub: `${fmtInt(withAudit)} audited`, tip: `${rows.length} upcoming actions · ${fmtInt(withAudit)} with audit (${fmtPct(pct(withAudit, rows.length))})`
+        sub: `${fmtInt(withAudit)} audited · ${fmtInt(monthEmails)} emails`,
+        tip: `${rows.length} upcoming assigned · ${fmtInt(monthEmails)} emails sent · ${fmtInt(monthNotes)} notes saved · ${fmtInt(withAudit)} with audit (${fmtPct(pct(withAudit, rows.length))})`
       };
     }), { color: '#2f6fed', emptyText: 'No upcoming actions in this filter.' });
 
@@ -939,6 +1033,8 @@
         { key: 'Department', label: 'Department', get: r => r.Department },
         { key: 'upcomingTotal', label: 'Upcoming', numeric: true, get: r => r.upcomingTotal, format: v => fmtInt(v) },
         { key: 'upcomingWithAudit', label: 'With Audit', numeric: true, get: r => r.upcomingWithAudit, format: v => fmtInt(v) },
+        { key: 'upcomingEmails', label: 'Upcoming Emails', numeric: true, get: r => r.upcomingEmails, format: v => fmtInt(v) },
+        { key: 'upcomingNotes', label: 'Upcoming Notes', numeric: true, get: r => r.upcomingNotes, format: v => fmtInt(v) },
         { key: 'upcomingWithoutAudit', label: 'No Audit', numeric: true, get: r => r.upcomingWithoutAudit, format: v => fmtInt(v) },
         { key: 'upcomingCoverage', label: 'Coverage', numeric: true, get: r => r.upcomingCoverage, format: (v, r) => (r.upcomingTotal ? fmtPct(v) : '–'), badge: (v, r) => (r.upcomingTotal ? badgeFor(v) : 'badge-neutral') },
         { key: 'share', label: 'Share of Upcoming', numeric: true, get: r => pct(r.upcomingTotal, m.upcomingTotal), format: v => fmtPct(v) }
@@ -949,8 +1045,10 @@
     if (compare) {
       clear(compare);
       const tiles = [
-        { cls: 'accent', label: 'Total Actions', value: fmtInt(m.total), extra: 'Fact Table in filter' },
+        { cls: 'accent', label: 'Total Assigned', value: fmtInt(m.total), extra: 'Fact Table in filter' },
         { cls: 'accent-coral', label: 'Upcoming 3 Months', value: fmtInt(m.upcomingTotal), extra: `${fmtPct(pct(m.upcomingTotal, m.total))} of total` },
+        { cls: 'accent-teal', label: 'Upcoming Emails Sent', value: fmtInt(m.upcomingEmails), extra: 'Email actions in window' },
+        { cls: 'accent-teal', label: 'Upcoming Notes Saved', value: fmtInt(m.upcomingNotes), extra: 'Saved notes in window' },
         { cls: 'accent-teal', label: 'Upcoming with Audit', value: fmtInt(m.upcomingWithAudit), extra: fmtPct(m.upcomingCoverage) },
         { cls: 'accent-amber', label: 'Upcoming Coverage Gap', value: fmtInt(m.upcomingWithoutAudit), extra: 'No audit row yet' }
       ];
@@ -971,6 +1069,7 @@
         html: `<strong>${fmtInt(m.upcomingWithAudit)} of ${fmtInt(m.upcomingTotal)} upcoming actions</strong> already have an audit row (${fmtPct(m.upcomingCoverage)} coverage).`
       });
       if (gaps.length) items.push({ cls: 'bad', html: `<strong>${gaps.map(r => `${r.Rep} (${fmtInt(r.upcomingWithoutAudit)})`).join(', ')}</strong> have the most upcoming actions without audit rows.` });
+      items.push({ cls: '', html: `<strong>Upcoming action counts:</strong> ${fmtInt(m.upcomingTotal)} assigned · ${fmtInt(m.upcomingEmails)} emails sent · ${fmtInt(m.upcomingNotes)} notes saved.` });
       const monthsText = months.map(month => `${monthLabel(month)}: ${fmtInt(view.upcoming.filter(row => (row.HorizonMonth || row.FactActivityDate.slice(0, 7)) === month).length)}`).join(' · ');
       items.push({ cls: '', html: `<strong>Forward workload:</strong> ${monthsText || 'no upcoming actions in scope'}.` });
       for (const item of items) {
@@ -1005,10 +1104,13 @@
     if (state.filters.department) active.push(state.filters.department);
     if (state.filters.srManager) active.push(state.filters.srManager);
     if (state.filters.manager) active.push(state.filters.manager);
+    if (state.filters.action) active.push(state.filters.action);
+    if (state.filters.actionTag) active.push(state.filters.actionTag);
+    if (state.filters.effectiveAction) active.push(state.filters.effectiveAction);
     if (state.filters.activityType) active.push(state.filters.activityType);
     status.textContent = active.length
-      ? `${fmtInt(view.facts.length)} actions · ${active.join(' / ')}`
-      : `All data · ${fmtInt(view.facts.length)} actions`;
+      ? `${fmtInt(view.facts.length)} assigned · ${active.join(' / ')}`
+      : `All data · ${fmtInt(view.facts.length)} assigned`;
   }
 
   function renderAll() {
@@ -1161,11 +1263,11 @@
     document.querySelectorAll('.guide-link[data-goto]').forEach(button => {
       button.addEventListener('click', () => goToPage(button.dataset.goto, { focusMain: true }));
     });
-    ['f-department', 'f-sr', 'f-manager', 'f-activity'].forEach(id => {
+    ['f-department', 'f-sr', 'f-manager', 'f-action', 'f-tag', 'f-effective', 'f-activity'].forEach(id => {
       byId(id)?.addEventListener('change', renderAll);
     });
     const reset = () => {
-      ['f-department', 'f-sr', 'f-manager', 'f-activity'].forEach(id => { if (byId(id)) byId(id).value = ''; });
+      ['f-department', 'f-sr', 'f-manager', 'f-action', 'f-tag', 'f-effective', 'f-activity'].forEach(id => { if (byId(id)) byId(id).value = ''; });
       renderAll();
     };
     byId('resetFilters')?.addEventListener('click', reset);

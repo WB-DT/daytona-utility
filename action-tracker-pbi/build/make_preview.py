@@ -123,8 +123,8 @@ replace_partition(
         ("FactRecordID", "string"), ("FactCreatedOn", "datetime"), ("FactCreatedBy", "string"),
         ("AccountNumber", "string"), ("AccountRep", "string"), ("RepFromNote", "string"),
         ("FactAction", "string"), ("FactActionFromNoteTag", "string"), ("FactEffectiveAction", "string"),
-        ("FactActivityDate", "datetime"), ("ActivityType", "string"), ("EmailStatus", "string"),
-        ("RecordStatus", "string"),
+        ("FactActivityDate", "datetime"), ("ActivityType", "string"), ("IsEmailActivityRaw", "string"),
+        ("EmailStatus", "string"), ("FactNoteText", "string"), ("RecordStatus", "string"),
     ], add_rep_key=True)
 )
 replace_partition(
@@ -133,8 +133,9 @@ replace_partition(
         ("FactRecordID", "string"), ("FactCreatedOn", "datetime"), ("FactCreatedBy", "string"),
         ("AccountNumber", "string"), ("AccountRep", "string"), ("RepFromNote", "string"),
         ("FactAction", "string"), ("FactActionFromNoteTag", "string"), ("FactEffectiveAction", "string"),
-        ("FactActivityDate", "datetime"), ("ActivityType", "string"), ("EmailStatus", "string"),
-        ("RecordStatus", "string"), ("HorizonMonth", "string"),
+        ("FactActivityDate", "datetime"), ("ActivityType", "string"), ("IsEmailActivityRaw", "string"),
+        ("EmailStatus", "string"), ("FactNoteText", "string"), ("RecordStatus", "string"),
+        ("HorizonMonth", "string"),
     ], add_rep_key=True)
 )
 replace_partition(DEF / "ACT_Org_Hierarchy.tmdl", "ACT_Org_Hierarchy", json_m_org("org.json"))
