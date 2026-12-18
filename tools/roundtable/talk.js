@@ -18,6 +18,8 @@
   let senderOptionsKey = '';
   let lastFilterActive = false;
   let filterHistoryLoading = false;
+  let filterMoreLoading = false;
+  let filterMoreError = '';
   let filterRequestSeq = 0;
   let filterAbort = null;
   let customTagKeys = new Map();
@@ -361,6 +363,7 @@
     return indexes;
   }
 
+
   function buildProjectOptions(messages) {
     const projects = new Map();
     const customTagIds = new Map();
@@ -478,11 +481,19 @@
 
   function clearFilterViewState() {
     state.filterHubNotes = [];
+    state.filterHubExtraIds = [];
+    state.filterHubMatchCount = 0;
+    state.filterHubHasMore = false;
+    state.filterHubNextBefore = '';
     state.filterViewActive = false;
     state.filterHubError = '';
+    filterMoreLoading = false;
+    filterMoreError = '';
   }
 
   function restoreFilterView() {
+    filterMoreLoading = false;
+    filterMoreError = '';
     if (state.filterViewActive && typeof RT.restoreUnfilteredTalkView === 'function') {
       RT.restoreUnfilteredTalkView('keep', false);
     } else {
@@ -509,14 +520,16 @@
   function startFilterRequest(filters) {
     cancelFilterRequest();
     filterHistoryLoading = true;
+    filterMoreLoading = false;
+    filterMoreError = '';
     restoreFilterView();
     const seq = filterRequestSeq;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     filterAbort = controller;
     const request = typeof RT.loadFilteredHubNotes === 'function'
-      ? RT.loadFilteredHubNotes(talkServerFilterParams(filters), controller ? { signal: controller.signal } : {})
-      : Promise.resolve([]);
-    Promise.resolve(request).then(notes => {
+      ? RT.loadFilteredHubNotes(talkServerFilterParams(filters), { ...(controller ? { signal: controller.signal } : {}), limit: ARCHIVE_PAGE })
+      : Promise.resolve({ notes: [], matchCount: null, hasMore: false, nextBefore: '' });
+    Promise.resolve(request).then(page => {
       if (seq !== filterRequestSeq) return;
       filterAbort = null;
       filterHistoryLoading = false;
@@ -526,7 +539,7 @@
         if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
         return;
       }
-      if (typeof RT.applyFilteredTalkNotes === 'function') RT.applyFilteredTalkNotes(notes);
+      if (typeof RT.applyFilteredTalkPage === 'function') RT.applyFilteredTalkPage(page, false);
       applyTalkFilterChange(true);
     }).catch(error => {
       if (seq !== filterRequestSeq) return;
@@ -542,6 +555,77 @@
       }
       applyTalkFilterChange(true);
     });
+  }
+
+  async function loadMoreFilteredNotes() {
+    if (!state.filterViewActive || !state.filterHubHasMore || filterHistoryLoading || filterMoreLoading) return;
+    if (typeof RT.loadFilteredHubNotes !== 'function' || typeof RT.applyFilteredTalkPage !== 'function') return;
+    const filters = talkFilterState();
+    if (!talkFiltersActive(filters)) return;
+    const before = state.filterHubNextBefore;
+    if (!before) return;
+    filterMoreLoading = true;
+    filterMoreError = '';
+    const button = document.getElementById('talk-more');
+    if (button) {
+      button.setAttribute('aria-busy', 'true');
+      button.textContent = 'Loading more matching notes…';
+    }
+    const seq = ++filterRequestSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    filterAbort = controller;
+    try {
+      const page = await RT.loadFilteredHubNotes(talkServerFilterParams(filters), {
+        ...(controller ? { signal: controller.signal } : {}),
+        before,
+        limit: ARCHIVE_PAGE
+      });
+      if (seq !== filterRequestSeq) return;
+      filterAbort = null;
+      filterMoreLoading = false;
+      if (!talkFiltersActive()) {
+        restoreFilterView();
+        renderFeed('top');
+        if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+        return;
+      }
+      const pageNotes = Array.isArray(page?.notes) ? page.notes : [];
+      const loadedHubCount = Array.isArray(state.filterHubNotes) ? state.filterHubNotes.length : 0;
+      if (!pageNotes.length && Math.max(0, Number(page?.matchCount) || 0) > loadedHubCount) {
+        startFilterRequest(filters);
+        renderFeed('keep');
+        if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+        return;
+      }
+      const previousRendered = el.talkList.querySelectorAll('.talk-item').length;
+      RT.applyFilteredTalkPage(page, true);
+      const nextFilters = talkFilterState();
+      const indexes = filteredTalkIndexes(state.messages, nextFilters);
+      if (!state.override) {
+        if (!indexes.length) state.activeIndex = -1;
+        else if (!indexes.includes(state.activeIndex)) state.activeIndex = indexes[0];
+      }
+      renderFeed('keep');
+      const itemsAfter = [...el.talkList.querySelectorAll('.talk-item')];
+      const firstNew = itemsAfter[previousRendered] || null;
+      if (firstNew) {
+        const listRect = el.talkList.getBoundingClientRect();
+        const itemRect = firstNew.getBoundingClientRect();
+        if (itemRect.top < listRect.top + 6 || itemRect.bottom > listRect.bottom) {
+          el.talkList.scrollTop = Math.max(0, el.talkList.scrollTop + (itemRect.top - listRect.top) - 8);
+        }
+        firstNew.focus({ preventScroll: true });
+      }
+      if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+    } catch (error) {
+      if (seq !== filterRequestSeq) return;
+      filterAbort = null;
+      filterMoreLoading = false;
+      if (error && error.name === 'AbortError') return;
+      filterMoreError = String(error?.message || error || 'Could not load more matching notes.');
+      renderFeed('keep');
+      if (el.liveRegion) el.liveRegion.textContent = 'Could not load more matching notes. Check the local server and try again.';
+    }
   }
 
   function refreshTalkFilter() {
@@ -687,20 +771,32 @@
       ? filteredIndexes.map(index => ({ message: allMessages[index], index }))
       : allMessages.slice(0, visibleCount).map((message, index) => ({ message, index }));
     const matches = entries.length;
+    let matchTotal = matches;
+    if (filterActive) {
+      if (state.filterViewActive) {
+        const appMatches = allMessages.reduce((count, message) => (
+          message && message.agent !== 'team-hub' && messageMatchesTalkFilters(message, filters) ? count + 1 : count
+        ), 0);
+        const hubMatches = Math.max(0, Number(state.filterHubMatchCount) || 0);
+        matchTotal = Math.max(matches, appMatches + hubMatches);
+      } else {
+        matchTotal = matches;
+      }
+    }
     const noteWord = count => count === 1 ? 'note' : 'notes';
     const historyUnavailable = filterActive && !state.filterViewActive && !filterHistoryLoading && filterNeedsOlderHubNotes(filters) && (Boolean(state.filterHubError) || (hubNotesUnloaded() > 0 && Boolean(state.hubNotesError)));
     let summary = `${totalNotes} ${noteWord(totalNotes)}`;
     if (filterActive) {
       if (filterHistoryLoading) summary = `Loading matching notes… ${totalNotes} ${noteWord(totalNotes)} total.`;
       else if (historyUnavailable) summary = `Could not load matching notes. Showing ${matches} of ${allMessages.length} loaded ${noteWord(allMessages.length)}.`;
-      else summary = matches
-        ? `Showing ${matches} of ${totalNotes} ${noteWord(totalNotes)}`
-        : `No notes match these filters. ${totalNotes} ${noteWord(totalNotes)} total.`;
+      else if (!matches) summary = `No notes match these filters. ${totalNotes} ${noteWord(totalNotes)} total.`;
+      else if (matches >= matchTotal) summary = `Showing all ${matchTotal} matching ${noteWord(matchTotal)}`;
+      else summary = `Showing ${matches} of ${matchTotal} matching notes`;
     }
     setText(el.talkFilterSummary, summary);
     if (el.talkFilterClear) el.talkFilterClear.hidden = !filterActive;
     setAttr(el.talkList, 'aria-label', filterActive
-      ? `Filtered conversation, newest first. ${matches} matching ${noteWord(matches)}.`
+      ? `Filtered conversation, newest first. ${matches >= matchTotal ? `${matchTotal} matching ${noteWord(matchTotal)}` : `${matches} of ${matchTotal} matching notes`}.`
       : 'Conversation, newest first. Scroll down to open older updates.');
 
     const unloadedOnly = !allMessages.length && !filterActive && totalNotes > 0;
@@ -826,20 +922,37 @@
     });
     const archived = filterActive ? 0 : Math.max(0, totalNotes - entries.length);
     const archiveFailed = !filterActive && archived > 0 && Boolean(state.hubNotesError);
+    const filteredRemaining = filterActive ? Math.max(0, matchTotal - matches) : 0;
+    const filteredHasMore = filterActive && state.filterViewActive && state.filterHubHasMore && filteredRemaining > 0;
     const sentinel = document.createElement('li');
-    sentinel.className = `talk-archive-sentinel${archived ? '' : ' is-end'}`;
+    sentinel.className = `talk-archive-sentinel${(archived || filteredHasMore) ? '' : ' is-end'}`;
     const note = document.createElement('span');
     note.id = 'talk-archive-note';
     note.className = 'talk-archive-note';
     note.textContent = filterActive
-      ? 'End of matching notes'
+      ? filteredHasMore
+        ? filterMoreError
+          ? `Could not load more matching notes. ${filteredRemaining} matching ${noteWord(filteredRemaining)} ${filteredRemaining === 1 ? 'remains' : 'remain'}.`
+          : `${filteredRemaining} more matching ${noteWord(filteredRemaining)} not loaded yet`
+        : 'End of matching notes'
       : archiveFailed
         ? `Could not load older notes. ${archived} older update${archived === 1 ? '' : 's'} remain.`
         : archived
           ? `${archived} older update${archived === 1 ? '' : 's'} archived · scroll down to open`
           : 'Start of conversation';
     sentinel.appendChild(note);
-    if (!filterActive && archived > 0) {
+    if (filteredHasMore) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.id = 'talk-more';
+      more.className = 'talk-more';
+      const nextCount = Math.max(1, Math.min(ARCHIVE_PAGE, filteredRemaining));
+      more.textContent = filterMoreLoading ? 'Loading more matching notes…' : `Load ${nextCount} more matching ${noteWord(nextCount)}`;
+      more.setAttribute('aria-label', filterMoreLoading ? 'Loading more matching notes' : `Load ${nextCount} more matching ${noteWord(nextCount)}`);
+      if (filterMoreLoading) more.setAttribute('aria-busy', 'true');
+      more.addEventListener('click', loadMoreFilteredNotes);
+      sentinel.appendChild(more);
+    } else if (!filterActive && archived > 0) {
       const more = document.createElement('button');
       more.type = 'button';
       more.id = 'talk-more';

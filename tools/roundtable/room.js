@@ -469,52 +469,89 @@
     return promise;
   }
 
-  async function loadFilteredHubNotes(params = '', { signal } = {}) {
+  async function loadFilteredHubNotes(params = '', { before = '', limit = ARCHIVE_PAGE, signal } = {}) {
     const base = typeof params === 'string' ? params.trim() : new URLSearchParams(params || {}).toString();
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 60) : ARCHIVE_PAGE;
+    const parts = [];
+    if (base) parts.push(base);
+    if (before) parts.push(`before=${encodeURIComponent(before)}`);
+    parts.push(`limit=${safeLimit}`);
+    parts.push(`t=${Date.now()}`);
+    const response = await fetch(`${API_BASE}/api/team-hub/notes?${parts.join('&')}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {})
+    });
+    if (!response.ok) throw new Error(`Server returned ${response.status}`);
+    const page = await response.json();
+    const rawNotes = Array.isArray(page?.notes) ? page.notes : [];
     const notes = [];
     const seen = new Set();
-    let before = '';
-    for (let guard = 0; guard < 1000; guard += 1) {
-      const parts = [];
-      if (base) parts.push(base);
-      if (before) parts.push(`before=${encodeURIComponent(before)}`);
-      parts.push('limit=60');
-      parts.push(`t=${Date.now()}`);
-      const response = await fetch(`${API_BASE}/api/team-hub/notes?${parts.join('&')}`, {
-        cache: 'no-store',
-        ...(signal ? { signal } : {})
-      });
-      if (!response.ok) throw new Error(`Server returned ${response.status}`);
-      const page = await response.json();
-      const pageNotes = Array.isArray(page?.notes) ? page.notes : [];
-      pageNotes.forEach(note => {
-        if (!note || !note.id || seen.has(note.id)) return;
-        seen.add(note.id);
-        notes.push(note);
-      });
-      const next = String(page?.nextBefore || '').trim();
-      if (!page?.notesHasMore || !pageNotes.length || !next || next === before) break;
-      before = next;
-    }
-    return notes;
+    rawNotes.forEach(note => {
+      if (!note || !note.id || seen.has(note.id)) return;
+      seen.add(note.id);
+      notes.push(note);
+    });
+    const reportedMatchCount = Number(page?.matchCount);
+    const matchCount = Number.isFinite(reportedMatchCount) && reportedMatchCount >= 0 ? reportedMatchCount : notes.length;
+    const nextBefore = String(page?.nextBefore || '').trim();
+    const hasMore = Boolean(page?.notesHasMore) && notes.length > 0 && Boolean(nextBefore) && nextBefore !== before;
+    return {
+      notes,
+      matchCount,
+      hasMore,
+      nextBefore: hasMore ? nextBefore : ''
+    };
+  }
+
+  function reconcileFilterHubCache(filters) {
+    if (!state.filterViewActive || !filters) return 0;
+    if (typeof RT.hubTalkMessages !== 'function' || typeof RT.messageMatchesTalkFilters !== 'function') return 0;
+    const loaded = Array.isArray(state.filterHubNotes) ? state.filterHubNotes : [];
+    const extraIds = new Set(Array.isArray(state.filterHubExtraIds) ? state.filterHubExtraIds : []);
+    const loadedIds = new Set(loaded.map(note => note?.id).filter(Boolean));
+    let newestServer = -Infinity;
+    let hasServerLoaded = false;
+    loaded.forEach(note => {
+      if (!note?.id || extraIds.has(note.id)) return;
+      hasServerLoaded = true;
+      const ts = Date.parse(note.ts);
+      if (Number.isFinite(ts) && ts > newestServer) newestServer = ts;
+    });
+    const candidates = [];
+    const seen = new Set();
+    (Array.isArray(state.hubNotes) ? state.hubNotes : []).forEach(note => {
+      if (!note || !note.id || loadedIds.has(note.id) || seen.has(note.id)) return;
+      if (hasServerLoaded) {
+        const ts = Date.parse(note.ts);
+        if (!Number.isFinite(ts) || ts <= newestServer) return;
+      }
+      seen.add(note.id);
+      candidates.push(note);
+    });
+    if (!candidates.length) return 0;
+    const messages = RT.hubTalkMessages(candidates, currentHubScope());
+    const matchedIds = new Set(messages.filter(message => RT.messageMatchesTalkFilters(message, filters)).map(message => message.id));
+    const additions = candidates.filter(note => matchedIds.has(`hub:${note.id}`));
+    if (!additions.length) return 0;
+    additions.forEach(note => {
+      loadedIds.add(note.id);
+      extraIds.add(note.id);
+      state.filterHubNotes.push(note);
+    });
+    state.filterHubExtraIds = [...extraIds];
+    state.filterHubMatchCount = Math.max(0, Number(state.filterHubMatchCount) || 0) + additions.length;
+    return additions.length;
   }
 
   function filterViewHubNotes(filters) {
     if (!filters) return [];
-    const candidates = [];
-    const seen = new Set();
-    const add = note => {
-      if (!note || !note.id || seen.has(note.id)) return;
-      seen.add(note.id);
-      candidates.push(note);
-    };
-    (Array.isArray(state.filterHubNotes) ? state.filterHubNotes : []).forEach(add);
-    (Array.isArray(state.hubNotes) ? state.hubNotes : []).forEach(add);
-    if (!candidates.length) return [];
-    if (typeof RT.messageMatchesTalkFilters !== 'function' || typeof RT.hubTalkMessages !== 'function') return candidates;
-    const messages = RT.hubTalkMessages(candidates, currentHubScope());
+    reconcileFilterHubCache(filters);
+    const loaded = Array.isArray(state.filterHubNotes) ? state.filterHubNotes : [];
+    if (!loaded.length) return [];
+    if (typeof RT.messageMatchesTalkFilters !== 'function' || typeof RT.hubTalkMessages !== 'function') return loaded;
+    const messages = RT.hubTalkMessages(loaded, currentHubScope());
     const matchedIds = new Set(messages.filter(message => RT.messageMatchesTalkFilters(message, filters)).map(message => message.id));
-    return candidates.filter(note => matchedIds.has(`hub:${note.id}`));
+    return loaded.filter(note => matchedIds.has(`hub:${note.id}`));
   }
 
   function buildTalkApp(hubNotes, payload = state.lastPayload) {
@@ -539,8 +576,26 @@
     else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
   }
 
-  function applyFilteredTalkNotes(notes) {
-    state.filterHubNotes = Array.isArray(notes) ? notes : [];
+  function applyFilteredTalkPage(page, append = false) {
+    const pageNotes = Array.isArray(page?.notes) ? page.notes : [];
+    const existing = append && Array.isArray(state.filterHubNotes) ? state.filterHubNotes.slice() : [];
+    const extraIds = new Set(!append && Array.isArray(state.filterHubExtraIds) ? state.filterHubExtraIds : []);
+    const seen = new Set(existing.map(note => note?.id).filter(Boolean));
+    const merged = existing.slice();
+    pageNotes.forEach(note => {
+      if (!note || !note.id) return;
+      extraIds.delete(note.id);
+      if (seen.has(note.id)) return;
+      seen.add(note.id);
+      merged.push(note);
+    });
+    state.filterHubNotes = merged;
+    state.filterHubExtraIds = [...extraIds];
+    const reportedMatchCount = Math.max(0, Number(page?.matchCount) || 0);
+    const previousCount = Number(state.filterHubMatchCount) || 0;
+    state.filterHubMatchCount = append ? Math.max(previousCount, reportedMatchCount) : reportedMatchCount;
+    state.filterHubHasMore = Boolean(page?.hasMore);
+    state.filterHubNextBefore = state.filterHubHasMore ? String(page?.nextBefore || '') : '';
     state.filterViewActive = true;
     state.filterHubError = '';
     const filters = typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : state.talkFilters;
@@ -556,6 +611,10 @@
 
   function rebuildTalkFromHubCache(mode = 'keep', render = true) {
     state.filterHubNotes = [];
+    state.filterHubExtraIds = [];
+    state.filterHubMatchCount = 0;
+    state.filterHubHasMore = false;
+    state.filterHubNextBefore = '';
     state.filterViewActive = false;
     state.filterHubError = '';
     const app = buildTalkApp(state.hubNotes);
@@ -640,7 +699,13 @@
     const allScope = state.appId === 'all';
     const filterActive = typeof RT.talkFiltersActive === 'function' && RT.talkFiltersActive();
     const refreshFilter = hubHistoryShrank && filterActive;
-    if (refreshFilter) state.filterHubNotes = [];
+    if (refreshFilter) {
+      state.filterHubNotes = [];
+      state.filterHubExtraIds = [];
+      state.filterHubMatchCount = 0;
+      state.filterHubHasMore = false;
+      state.filterHubNextBefore = '';
+    }
     const filterFilters = filterActive && state.filterViewActive && typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : null;
     const app = buildTalkApp(filterFilters ? filterViewHubNotes(filterFilters) : state.hubNotes, payload);
     const appChanged = state.app !== null && state.app.id !== app.id;
@@ -850,6 +915,6 @@
     initRoom, buildSeats, updateSeats, updateActive, selectMessage, onSeatClick,
     selectAppScope, updateLiveLabel, startPolling,
     loadOlderHubNotes, loadAllHubNotes, rebuildTalkFromHubCache,
-    loadFilteredHubNotes, applyFilteredTalkNotes, restoreUnfilteredTalkView
+    loadFilteredHubNotes, applyFilteredTalkPage, restoreUnfilteredTalkView
   });
 })(window.RoundTable);

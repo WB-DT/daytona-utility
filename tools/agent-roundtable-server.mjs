@@ -852,7 +852,7 @@ function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE, filt
   if (before) {
     const index = matchingNotes.findIndex(note => note.id === before);
     if (index < 0) {
-      return { notes: [], noteCount: feed.total, notesHasMore: false, nextBefore: '' };
+      return { notes: [], noteCount: feed.total, matchCount: matchingNotes.length, notesHasMore: false, nextBefore: '' };
     }
     start = index + 1;
   }
@@ -862,6 +862,7 @@ function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE, filt
   return {
     notes,
     noteCount: feed.total,
+    matchCount: matchingNotes.length,
     notesHasMore: hasMore,
     nextBefore: hasMore && notes.length ? notes[notes.length - 1].id : ''
   };
