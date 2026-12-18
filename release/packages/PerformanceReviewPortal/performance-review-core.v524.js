@@ -11820,24 +11820,24 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function reportHeading(x, title) {
     return p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })], {
-      before: 200, after: 80, keepNext: true, border: { bottom: border(C.navy, 10) }
+      before: 140, after: 50, keepNext: true, border: { bottom: border(C.navy, 10) }
     });
   }
   function reportTable(x, report, width) {
     var cols = report.headers.length;
     var widths = splitWidths(width, cols);
     var headerCells = report.headers.map(function (label, i) {
-      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 11, color: C.white, spacing: 4 })], { line: 200 })], {
-        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 45, bottom: 45, left: 45, right: 45 }
+      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 10, color: C.white, spacing: 4 })], { line: 180 })], {
+        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 30, bottom: 30, left: 45, right: 45 }
       });
     });
     var rows = [row(x, headerCells, { header: true })];
     report.rows.forEach(function (values, rIndex) {
       var cells = [];
       for (var i = 0; i < cols; i++) {
-        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 12, color: C.slate })], { line: 200 })], {
+        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 11, color: C.slate })], { line: 180 })], {
           width: widths[i], fill: rIndex % 2 === 1 ? C.pale : C.white, borders: box(C.line, 4),
-          margins: { top: 35, bottom: 35, left: 45, right: 45 }
+          margins: { top: 18, bottom: 18, left: 45, right: 45 }
         }));
       }
       rows.push(row(x, cells));
@@ -11909,7 +11909,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     children.push(brandline(x, 'PERFORMANCE REVIEW', 'Supporting reports', 'Reporting data', data.name + ' · ' + data.period, width));
     children.push(gap(x));
     children.push(sheetTitle(x, 'Supporting reports'));
-    children.push(deck(x, 'Reporting data for the selected employee and review period.'));
+    children.push(p(x, [t(x, 'Reporting data for the selected employee and review period.', { size: 17, color: C.muted })], { after: 160 }));
     reports.forEach(function (report, i) {
       if (i > 0) children.push(gap(x, 2));
       children.push(reportHeading(x, report.title));
