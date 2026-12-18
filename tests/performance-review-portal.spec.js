@@ -1,0 +1,691 @@
+// Performance Review Portal: setup validation, review types, KPI grid, tools menu, drafts,
+// demo review, mobile layout and light theme checks. Sign-in and PDF libraries are stubbed, so
+// the tests never sign in or write live data.
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { test, expect } = require("@playwright/test");
+
+const BASE = process.env.PR_BASE || "http://127.0.0.1:4414";
+const PORTAL_DIR = path.join(__dirname, "..", "release", "daytona-utility-main");
+
+const MSAL_STUB = `window.msal={PublicClientApplication:function(){this.getAllAccounts=function(){return []};this.getAccountByHomeId=function(){return null};this.getAccountByLocalId=function(){return null};this.acquireTokenSilent=function(){return Promise.reject(new Error('No signed-in Microsoft account is available.'))};this.acquireTokenPopup=this.acquireTokenSilent;this.loginRedirect=this.acquireTokenSilent;this.loginPopup=this.acquireTokenSilent;this.logout=function(){return Promise.resolve()};this.logoutPopup=function(){return Promise.resolve()};this.handleRedirectPromise=function(){return Promise.resolve(null)};this.addEventCallback=function(){}} ,InteractionRequiredAuthError:function(){},BrowserAuthError:function(){}};`;
+const PDF_STUB = `window.pdfjsLib={GlobalWorkerOptions:{},getDocument:function(){return {promise:Promise.reject(new Error('PDF parsing is disabled in the test harness.'))}}};`;
+
+let stagingPromise;
+function staging() {
+  if (!stagingPromise) {
+    stagingPromise = import(pathToFileURL(path.join(PORTAL_DIR, "tests", "staging.mjs")).href);
+  }
+  return stagingPromise;
+}
+
+async function stubNetwork(page) {
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url.startsWith(BASE)) return route.continue();
+    if (url.includes("msal-browser")) return route.fulfill({ status: 200, contentType: "text/javascript", body: MSAL_STUB });
+    if (url.includes("pdf.min")) return route.fulfill({ status: 200, contentType: "text/javascript", body: PDF_STUB });
+    return route.abort();
+  });
+}
+
+function trackErrors(page, errors) {
+  page.on("pageerror", (error) => {
+    const message = String(error && error.message || error);
+    if (!/No signed-in Microsoft account is available/.test(message)) errors.push(message);
+  });
+}
+
+async function gotoPortal(page) {
+  await page.goto(`${BASE}/index.html?run=${Date.now()}`, { waitUntil: "commit", timeout: 60000 });
+  await page.waitForFunction(
+    () => !!document.querySelector("#review-type") && typeof window.goToPanel2 === "function",
+    null,
+    { timeout: 60000 }
+  );
+  await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+}
+
+async function ensurePeriodAndDate(page) {
+  await page.evaluate(() => {
+    const period = document.getElementById("review-period");
+    if (period && !period.value) {
+      const option = [...period.options].find((o) => o.value);
+      if (option) {
+        period.value = option.value;
+        period.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    const date = document.getElementById("review-date");
+    if (date && !date.value) {
+      date.value = "2026-11-15";
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+      date.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+}
+
+async function revealAll(page) {
+  await page.evaluate(() => {
+    document.body.classList.remove("auth-gate-active", "archive-loader-active");
+    document.querySelectorAll("[inert]").forEach((node) => node.removeAttribute("inert"));
+    ["login-overlay", "login-screen", "signin-overlay", "panel1-lock-overlay"].forEach((id) => document.getElementById(id)?.remove());
+    const app = document.getElementById("main-app");
+    if (app) app.style.setProperty("display", "block", "important");
+  });
+}
+
+async function revealPanel2(page) {
+  await page.evaluate(() => {
+    const revealNode = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      node.removeAttribute("inert");
+      if (node.getAttribute("aria-hidden") === "true") node.removeAttribute("aria-hidden");
+      if (getComputedStyle(node).display === "none") node.style.setProperty("display", "block", "important");
+    };
+    const apply = () => {
+      const panel = document.getElementById("panel-2");
+      const grid = document.getElementById("page2-sbs-grid");
+      if (!panel) return;
+      if (grid && panel.contains(grid)) {
+        let node = grid;
+        while (node) { revealNode(node); if (node === panel) break; node = node.parentElement; }
+      }
+      let parent = panel;
+      while (parent && parent !== document.documentElement) { revealNode(parent); parent = parent.parentElement; }
+    };
+    apply();
+    if (window.__specPanel2Timer) return;
+    window.__specPanel2Timer = setInterval(apply, 120);
+    new MutationObserver(apply).observe(document.body, { attributes: true, subtree: true, attributeFilter: ["style", "inert", "aria-hidden", "class"] });
+  });
+  await page.waitForFunction(
+    () => [...document.querySelectorAll("#page2-sbs-grid .sbs-current-value")].some((cell) => cell.getClientRects().length > 0),
+    null,
+    { timeout: 20000 }
+  );
+}
+
+async function openPanel2(page) {
+  const s = await staging();
+  await gotoPortal(page);
+  await page.evaluate(s.SETUP);
+  await revealAll(page);
+  await ensurePeriodAndDate(page);
+  await page.evaluate(() => window.goToPanel2());
+  await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
+  await revealPanel2(page);
+  await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+}
+
+async function clickControl(page, selector) {
+  await page.evaluate((sel) => {
+    const el = [...document.querySelectorAll(sel)].find((node) => node.getClientRects().length > 0) || document.querySelector(sel);
+    if (!el) throw new Error("missing control: " + sel);
+    el.click();
+  }, selector);
+}
+
+test.describe("Performance Review Portal", () => {
+  test("Panel 1 shows validation, focus and a future hire date message", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+
+    // Future hire date must not show "Invalid date".
+    await page.evaluate(() => {
+      const hire = document.getElementById("hire-date");
+      hire.value = "2030-01-01";
+      hire.dispatchEvent(new Event("input", { bubbles: true }));
+      hire.dispatchEvent(new Event("change", { bubbles: true }));
+      const manager = document.getElementById("manager-name");
+      manager.value = "";
+      manager.dispatchEvent(new Event("input", { bubbles: true }));
+      manager.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await expect.poll(() => page.evaluate(() => {
+      const tenure = document.getElementById("tenure");
+      return tenure ? tenure.value : "";
+    }), { timeout: 5000 }).toContain("Future hire");
+
+    // Next stays clickable and explains what is missing instead of going dead.
+    expect(await page.locator("#btn-next-panel1").isDisabled()).toBe(false);
+    await clickControl(page, "#btn-next-panel1");
+    await expect.poll(() => page.evaluate(() => document.getElementById("manager-name").getAttribute("aria-invalid")), { timeout: 5000 }).toBe("true");
+    expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).toBe("manager-name");
+    expect(await page.evaluate(() => document.getElementById("panel-2").classList.contains("active") || getComputedStyle(document.getElementById("panel-2")).display !== "none")).toBe(false);
+
+    // Filling the manager moves on to Step 2.
+    await page.evaluate(() => {
+      const manager = document.getElementById("manager-name");
+      manager.value = "Smoke, Manager";
+      manager.dispatchEvent(new Event("input", { bubbles: true }));
+      manager.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await clickControl(page, "#btn-next-panel1");
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll("tr[data-column-key]").length), { timeout: 20000 }).toBeGreaterThanOrEqual(5);
+    expect(errors).toEqual([]);
+  });
+
+  test("Review type switches the Step 2 panel and EOQ wording", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+
+    const setType = async (value) => {
+      await page.evaluate((val) => {
+        const select = document.getElementById("review-type");
+        select.value = val;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }, value);
+    };
+
+    // Annual review shows the extended panel and hides the end-of-month panel.
+    await setType("annual");
+    await page.evaluate(() => window.goToPanel2());
+    await expect.poll(() => page.evaluate(() => {
+      const ext = document.getElementById("extended-panel");
+      const eom = document.getElementById("eom-panel");
+      return {
+        ext: getComputedStyle(ext).display !== "none",
+        eom: getComputedStyle(eom).display !== "none",
+      };
+    }), { timeout: 10000 }).toEqual({ ext: true, eom: false });
+
+    // EOQ uses quarterly wording and the end-of-month panel.
+    await page.evaluate(() => {
+      document.getElementById("panel-2").classList.remove("active");
+      if (typeof window.goToPanel1 === "function") window.goToPanel1();
+    });
+    await setType("eoq");
+    await page.evaluate(() => window.goToPanel2());
+    await expect.poll(() => page.evaluate(() => {
+      const label = document.getElementById("label-eom-overall-rating");
+      const heads = [...document.querySelectorAll("#page2-sbs-grid thead th")].map((th) => th.textContent.trim());
+      return {
+        eom: getComputedStyle(document.getElementById("eom-panel")).display !== "none",
+        label: label ? label.textContent : "",
+        heads,
+      };
+    }), { timeout: 10000 }).toMatchObject({ eom: true, label: expect.stringContaining("Quarterly") });
+    const heads = await page.evaluate(() => [...document.querySelectorAll("#page2-sbs-grid thead th")].map((th) => th.textContent.trim()));
+    expect(heads.join(" ")).not.toMatch(/Last Month|This Month|Last Month's|This Month's/);
+    expect(errors).toEqual([]);
+  });
+
+  test("Panel 2 ratings are named, persist and KPI values reject bad input", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    // Competency ratings live in the annual (extended) panel. Show it.
+    await page.evaluate(() => {
+      const select = document.getElementById("review-type");
+      select.value = "annual";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("extended-panel")).display !== "none"), { timeout: 8000 }).toBe(true);
+
+    // All 11 competency selects have a unique rating name.
+    const names = await page.evaluate(() => {
+      const ids = ["r-accountability", "r-attendance", "r-commitment", "r-cooperation", "r-dependability", "r-growth", "r-initiative", "r-job-knowledge", "r-professionalism", "r-quantity", "r-technology"];
+      return ids.map((id) => ({ id, label: document.getElementById(id)?.getAttribute("aria-label") || "" }));
+    });
+    names.forEach(({ id, label }) => {
+      expect(label.toLowerCase(), id).toContain("rating");
+      expect(label.length, id).toBeGreaterThan(8);
+    });
+
+    // Selecting a competency rating persists through the maintenance loop.
+    const option = await page.evaluate(() => {
+      const select = document.getElementById("r-accountability");
+      return [...select.options].find((o) => o.value && /^E/.test(o.value))?.value || [...select.options].find((o) => o.value)?.value || "";
+    });
+    expect(option).not.toBe("");
+    await page.locator("#r-accountability").selectOption(option);
+    await page.waitForTimeout(1200);
+    expect(await page.inputValue("#r-accountability")).toBe(option);
+
+    // Valid KPI values stay, bad ones restore the last valid value with an error.
+    const kpi = page.locator("#page2-sbs-grid .sbs-current-value:visible").first();
+    await kpi.focus();
+    await kpi.fill("92%");
+    await kpi.blur();
+    expect(await kpi.getAttribute("aria-invalid")).not.toBe("true");
+
+    await kpi.focus();
+    await kpi.fill("abc");
+    await kpi.blur();
+    await expect.poll(() => kpi.inputValue(), { timeout: 5000 }).toBe("92%");
+    await expect.poll(() => kpi.getAttribute("aria-invalid"), { timeout: 5000 }).toBe("true");
+    expect(await page.locator("#kpi-value-error-v528").isVisible()).toBe(true);
+    expect(await page.locator("#kpi-value-error-v528").textContent()).toContain("KPI value:");
+
+    // A negative value is also rejected.
+    await kpi.focus();
+    await kpi.fill("-5");
+    await kpi.blur();
+    await expect.poll(() => kpi.inputValue(), { timeout: 5000 }).toBe("92%");
+
+    // A time value is accepted.
+    await kpi.focus();
+    await kpi.fill("1:42");
+    await kpi.blur();
+    expect(await kpi.inputValue()).toBe("1:42");
+    expect(await kpi.getAttribute("aria-invalid")).not.toBe("true");
+
+    // Every competency select accepts an option without page errors.
+    for (const { id } of names) {
+      const value = await page.evaluate((sel) => {
+        const select = document.getElementById(sel);
+        return [...select.options].find((o) => o.value)?.value || "";
+      }, id);
+      if (value) await page.locator(`#${id}`).selectOption(value);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("Overall rating is required, preview refresh confirms and panel 3 controls work", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    // Empty overall rating blocks Step 3 and points at the field.
+    await page.evaluate(() => { document.getElementById("eom-overall-rating").value = ""; });
+    const stepState = () => page.evaluate(() => ({
+      visible: getComputedStyle(document.getElementById("panel-3")).display !== "none" && document.getElementById("panel-3").getClientRects().length > 0,
+      activePage: document.documentElement.dataset.activeWorkflowPage || "",
+    }));
+    const beforeBlock = await stepState();
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => document.getElementById("eom-overall-rating").getAttribute("aria-invalid")), { timeout: 5000 }).toBe("true");
+    await expect.poll(() => page.evaluate(() => document.body.innerText.includes("Choose the Performance Rating")), { timeout: 5000 }).toBe(true);
+    const afterBlock = await stepState();
+    if (!beforeBlock.visible) expect(afterBlock.visible).toBe(false);
+    expect(afterBlock.activePage).not.toBe("3");
+
+    // Choose a rating and move to Step 3.
+    const rating = await page.evaluate(() => {
+      const select = document.getElementById("eom-overall-rating");
+      return [...select.options].find((o) => o.value)?.value || "";
+    });
+    expect(rating).not.toBe("");
+    await page.locator("#eom-overall-rating").selectOption(rating);
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => document.getElementById("panel-3").getClientRects().length > 0), { timeout: 15000 }).toBe(true);
+
+    // Refresh preview gives visible feedback.
+    await clickControl(page, "#btn-refresh-page3-preview");
+    await expect.poll(() => page.evaluate(() => document.body.innerText.includes("Review preview refreshed.")), { timeout: 5000 }).toBe(true);
+
+    // Checkboxes toggle on and off.
+    for (const id of ["#ack-checkbox", "#include-login-report", "#include-avaya-report"]) {
+      const box = page.locator(id);
+      const before = await box.isChecked();
+      await box.setChecked(!before);
+      expect(await box.isChecked()).toBe(!before);
+      await box.setChecked(before);
+      expect(await box.isChecked()).toBe(before);
+    }
+
+    // Export button exists and is enabled.
+    expect(await page.locator("#btn-export-review-docx").isEnabled()).toBe(true);
+
+    // Report filter and clear buttons accept input.
+    await page.locator("#page3-filter-avaya").fill("nothing-matches");
+    await clickControl(page, '[data-clear-report="avaya"]');
+    expect(await page.locator("#page3-filter-avaya").inputValue()).toBe("");
+
+    // Back to Step 2 returns focus to the overall rating.
+    await clickControl(page, "#btn-back-to-panel2");
+    await expect.poll(() => page.evaluate(() => document.activeElement && document.activeElement.id), { timeout: 5000 }).toBe("eom-overall-rating");
+
+    expect(errors).toEqual([]);
+  });
+
+  test("KPI aggregation toggles and manual rows add and remove", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const mode = () => page.evaluate(() => {
+      const button = document.getElementById("sbs-aggregation-mode");
+      return { text: button.textContent.trim(), pressed: button.getAttribute("aria-pressed") };
+    });
+    const before = await mode();
+    await clickControl(page, "#sbs-aggregation-mode");
+    await expect.poll(async () => (await mode()).text, { timeout: 5000 }).not.toBe(before.text);
+    const after = await mode();
+    expect(after.pressed).not.toBe(before.pressed);
+    expect(after.text).toMatch(/Use (Daily Averages|Monthly Totals)/);
+
+    // Add a manual KPI row, name it, then remove it.
+    const count = () => page.evaluate(() => document.querySelectorAll('#page2-sbs-grid tr[data-manual-kpi="true"]').length);
+    const startCount = await count();
+    await clickControl(page, "#sbs-add-manual-row");
+    await expect.poll(count, { timeout: 8000 }).toBe(startCount + 1);
+
+    const manualLabel = page.locator('#page2-sbs-grid tr[data-manual-kpi="true"] .sbs-kpi-label-input:visible').first();
+    if (await manualLabel.count()) {
+      await manualLabel.fill("Quality Score");
+      await manualLabel.blur();
+    }
+
+    await page.evaluate(() => {
+      const row = document.querySelector('#page2-sbs-grid tr[data-manual-kpi="true"]');
+      row?.querySelector(".sbs-remove-row")?.click();
+    });
+    await expect.poll(count, { timeout: 8000 }).toBe(startCount);
+
+    // Row remove buttons have unique names.
+    const labels = await page.evaluate(() =>
+      [...document.querySelectorAll("#page2-sbs-grid .sbs-remove-row")].map((button) => button.getAttribute("aria-label") || "")
+    );
+    expect(labels.length).toBeGreaterThan(0);
+    labels.forEach((label) => expect(label).toMatch(/^Remove /));
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(errors).toEqual([]);
+  });
+
+  test("Tools menu has a group role, named items and arrow key navigation", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const info = await page.evaluate(() => {
+      const tools = document.getElementById("v85-tools");
+      const trigger = tools.querySelector(".v85-tools-button");
+      const menu = tools.querySelector(".v85-tools-menu");
+      const items = [...menu.querySelectorAll("button,a[href],select,input")].filter((el) => !el.disabled);
+      return {
+        role: menu.getAttribute("role"),
+        menuLabel: menu.getAttribute("aria-label"),
+        controls: trigger.getAttribute("aria-controls") === menu.id && !!menu.id,
+        hasPopup: trigger.hasAttribute("aria-haspopup"),
+        hidden: items.filter((el) => el.getAttribute("aria-hidden") === "true").length,
+        nonTabbable: items.filter((el) => el.getAttribute("tabindex") === "-1").length,
+        unnamed: items.filter((el) => !(el.getAttribute("aria-label") || el.textContent || "").trim()).map((el) => el.id || el.className),
+        itemCount: items.length,
+      };
+    });
+    expect(info.role).toBe("group");
+    expect(info.menuLabel).toBe("Tools");
+    expect(info.controls).toBe(true);
+    expect(info.hasPopup).toBe(false);
+    expect(info.hidden).toBe(0);
+    expect(info.nonTabbable).toBe(0);
+    expect(info.unnamed).toEqual([]);
+    expect(info.itemCount).toBeGreaterThan(2);
+
+    // Open with the trigger, then move with ArrowDown, End and Escape.
+    let opened = false;
+    for (let attempt = 0; attempt < 5 && !opened; attempt += 1) {
+      await clickControl(page, "#v85-tools .v85-tools-button");
+      await page.waitForTimeout(150);
+      opened = await page.evaluate(() => document.getElementById("v85-tools").classList.contains("open"));
+    }
+    expect(opened).toBe(true);
+    const firstFocus = await page.evaluate(() => {
+      const menu = document.querySelector("#v85-tools .v85-tools-menu");
+      const first = [...menu.querySelectorAll("button,a[href],select,input")].find((el) => !el.disabled && el.getClientRects().length);
+      first?.focus();
+      return { id: first?.id || "", label: first?.getAttribute("aria-label") || first?.textContent.trim() || "" };
+    });
+    expect(firstFocus.id || firstFocus.label).not.toBe("");
+    const firstId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || "");
+    await page.keyboard.press("ArrowDown");
+    const secondId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || "");
+    expect(secondId).not.toBe(firstId);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => ({
+      open: document.getElementById("v85-tools").classList.contains("open"),
+      focus: document.activeElement && document.activeElement.classList.contains("v85-tools-button"),
+    })), { timeout: 5000 }).toEqual({ open: false, focus: true });
+    expect(errors).toEqual([]);
+  });
+
+  test("Drafts save, show a no-match message and clear on Start Over", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    // Save a draft and list it.
+    await page.evaluate(() => window.ReviewDraftsV525.save());
+    const keys = await page.evaluate(() => Object.keys(window.ReviewDraftsV525.list() || {}));
+    expect(keys.length).toBeGreaterThan(0);
+    expect(await page.evaluate(() => document.getElementById("ux-save-state")?.textContent || "")).toMatch(/Changes held for this browser session|saved/i);
+    expect(await page.evaluate(() => document.body.classList.contains("behavior-has-unsaved"))).toBe(false);
+
+    // Open the drafts list and search for something that does not exist.
+    await page.evaluate(() => window.ReviewDraftsV525.open(false));
+    await expect.poll(() => page.locator("#ultra-draft-search").count(), { timeout: 5000 }).toBe(1);
+    await page.locator("#ultra-draft-search").fill("zzzz-no-such-review");
+    await expect.poll(() => page.evaluate(() => {
+      const empty = document.getElementById("ultra-draft-no-match");
+      return empty ? { hidden: empty.hidden, text: empty.textContent } : null;
+    }), { timeout: 5000 }).toEqual({ hidden: false, text: "No saved reviews match this search." });
+    await page.locator("#ultra-draft-search").fill("");
+    expect(await page.evaluate(() => document.getElementById("ultra-draft-no-match").hidden)).toBe(true);
+
+    // Start Over clears this employee's drafts after the confirm prompt and reload.
+    page.once("dialog", (dialog) => dialog.accept());
+    const reloaded = page.waitForEvent("load", { timeout: 20000 }).catch(() => null);
+    await page.evaluate(() => {
+      const button = document.getElementById("ultra-start-over");
+      if (button) button.click();
+      else window.startFreshReviewV52479();
+    });
+    await reloaded;
+    await page.waitForFunction(() => typeof window.ReviewDraftsV525?.list === "function", null, { timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => Object.keys(window.ReviewDraftsV525.list() || {}).length), { timeout: 8000 }).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("Demo review loads full labels and aggregation repaints", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await page.goto(`${BASE}/PerformanceReviewPortal.html?run=${Date.now()}`, { waitUntil: "commit", timeout: 60000 });
+    await page.waitForFunction(() => !!document.querySelector("#review-type") && typeof window.goToPanel2 === "function", null, { timeout: 60000 });
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await page.waitForFunction(() => typeof window.loadDemoReviewV527 === "function", null, { timeout: 30000 });
+    await page.evaluate(() => window.loadDemoReviewV527());
+    await page.waitForFunction(() => window.__demoReviewActive === true, null, { timeout: 30000 });
+
+    // Connection labels show the full status and are not clipped.
+    await page.evaluate(() => {
+      window.setConnectionStatus?.("auth", "ok", "Auth: Connected 92/92", "Microsoft access is ready.");
+      window.setConnectionStatus?.("pbi", "ok", "Metrics: Connected 106/106", "Dataverse access is ready.");
+      window.setConnectionStatus?.("archive", "ok", "Archive: Found 83/83", "Archive ready.");
+    });
+    await page.waitForTimeout(300);
+    const pills = await page.evaluate(() => [...document.querySelectorAll(".connection-pill")].map((pill) => {
+      const label = pill.querySelector(".label");
+      const style = label ? getComputedStyle(label) : null;
+      return {
+        label: label ? label.textContent.trim() : "",
+        maxWidth: style ? style.maxWidth : "",
+        overflow: style ? style.overflow : "",
+        scroll: label ? label.scrollWidth : 0,
+        client: label ? label.clientWidth : 0,
+      };
+    }));
+    expect(pills.length).toBeGreaterThan(0);
+    for (const full of ["Auth: Connected 92/92", "Metrics: Connected 106/106", "Archive: Found 83/83"]) {
+      const pill = pills.find((item) => item.label === full);
+      expect(pill, full).toBeTruthy();
+      expect(pill.scroll, full).toBeLessThanOrEqual(pill.client + 1);
+      expect(pill.maxWidth, full).toBe("none");
+    }
+
+    // The old custom attachment controls are gone.
+    expect(await page.evaluate(() => document.querySelectorAll('[data-custom-attachment], #custom-attachments-section').length)).toBe(0);
+
+    // Demo KPI aggregation toggle changes the mode and repaints values.
+    const kpiSnapshot = () => page.evaluate(() => {
+      const byKey = new Map();
+      document.querySelectorAll("#page2-sbs-grid tr[data-column-key]").forEach((row) => {
+        const key = row.dataset.columnKey;
+        if (!byKey.has(key) || row.cells.length > byKey.get(key).cells.length) byKey.set(key, row);
+      });
+      const values = [...byKey.values()].map((row) => (row.querySelector(".sbs-current-value")?.value || "")).join("|");
+      const button = document.getElementById("sbs-aggregation-mode");
+      return { mode: button?.getAttribute("aria-pressed") || "", text: button?.textContent.trim() || "", values };
+    });
+    const before = await kpiSnapshot();
+    await clickControl(page, "#sbs-aggregation-mode");
+    await expect.poll(async () => (await kpiSnapshot()).mode, { timeout: 5000 }).not.toBe(before.mode);
+    await page.waitForTimeout(400);
+    const after = await kpiSnapshot();
+    expect(after.text).not.toBe(before.text);
+    expect(after.values).not.toBe(before.values);
+    expect(errors).toEqual([]);
+  });
+
+  test("Mobile 390 and 320 fit the page and keep touch targets and the close button usable", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPanel2(page);
+    await revealAll(page);
+
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${width}px horizontal overflow`).toBeLessThanOrEqual(1);
+    }
+
+    // Primary controls keep 44 px touch targets on the phone layout.
+    const small = await page.evaluate(() => {
+      const ids = ["#btn-next-panel2", "#sbs-add-manual-row", "#sbs-restore-rows", "#eom-overall-rating"];
+      return ids.map((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return { sel, height: 0 };
+        const rect = el.getBoundingClientRect();
+        return { sel, height: Math.round(rect.height) };
+      }).filter((item) => item.height < 43);
+    });
+    expect(small).toEqual([]);
+
+    // The side-by-side viewer close button is visible at the bottom right and 44x44 when the viewer is open.
+    const close = await page.evaluate(() => {
+      const shell = document.querySelector(".review-workspace-shell-v52446");
+      const button = document.querySelector(".workspace-viewer-close-v52468");
+      if (!button) return { missing: true };
+      shell?.classList.add("is-viewer-open");
+      const style = getComputedStyle(button);
+      const rect = button.getBoundingClientRect();
+      return {
+        missing: false,
+        display: style.display,
+        visibility: style.visibility,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1,
+      };
+    });
+    expect(close.missing).toBe(false);
+    expect(close.display).not.toBe("none");
+    expect(close.visibility).not.toBe("hidden");
+    expect(close.width).toBeGreaterThanOrEqual(44);
+    expect(close.height).toBeGreaterThanOrEqual(44);
+    expect(close.inViewport).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test("Light theme keeps key labels at readable contrast", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    await page.evaluate(() => {
+      document.documentElement.classList.remove("dark", "blue-theme");
+      document.body.classList.remove("dark");
+      document.documentElement.removeAttribute("data-theme");
+      try { localStorage.removeItem("theme"); } catch (_) {}
+    });
+    await page.waitForTimeout(500);
+
+    const results = await page.evaluate(() => {
+      const parse = (value) => {
+        const match = String(value).match(/rgba?\(([^)]+)\)/);
+        if (!match) return null;
+        const parts = match[1].split(",").map((n) => parseFloat(n));
+        return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+      };
+      const lum = ({ r, g, b }) => {
+        const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const blend = (top, bottom) => ({
+        r: top.r * top.a + bottom.r * (1 - top.a),
+        g: top.g * top.a + bottom.g * (1 - top.a),
+        b: top.b * top.a + bottom.b * (1 - top.a),
+        a: 1,
+      });
+      const background = (el) => {
+        const layers = [];
+        for (let node = el; node; node = node.parentElement) {
+          const color = parse(getComputedStyle(node).backgroundColor);
+          if (color && color.a > 0) { layers.push(color); if (color.a === 1) break; }
+        }
+        let base = { r: 255, g: 255, b: 255, a: 1 };
+        for (let i = layers.length - 1; i >= 0; i -= 1) base = blend(layers[i], base);
+        return base;
+      };
+      const contrast = (a, b) => {
+        const l1 = lum(a), l2 = lum(b);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const selectors = [
+        "#sp-history-summary-text",
+        ".history-picker-title",
+        "#panel-3 .ux-panel-intro span",
+        "[data-ux-panel-status]",
+        ".page3-section-head p",
+        "#comparison-mode-native",
+      ];
+      return selectors.map((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return { sel, missing: true };
+        const style = getComputedStyle(el);
+        const fg = parse(style.color);
+        const bg = background(el);
+        const effective = fg && fg.a < 1 ? blend(fg, bg) : fg;
+        return { sel, missing: false, ratio: effective ? Number(contrast(effective, bg).toFixed(2)) : 0, visible: el.getClientRects().length > 0 };
+      });
+    });
+
+    for (const item of results) {
+      expect(item.missing, item.sel).toBe(false);
+      expect(item.ratio, item.sel).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(errors).toEqual([]);
+  });
+});

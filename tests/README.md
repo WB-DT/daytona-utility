@@ -12,7 +12,7 @@ Command:
 npx playwright test --reporter=line
 ```
 
-Result: **46 passed** in three full runs in a row (20.0 s, 19.7 s, and 31.6 s).
+Result: **49 passed** in two full runs in a row (37.6 s and 28.0 s).
 
 The Workforce email download test also passed 10 of 10 repeated runs:
 
@@ -51,7 +51,7 @@ Run the docx server from the repo root. Check a server before a full run:
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4413/docx/index.html
 ```
 
-The Workforce, round-table live, and ACT cadence visibility specs start their own servers. They do not need the servers above.
+The Workforce, round-table live, and ACT cadence visibility specs start their own servers. The Action Tracker and Reporting Suite specs use the local shelf on port 4440.
 
 ## Run the tests
 
@@ -93,6 +93,7 @@ DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=li
 | --- | --- | --- | --- |
 | `tests/act-auth.spec.js` | 1 | 4431 | Newest cached tenant account wins over a stale saved account. |
 | `tests/act-cadence-visibility.spec.js` | 4 | Own | Cadence and Retention reps see assigned Cadence records; apostrophe escaping; missing `cr714_accountrep` column fallback. |
+| `tests/act-hide-logistics.spec.js` | 2 | 4431 | Hide logistics hides logistics notes, updates counts and empty state, resets counts on empty-history accounts, persists across account switch and reload, syncs Review Workspace Note History, and fits 390 px. |
 | `tests/act-list.spec.js` | 7 | 4431 | 41 fixture records load; Has Notes filter and reset; search; detail view; account links; keyboard open with no Masonville write; escaped search text. |
 | `tests/act-masonville.spec.js` | 5 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID. |
 | `tests/act-note-save.spec.js` | 1 | 4431 | Note saves to the stubbed Dataverse table. |
@@ -101,6 +102,7 @@ DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=li
 | `tests/action-tracker-demo.spec.js` | 1 | 4440 | Guided tour of all 7 Action Tracker demo pages with KPI checks and screenshots. |
 | `tests/docx-parse.spec.js` | 2 | 4413 | Sample and generated `.docx` files show paragraphs, tables, comments, and tracked changes. |
 | `tests/manager-console.spec.js` | 6 | 4431 | Scoped queue, deep link, note save, 390 px layout, notification toast, error toast and reload, stale cache guards, account switch during slow or finished save. |
+| `tests/reporting-suite.spec.js` | 1 | 4440 | Reporting Suite local app: 8 pages, filters, login view, 5-minute refresh label and clean field names. |
 | `tests/roundtable-live.spec.js` | 1 | Own | Six agents report live updates and tracker graphics refresh in an isolated temp copy. |
 | `tests/workforce.spec.js` | 13 | Own | Workforce app coverage; see the next section. |
 

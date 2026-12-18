@@ -412,6 +412,9 @@ try {
 
   const priorPdf = readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-jordan-avery-september-2026-prior.pdf'));
   const priorPdfHead = priorPdf.subarray(0, 8).toString('latin1');
+  const demoReviewData = JSON.parse(readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-october-2026.json'), 'utf8'));
+  const normalizeDemoPlan = value => (Array.isArray(value) ? value.join('\n') : String(value || '')).replace(/\s+/g, ' ').trim();
+  const expectedDemoPlan = normalizeDemoPlan(demoReviewData.smartActionPlan);
   const portalFieldIds = ['manager-name', 'job-title', 'department', 'sr-manager-name', 'reviewer-name', 'review-date', 'review-period'];
   const portalEditIds = portalFieldIds.filter(id => id !== 'reviewer-name');
   const portalKpiRowsSel = '#panel-2 tr[data-column-key], #page3-connected-kpi-host tr[data-column-key]';
@@ -486,6 +489,21 @@ try {
       await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
       // The saved-review startup restore runs at about 2.5 s and starts a fresh archive lookup.
       // Wait until it is done and the archive state has stayed unchanged for 700 ms.
+      flow.earlyPlan = await page.evaluate(() => {
+        const source = document.getElementById('eom-smart-plan');
+        const editor = document.getElementById('eom-smart-plan-isolated-editor');
+        let editorText = '';
+        try {
+          const doc = editor?.contentDocument;
+          if (doc?.body) {
+            const clone = doc.body.cloneNode(true);
+            clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+            clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
+            editorText = clone.textContent || '';
+          }
+        } catch (_) {}
+        return { textarea: source ? source.value : '', editor: editorText, editorFound: Boolean(editor) };
+      });
       await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
       await page.evaluate(({ fieldIds, kpiRowsSel, outboundSel }) => {
         window.__portalDemoSnapshot = () => {
@@ -500,7 +518,26 @@ try {
             kpiValues[key] = { current: cur ? cur.value : '', parsed: parsed ? parsed.value : '' };
           }
           const outbound = document.querySelector(outboundSel);
-          return { fieldValues, kpiValues, outboundValue: outbound ? outbound.value : '', outboundEdited: outbound?.dataset?.demoUserEdited || '' };
+          const planSource = document.getElementById('eom-smart-plan');
+          const planEditor = document.getElementById('eom-smart-plan-isolated-editor');
+          let planEditorText = '';
+          try {
+            const doc = planEditor?.contentDocument;
+            if (doc?.body) {
+              const clone = doc.body.cloneNode(true);
+              clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+              clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
+              planEditorText = clone.textContent || '';
+            }
+          } catch (_) {}
+          return {
+            fieldValues, kpiValues,
+            outboundValue: outbound ? outbound.value : '',
+            outboundEdited: outbound?.dataset?.demoUserEdited || '',
+            planText: planSource ? planSource.value : '',
+            planEditorText,
+            planEditorFound: Boolean(planEditor)
+          };
         };
       }, { fieldIds: portalFieldIds, kpiRowsSel: portalKpiRowsSel, outboundSel: portalOutboundKpiSel });
       flow.editability = await page.evaluate(({ editIds, kpiRowsSel }) => {
@@ -600,6 +637,81 @@ try {
       await context.close().catch(() => {});
     }
   })();
+  const runPortalTypingFlow = async pagePath => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || ['data:', 'blob:', 'about:'].includes(url.protocol)) return route.continue();
+      return route.abort();
+    });
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      window.__portalRestoreCount = 0;
+      window.__portalLastRestoreAt = 0;
+      window.addEventListener('saved-review-restored', () => {
+        window.__portalRestoreCount += 1;
+        window.__portalLastRestoreAt = performance.now();
+      }, true);
+    });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    const typedPlan = 'Shelf typed plan check 42';
+    const flow = { ok: false, pagePath, url: '', typedPlan, typed: null, kpiTamper: null, refreshed: null, pageErrors };
+    try {
+      await page.goto(base + pagePath, { waitUntil: 'commit', timeout: 15000 });
+      flow.url = page.url();
+      await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
+      await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
+      await page.locator('#btn-next-panel1').click();
+      await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none'; }, null, { timeout: 5000 });
+      await page.waitForFunction(() => { const frame = document.getElementById('eom-smart-plan-isolated-editor'); try { return frame?.contentDocument?.body?.dataset?.v343Sync === 'true'; } catch (_) { return false; } }, null, { timeout: 5000 });
+      const planBody = page.frameLocator('#eom-smart-plan-isolated-editor').locator('body');
+      await planBody.click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.type(typedPlan, { delay: 15 });
+      await page.waitForFunction(expected => { const source = document.getElementById('eom-smart-plan'); return source?.value === expected && source?.dataset?.userEdited === 'true'; }, typedPlan, { timeout: 5000 });
+      const snapshot = () => page.evaluate(selector => {
+        const source = document.getElementById('eom-smart-plan');
+        const frame = document.getElementById('eom-smart-plan-isolated-editor');
+        const kpi = document.querySelector(selector);
+        let frameText = '';
+        try { frameText = frame.contentDocument.body.innerText.trim(); } catch (_) {}
+        return {
+          textarea: source?.value || '',
+          userEdited: source?.dataset?.userEdited || '',
+          frameText,
+          bound: (() => { try { return frame?.contentDocument?.body?.dataset?.v343Sync || ''; } catch (_) { return ''; } })(),
+          panel2Display: getComputedStyle(document.getElementById('panel-2')).display,
+          outboundValue: kpi ? kpi.value : ''
+        };
+      }, portalOutboundKpiSel);
+      flow.typed = await snapshot();
+      flow.kpiTamper = await page.evaluate(selector => {
+        const el = document.querySelector(selector);
+        if (!el) return { found: false, original: '', tampered: '' };
+        const original = el.value;
+        delete el.dataset.demoUserEdited;
+        el.value = 'Shelf refresh marker 777';
+        return { found: true, original, tampered: el.value };
+      }, portalOutboundKpiSel);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'shelf-check' } })));
+      await page.waitForFunction(({ selector, original }) => {
+        const el = document.querySelector(selector);
+        return el !== null && el.value === original;
+      }, { selector: portalOutboundKpiSel, original: flow.kpiTamper.original }, { timeout: 5000 });
+      flow.refreshed = await snapshot();
+      flow.ok = true;
+      return flow;
+    } catch (error) {
+      flow.error = error.message;
+      return flow;
+    } finally {
+      await context.close().catch(() => {});
+    }
+  };
+  const portalTypingFlow = await runPortalTypingFlow('/live/index.html');
+  const portalAliasTypingFlow = await runPortalTypingFlow('/live/PerformanceReviewPortal.html');
   const portalEdit = portalDemoFlow.editability;
   check('Portal demo review fields and KPI controls are editable', portalDemoFlow.ok && portalEdit.bypass === true && portalEdit.demoActive === true && portalEdit.bodyReadOnly === false && portalEditIds.every(id => portalEdit.fieldValues[id]) && portalEdit.fields.length === portalEditIds.length && portalEdit.fields.every(field => field.found && field.disabled === false && field.readOnly === false) && portalEditIds.every(id => !portalEdit.readonlyIds.includes(id)) && portalEdit.reviewer?.readOnly === true && portalEdit.reviewer?.disabled === false && portalEdit.submitDisabled === true && JSON.stringify(portalEdit.disabledIds) === JSON.stringify(['btn-submit-final']) && portalEdit.kpi.rows === 13 && portalEdit.kpi.controls === 65 && portalEdit.kpi.disabled === 0 && portalEdit.kpi.readOnly === 0 && portalEdit.outboundValue !== '', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, edit: portalEdit, pageErrors: portalDemoFlow.pageErrors }));
   const portalArchive = portalDemoFlow.archive;
@@ -607,7 +719,7 @@ try {
   check('Portal prior-review PDF shows Archive: Found and lists in the archive control', portalDemoFlow.ok && portalArchive.modalDisplay === 'flex' && portalArchive.pillState === 'ok' && portalArchive.pillText === 'Archive: Found' && portalArchive.summaryDisplay !== 'none' && portalArchive.summaryText === 'Prior review found: EOM_JordanAvery_Sept2026_PriorReview.pdf' && portalArchive.lastReviewDate.startsWith('September 1, 2026') && portalArchive.links.length === 1 && portalArchiveLink.name === 'EOM_JordanAvery_Sept2026_PriorReview.pdf' && /\bfa-file-pdf\b/.test(portalArchiveLink.icon) && portalArchiveLink.target === '_blank', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, archive: portalArchive, pageErrors: portalDemoFlow.pageErrors }));
   const portalArchiveClick = portalDemoFlow.archiveClick;
   const portalPriorPdfUrl = base + '/demo-review-jordan-avery-september-2026-prior.pdf';
-  check('Portal archive PDF entry opens the PDF preview in the comparison modal', portalDemoFlow.ok && portalArchiveLink.hrefAttr === '/demo-review-jordan-avery-september-2026-prior.pdf' && portalArchiveLink.hrefProp === portalPriorPdfUrl && portalArchiveClick.historyDisplay === 'none' && portalArchiveClick.modalDisplay !== 'none' && portalArchiveClick.dataOpen === 'true' && portalArchiveClick.modalRect?.width >= 400 && portalArchiveClick.modalRect?.height >= 250 && portalArchiveClick.modalInViewport === true && portalArchiveClick.closeVisible === true && portalArchiveClick.iframeSrc.startsWith('blob:') && portalArchiveClick.iframeDisplay === 'block' && portalArchiveClick.iframeRect?.width >= 300 && portalArchiveClick.iframeRect?.height >= 150 && portalArchiveClick.pdfMatches === true && portalArchiveClick.subtitle === 'Live preview from SharePoint archive' && portalArchiveClick.nativeActive === true && portalArchiveClick.newTabs === 0 && portalArchiveClick.navigationDownloads.length === 0 && portalArchiveClick.location === base + '/live/index.html', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, link: portalArchiveLink, click: portalArchiveClick, priorPdf: { length: priorPdf.length, head: priorPdfHead }, pageErrors: portalDemoFlow.pageErrors }));
+  check('Portal archive PDF entry opens the PDF preview in the comparison modal', portalDemoFlow.ok && portalArchiveLink.hrefAttr === '/demo-review-jordan-avery-september-2026-prior.pdf' && portalArchiveLink.hrefProp === portalPriorPdfUrl && portalArchiveClick.historyDisplay === 'none' && portalArchiveClick.modalDisplay !== 'none' && portalArchiveClick.dataOpen === 'true' && portalArchiveClick.modalRect?.width >= 400 && portalArchiveClick.modalRect?.height >= 400 && portalArchiveClick.modalInViewport === true && portalArchiveClick.closeVisible === true && portalArchiveClick.iframeSrc.startsWith('blob:') && portalArchiveClick.iframeDisplay === 'block' && portalArchiveClick.iframeRect?.width >= 300 && portalArchiveClick.iframeRect?.height >= 300 && portalArchiveClick.pdfMatches === true && portalArchiveClick.subtitle === 'Live preview from SharePoint archive' && portalArchiveClick.nativeActive === true && portalArchiveClick.newTabs === 0 && portalArchiveClick.navigationDownloads.length === 0 && portalArchiveClick.location === base + '/live/index.html', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, link: portalArchiveLink, click: portalArchiveClick, priorPdf: { length: priorPdf.length, head: priorPdfHead }, pageErrors: portalDemoFlow.pageErrors }));
   const portalKeep = portalDemoFlow.preserved;
   const portalFieldsPreserved = Boolean(portalEdit && portalKeep) && portalFieldIds.every(id => id === 'manager-name' ? portalKeep.fieldValues[id] === 'Morgan Patel Edited' : portalKeep.fieldValues[id] === portalEdit.fieldValues[id] && portalKeep.fieldValues[id] !== '');
   const portalKpiKeys = portalEdit ? Object.keys(portalEdit.kpiValues) : [];
@@ -615,6 +727,16 @@ try {
   const portalFilledBefore = portalEdit ? portalKpiKeys.filter(key => portalEdit.kpiValues[key].current !== '' || portalEdit.kpiValues[key].parsed !== '').length : 0;
   const portalFilledAfter = portalKeep ? portalKpiKeys.filter(key => portalKeep.kpiValues[key] && (portalKeep.kpiValues[key].current !== '' || portalKeep.kpiValues[key].parsed !== '')).length : 0;
   check('Portal demo edits keep field and KPI values after Continue and refreshes', portalDemoFlow.ok && portalEdit.fieldValues['manager-name'] === 'Morgan Patel' && portalKeep.managerEdited === '1' && portalFieldsPreserved && portalKpisPreserved && portalFilledBefore >= 8 && portalFilledAfter === portalFilledBefore && portalKeep.outboundValue === '333' && portalKeep.outboundEdited === '1' && portalKeep.panel1Display === 'none' && portalKeep.panel2Display !== 'none' && portalKeep.bodyReadOnly === false && portalKeep.archiveState === 'ok' && portalKeep.archiveText === 'Archive: Found' && portalKeep.lastReviewDate.startsWith('September 1, 2026'), JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, filledBefore: portalFilledBefore, filledAfter: portalFilledAfter, fieldsPreserved: portalFieldsPreserved, kpisPreserved: portalKpisPreserved, preserved: portalKeep, baseFields: portalEdit?.fieldValues, pageErrors: portalDemoFlow.pageErrors }));
+  const portalEarlyPlan = portalDemoFlow.earlyPlan;
+  const portalPlanText = portalEdit ? String(portalEdit.planText || '') : '';
+  const portalPlanEditorText = portalEdit ? String(portalEdit.planEditorText || '') : '';
+  const portalPlanKept = portalKeep ? String(portalKeep.planText || '') : '';
+  const portalPlanEditorKept = portalKeep ? String(portalKeep.planEditorText || '') : '';
+  const planMatchesDemo = value => expectedDemoPlan.length > 0 && normalizeDemoPlan(value) === expectedDemoPlan;
+  check('Portal demo review shows and keeps the sample plan text on first load', portalDemoFlow.ok && portalEarlyPlan?.editorFound === true && planMatchesDemo(portalEarlyPlan.textarea) && planMatchesDemo(portalEarlyPlan.editor) && portalEdit?.planEditorFound === true && planMatchesDemo(portalPlanText) && planMatchesDemo(portalPlanEditorText) && planMatchesDemo(portalPlanKept) && planMatchesDemo(portalPlanEditorKept), JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, expected: expectedDemoPlan.slice(0, 90), early: { editorFound: portalEarlyPlan?.editorFound, textarea: String(portalEarlyPlan?.textarea || '').slice(0, 140), editor: String(portalEarlyPlan?.editor || '').slice(0, 140) }, firstLoad: { editorFound: portalEdit?.planEditorFound, textarea: portalPlanText.slice(0, 140), editor: portalPlanEditorText.slice(0, 140) }, afterContinue: { textarea: portalPlanKept.slice(0, 140), editor: portalPlanEditorKept.slice(0, 140) }, pageErrors: portalDemoFlow.pageErrors }));
+  const portalTypingPasses = (flow, expectedPath) => flow.pagePath === expectedPath && flow.url === base + expectedPath && flow.ok && flow.typed?.textarea === flow.typedPlan && flow.typed?.userEdited === 'true' && flow.typed?.frameText === flow.typedPlan && flow.typed?.bound === 'true' && flow.typed?.panel2Display !== 'none' && flow.kpiTamper?.found === true && flow.kpiTamper?.original === flow.typed?.outboundValue && flow.kpiTamper?.tampered !== flow.kpiTamper?.original && flow.refreshed?.outboundValue === flow.kpiTamper?.original && flow.refreshed?.textarea === flow.typedPlan && flow.refreshed?.userEdited === 'true' && flow.refreshed?.frameText === flow.typedPlan && flow.refreshed?.panel2Display !== 'none' && flow.pageErrors.length === 0;
+  check('Portal demo plan editor real typing stays in sync before Continue and survives refresh', portalTypingPasses(portalTypingFlow, '/live/index.html'), JSON.stringify(portalTypingFlow));
+  check('Portal alias page PerformanceReviewPortal.html plan editor real typing stays in sync before Continue and survives refresh', portalTypingPasses(portalAliasTypingFlow, '/live/PerformanceReviewPortal.html'), JSON.stringify(portalAliasTypingFlow));
   const portalPreview = portalDemoFlow.preview;
   const portalNative = portalDemoFlow.native;
   check('Portal archive PDF preview opens in the comparison modal and stays in Actual file mode', portalDemoFlow.ok && portalPreview.modalDisplay !== 'none' && portalPreview.dataOpen === 'true' && portalPreview.iframeSrc.startsWith('blob:') && portalPreview.iframeDisplay === 'block' && portalPreview.pdf?.length === priorPdf.length && portalPreview.pdf?.head === priorPdfHead && portalPreview.subtitle === 'Live preview from SharePoint archive' && portalPreview.nativeActive === true && portalNative.nativeActive === true && portalNative.binaryActive === false && portalNative.iframeSrc === portalPreview.iframeSrc && portalNative.iframeDisplay === 'block' && portalNative.modalDisplay !== 'none' && portalNative.modalOpen === 'true' && portalNative.subtitle === 'Live preview from SharePoint archive' && portalNative.fallback === false && portalDemoFlow.pageErrors.length === 0, JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, priorPdf: { length: priorPdf.length, head: priorPdfHead }, preview: portalPreview, native: portalNative, pageErrors: portalDemoFlow.pageErrors }));
