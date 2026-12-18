@@ -14,6 +14,7 @@
   const AGENT_BY_ID = new Map(AGENTS.map(agent => [agent.id, agent]));
   const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:4417' : '';
   const trackerRules = window.RoundTableTracker || {};
+  const talkFilterRules = window.RoundTableTalkFilters || {};
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const INITIAL_WINDOW = 4;
   const ARCHIVE_PAGE = 20;
@@ -304,29 +305,21 @@
   }
 
   function hubProjectKey(value) {
-    return String(value || '').trim().toLowerCase();
+    return talkFilterRules.normalizeKey(value);
   }
 
   function hubProjectTagMatches(tag, projectId, projectName = '') {
-    const key = hubProjectKey(tag);
-    if (!key) return false;
-    const id = hubProjectKey(projectId);
-    if (id && key === id) return true;
-    const name = hubProjectKey(projectName);
-    return Boolean(name && key === name);
+    return talkFilterRules.projectTagMatches(tag, projectId, projectName);
   }
 
   function hubProjectForTag(tag, apps = state.apps) {
-    if (!hubProjectKey(tag)) return null;
-    return (Array.isArray(apps) ? apps : []).find(item => hubProjectTagMatches(tag, item && item.id, item && item.name)) || null;
+    return talkFilterRules.projectForTag(tag, apps);
   }
 
   function hubNoteInScope(note, scope = currentHubScope()) {
     const tag = hubNoteTag(note);
     if (!tag || !scope) return true;
-    const id = hubProjectKey(scope.id);
-    if (!id || id === 'all' || id === 'team-hub') return true;
-    return hubProjectTagMatches(tag, id, scope.name);
+    return talkFilterRules.projectMatchesScope(tag, scope.id, scope.name);
   }
 
   function hubNotesInScope(notes, scope = currentHubScope()) {
@@ -334,10 +327,7 @@
   }
 
   function hubProjectLabel(tag, apps = state.apps) {
-    const clean = String(tag || '').trim();
-    if (!clean) return '';
-    const app = hubProjectForTag(clean, apps);
-    return app && app.name ? app.name : clean;
+    return talkFilterRules.projectLabel(tag, apps);
   }
 
   function hubScopeTotalCount() {
@@ -384,7 +374,7 @@
 
   Object.assign(RT, {
     AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
-    SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
+    SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, talkFilterRules, state, el,
     clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
     hubNoteTag, hubProjectKey, hubProjectTagMatches, hubProjectForTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,
     setText, setAttr, setClass

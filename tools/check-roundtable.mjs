@@ -68,11 +68,15 @@ async function getJson(url, options) {
   try { body = JSON.parse(text); } catch { body = text; }
   return { status: response.status, body };
 }
-async function fetchAllHubNotes(base) {
+async function fetchAllHubNotes(base, filterQuery = '') {
   const notes = [];
   let before = '';
   for (let guard = 0; guard < 1000; guard += 1) {
-    const query = `limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}`;
+    const parts = [];
+    if (filterQuery) parts.push(filterQuery);
+    parts.push('limit=60');
+    if (before) parts.push(`before=${encodeURIComponent(before)}`);
+    const query = parts.join('&');
     const { status, body } = await getJson(`${base}/api/team-hub/notes?${query}`);
     if (status !== 200 || !Array.isArray(body?.notes)) break;
     notes.push(...body.notes);
@@ -83,7 +87,7 @@ async function fetchAllHubNotes(base) {
 }
 
 // Browser modules parse and have no duplicate top-level function declarations.
-const modulePaths = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
+const modulePaths = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
 for (const name of modulePaths) {
   const source = readFileSync(join(ROOT, 'tools', 'roundtable', name), 'utf8');
   let parses = true;
@@ -98,6 +102,14 @@ const duplicateRuleOwners = modulePaths.filter(name => {
   return /\bfunction\s+(?:normalizeTrackerEntry|entryHasData|totalsOf|summarizeHistory|combineTrackers)\b/.test(source);
 });
 check('browser modules do not duplicate shared tracker rules', duplicateRuleOwners.length === 0, JSON.stringify(duplicateRuleOwners));
+const duplicateTalkRuleOwners = modulePaths.filter(name => {
+  if (name === 'talk-filter-rules.js') return false;
+  const source = readFileSync(join(ROOT, 'tools', 'roundtable', name), 'utf8');
+  return /\bfunction\s+(?:normalizeQuery|isFixRequestNote|isChatNote|isScreenshotNote|messageMatchesTalkType|messageMatchesTalkProject|projectTagMatches|projectForTag|projectLabel|hasActiveFilters)\b/.test(source);
+});
+check('browser modules do not duplicate shared Table talk filter rules', duplicateTalkRuleOwners.length === 0, JSON.stringify(duplicateTalkRuleOwners));
+const serverTalkSource = readFileSync(join(ROOT, 'tools', 'agent-roundtable-server.mjs'), 'utf8');
+check('server imports shared Table talk filter rules', serverTalkSource.includes("import talkFilterRules from './roundtable/talk-filter-rules.js'") && !/\bfunction\s+(?:teamHubNoteMatchesFilters|teamHubNoteProjectLabel|teamHubAppForTag|teamHubAppName)\b/.test(serverTalkSource));
 
 // Shared rules.
 const sampleTracker = { days: {
@@ -209,7 +221,7 @@ try {
   const allTotals = sumTrackerDays(state.tracker);
   const allTracker = await getJson(`${base}/api/tracker?app=all`);
   check('tracker API returns combined tracker and history', JSON.stringify(allTracker.body.tracker) === JSON.stringify(expectedCombined) && allTracker.body.history.length === 3);
-  const assets = ['tracker-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
+  const assets = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
   for (const asset of assets) {
     const response = await fetch(`${base}/tools/roundtable/${asset}`);
     check(`asset ${asset} serves with nosniff`, response.status === 200 && response.headers.get('x-content-type-options') === 'nosniff' && (response.headers.get('content-type') || '').startsWith(asset.endsWith('.css') ? 'text/css' : 'text/javascript'));
@@ -1681,6 +1693,51 @@ try {
       more: document.getElementById('talk-more')?.textContent || ''
     }));
     check('Table talk shows search and filter controls with projects, senders and note types', initial.filtersHidden === false && initial.items === 4 && initial.total > 80 && initial.total === initialLoadedTotal && initial.hubLoaded === 60 && initial.hubTotal === hubNotesCount && initial.hubHasMore === true && initial.summary === `${filterTotal} notes` && initial.clearHidden === true && initial.allPressed === 'true' && initial.fixPressed === 'false' && initial.searchLabel === 'Search Table talk' && ['all', ...filterState.apps.map(app => app.id), 'team-hub', ...expectedCustomTags].every(id => initial.projects.includes(id)) && initial.projects.length === filterState.apps.length + 2 + expectedCustomTags.length && expectedCustomTags.includes('custom:special projects lab') && initial.projects.includes('custom:all') && initial.projects.includes('custom:team-hub') && initial.senders.includes('All senders') && initial.senders.includes('Buffy') && initial.senders.includes('Early Sender') && initial.more === 'Load 20 older updates' && filterRequests.length === 0, JSON.stringify({ initial, expectedCustomTags, loadedHubNotes, hubNotesCount, filterTotal, filterRequests }));
+
+    const workforceScopeHubCount = fullHubNotes.filter(note => {
+      const tag = String(note.project || '').trim().toLowerCase();
+      return !tag || tag === workforceApp.id.toLowerCase() || tag === workforceApp.name.toLowerCase();
+    }).length;
+    const talkFilterParityCases = [
+      { name: 'search text', category: 'search', api: `q=${encodeURIComponent('archived chat note 70')}`, browser: { query: 'archived chat note 70', project: 'all', sender: 'all', type: 'all' }, expectedIds: ['hub-archive-070'] },
+      { name: 'search sender', category: 'search', api: `q=${encodeURIComponent('archive chat')}`, browser: { query: 'archive chat', project: 'all', sender: 'all', type: 'all' }, expectedCount: archiveCount },
+      { name: 'search project label', category: 'search', api: `q=${encodeURIComponent('Workforce Project')}`, browser: { query: 'Workforce Project', project: 'all', sender: 'all', type: 'all' } },
+      { name: 'project id', category: 'project', api: 'project=workforce', browser: { query: '', project: 'workforce', sender: 'all', type: 'all' }, expectedCount: workforceTaggedHubCount },
+      { name: 'project team-hub', category: 'project', api: 'project=team-hub', browser: { query: '', project: 'team-hub', sender: 'all', type: 'all' }, expectedCount: fullHubNotes.length },
+      { name: 'project custom tag', category: 'project', api: `tag=${encodeURIComponent('special projects lab')}`, browser: { query: '', project: 'custom:special projects lab', sender: 'all', type: 'all' }, expectedIds: ['hub-archive-012'] },
+      { name: 'type fix', category: 'type', api: 'type=fix', browser: { query: '', project: 'all', sender: 'all', type: 'fix' } },
+      { name: 'type chat', category: 'type', api: 'type=chat', browser: { query: '', project: 'all', sender: 'all', type: 'chat' }, expectedCount: fullHubNotes.length },
+      { name: 'type screenshots', category: 'type', api: 'type=screenshots', browser: { query: '', project: 'all', sender: 'all', type: 'screenshots' }, expectedCount: 0 },
+      { name: 'sender archive chat', category: 'sender', api: `sender=${encodeURIComponent('archive chat')}`, browser: { query: '', project: 'all', sender: 'archive chat', type: 'all' }, expectedCount: archiveCount },
+      { name: 'scope workforce', category: 'scope', api: 'scope=workforce', browser: { query: '', project: 'all', sender: 'all', type: 'all' }, browserScope: { id: workforceApp.id, name: workforceApp.name }, expectedCount: workforceScopeHubCount },
+      { name: 'search project and type', category: 'combined', api: `project=workforce&q=${encodeURIComponent('note')}&type=chat`, browser: { query: 'note', project: 'workforce', sender: 'all', type: 'chat' } }
+    ];
+    const talkFilterParityServer = await Promise.all(talkFilterParityCases.map(async item => ({
+      ...item,
+      serverIds: (await fetchAllHubNotes(base, item.api)).map(note => note.id).sort()
+    })));
+    const talkFilterParityBrowser = await page.evaluate(({ notes, cases }) => {
+      const RT = window.RoundTable;
+      return cases.map(item => ({
+        ids: RT.hubTalkMessages(notes, item.browserScope || null)
+          .filter(message => RT.messageMatchesTalkFilters(message, item.browser))
+          .map(message => String(message.id || '').replace(/^hub:/, ''))
+          .sort()
+      }));
+    }, { notes: fullHubNotes, cases: talkFilterParityServer.map(({ name, browser, browserScope }) => ({ name, browser, browserScope })) });
+    const talkFilterParity = talkFilterParityServer.map((item, index) => {
+      const browserIds = talkFilterParityBrowser[index]?.ids || [];
+      return {
+        name: item.name,
+        category: item.category,
+        agree: JSON.stringify(item.serverIds) === JSON.stringify(browserIds),
+        expected: (item.expectedIds ? JSON.stringify(item.serverIds) === JSON.stringify(item.expectedIds) : true) && (item.expectedCount === undefined || item.serverIds.length === item.expectedCount),
+        server: item.serverIds.length,
+        browser: browserIds.length
+      };
+    });
+    const talkFilterParityCategories = ['search', 'project', 'type', 'sender', 'scope'];
+    check('Table talk server and browser filters agree on search, project, type, sender and scope filters', talkFilterParity.every(item => item.agree && item.expected) && talkFilterParityCategories.every(category => talkFilterParity.some(item => item.category === category && item.agree && item.server > 0)), JSON.stringify(talkFilterParity));
 
     await page.locator('#talk-filter-sender').selectOption('early sender');
     await page.waitForFunction(expected => document.querySelectorAll('.talk-item').length === 1 && document.querySelector('.talk-item')?.dataset.messageId === 'hub:hub-archive-000' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal);

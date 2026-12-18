@@ -2,7 +2,7 @@
 (function (RT) {
   'use strict';
 
-  const { AGENTS, avatarSvg, el, emptyTracker, hubNoteInScope, hubNoteTag, reducedMotion, setText, state } = RT;
+  const { AGENTS, avatarSvg, el, emptyTracker, hubNoteInScope, reducedMotion, setText, state, talkFilterRules } = RT;
 
   function hordeStatus(agent) {
     const latestLive = agent?.latestLive || null;
@@ -181,18 +181,18 @@
     return (Array.isArray(hubNotes) ? hubNotes : [])
       .filter(note => note && note.id && note.text && hubNoteInScope(note, scope))
       .map(note => {
-        const projectTag = hubNoteTag(note);
+        const filterMessage = talkFilterRules.filterMessageFromHubNote(note);
         return {
-          id: `hub:${note.id}`,
+          id: filterMessage.id,
           ts: note.ts || null,
           agent: 'team-hub',
-          author: clean(note.from) || 'Chat',
-          role: clean(note.role),
+          author: filterMessage.sender,
+          role: filterMessage.role,
           session: clean(note.session),
-          text: note.text,
-          ...(projectTag ? { projectTag } : {}),
-          projectId: 'team-hub',
-          projectName: 'Team Hub'
+          text: filterMessage.text,
+          ...(filterMessage.projectTag ? { projectTag: filterMessage.projectTag } : {}),
+          projectId: filterMessage.projectId,
+          projectName: filterMessage.projectName
         };
       });
   }

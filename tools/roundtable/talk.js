@@ -5,7 +5,7 @@
   const {
     API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
     dateKeyLocal, el, hubNotesInScope, hubProjectForTag, hubProjectKey, hubProjectLabel, hubProjectTagMatches, hubScopeHasMore, hubScopeTotalCount,
-    messageAuthor, messageInitial, reducedMotion, setAttr, setText, state
+    messageAuthor, messageInitial, reducedMotion, setAttr, setText, state, talkFilterRules
   } = RT;
   let storyId = '';
   let storyScope = '';
@@ -266,10 +266,6 @@
     return state.talkFilters;
   }
 
-  function normalizedQuery(value) {
-    return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  }
-
   function messageProject(message) {
     const projectId = String(message?.projectId || '').trim();
     const projectName = String(message?.projectName || '').trim();
@@ -285,38 +281,11 @@
   }
 
   function senderKey(message) {
-    return senderLabel(message).toLowerCase();
-  }
-
-  function isFixRequestNote(message) {
-    const role = String(message?.role || '');
-    if (/fix\s*request/i.test(role)) return true;
-    if (message?.kind === 'fix-request' || message?.source === 'fix-request') return true;
-    return /\bfix[\s-]?requests?\b/i.test(String(message?.text || ''));
-  }
-
-  function isChatNote(message) {
-    return message?.agent === 'team-hub'
-      || message?.projectId === 'team-hub'
-      || message?.kind === 'team-hub'
-      || message?.source === 'team-hub'
-      || String(message?.id || '').startsWith('hub:');
-  }
-
-  function isScreenshotNote(message) {
-    const shots = message?.screenshots;
-    return Boolean(shots && (shots.before || shots.after));
-  }
-
-  function messageMatchesTalkType(message, type) {
-    if (type === 'fix') return isFixRequestNote(message);
-    if (type === 'chat') return isChatNote(message);
-    if (type === 'screenshots') return isScreenshotNote(message);
-    return true;
+    return talkFilterRules.normalizeKey(senderLabel(message));
   }
 
   function talkFiltersActive(filters = talkFilterState()) {
-    return Boolean(normalizedQuery(filters.query) || filters.project !== 'all' || filters.sender !== 'all' || filters.type !== 'all');
+    return talkFilterRules.hasActiveFilters(filters);
   }
 
   function hubNotesUnloaded() {
@@ -363,30 +332,25 @@
     return filters.type !== 'screenshots';
   }
 
-  function messageMatchesTalkProject(message, projectFilter) {
-    if (!projectFilter || projectFilter === 'all') return true;
-    const filterId = hubProjectKey(projectFilter);
+  function talkFilterMessage(message) {
     const project = messageProject(message);
-    const projectId = hubProjectKey(project.id);
-    if (projectId && projectId === filterId) return true;
-    const tag = String(message?.projectTag || '').trim();
-    if (!tag) return false;
-    const customTagKey = customTagKeys.get(filterId);
-    if (customTagKey) return hubProjectTagMatches(tag, customTagKey);
-    return hubProjectTagMatches(tag, filterId, hubProjectLabel(filterId));
+    return {
+      id: String(message?.id || ''),
+      text: String(message?.text || ''),
+      sender: senderLabel(message),
+      role: String(message?.role || ''),
+      kind: String(message?.kind || ''),
+      source: String(message?.source || ''),
+      agent: String(message?.agent || ''),
+      projectId: project.id,
+      projectName: project.name,
+      projectTag: message?.projectTag || '',
+      screenshots: message?.screenshots
+    };
   }
 
   function messageMatchesTalkFilters(message, filters) {
-    const query = normalizedQuery(filters.query);
-    if (query) {
-      const project = messageProject(message);
-      const projectTag = message.projectTag || '';
-      const haystack = [message.text, senderLabel(message), project.name, message.role || '', projectTag, projectTag ? hubProjectLabel(projectTag) : ''].join('\n').toLowerCase();
-      if (!query.split(' ').every(token => haystack.includes(token))) return false;
-    }
-    if (!messageMatchesTalkProject(message, filters.project)) return false;
-    if (filters.sender !== 'all' && senderKey(message) !== filters.sender) return false;
-    return messageMatchesTalkType(message, filters.type);
+    return talkFilterRules.messageMatchesFilters(talkFilterMessage(message), filters || {}, { apps: state.apps, customTagKeys });
   }
 
   function filteredTalkIndexes(messages = state.messages, filters = talkFilterState()) {
@@ -528,7 +492,7 @@
 
   function talkServerFilterParams(filters = talkFilterState()) {
     const params = new URLSearchParams();
-    const query = normalizedQuery(filters.query);
+    const query = talkFilterRules.normalizeQuery(filters.query);
     if (query) params.set('q', query);
     if (filters.project && filters.project !== 'all') {
       const filterId = hubProjectKey(filters.project);

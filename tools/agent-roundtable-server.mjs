@@ -18,6 +18,7 @@ import {
   applyFixRequestAction, fixRequestsState, readFixRequestInbox
 } from './roundtable-fix-requests.mjs';
 import { startFixRequestWatcher } from './watch-fix-requests.mjs';
+import talkFilterRules from './roundtable/talk-filter-rules.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROUNDTABLE_ASSET_DIR = join(ROOT, 'tools', 'roundtable');
@@ -832,75 +833,21 @@ function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
   };
 }
 
-function teamHubAppForTag(tag, apps = []) {
-  const key = String(tag || '').trim().toLowerCase();
-  if (!key) return null;
-  return (Array.isArray(apps) ? apps : []).find(item => {
-    if (!item || !item.id) return false;
-    return key === String(item.id).trim().toLowerCase()
-      || key === String(displayNameFor(item.id, item.meta) || item.id).trim().toLowerCase();
-  }) || null;
-}
-
-function teamHubAppName(app) {
-  return app ? String(displayNameFor(app.id, app.meta) || app.id) : '';
-}
-
-function teamHubNoteProjectLabel(tag, apps) {
-  const clean = String(tag || '').trim();
-  if (!clean) return '';
-  return teamHubAppName(teamHubAppForTag(clean, apps)) || clean;
-}
-
-function teamHubNoteMatchesFilters(note, filters = {}, apps = sortedDiscoveredApps()) {
-  if (!note || !filters) return true;
-  const type = String(filters.type || 'all').trim().toLowerCase();
-  if (type === 'screenshots') return false;
-  const role = String(note.role || '');
-  const text = String(note.text || '');
-  if (type === 'fix' && !(/fix\s*request/i.test(role) || /\bfix[\s-]?requests?\b/i.test(text))) return false;
-  if (type && type !== 'all' && type !== 'chat' && type !== 'fix') return false;
-  const tag = String(note.project || '').trim();
-  const tagKey = tag.toLowerCase();
-  const q = String(filters.q || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  if (q) {
-    const sender = String(note.from || '').trim() || 'Chat';
-    const haystack = [text, sender, 'Team Hub', role, tag, tag ? teamHubNoteProjectLabel(tag, apps) : ''].join('\n').toLowerCase();
-    if (!q.split(' ').every(token => haystack.includes(token))) return false;
-  }
-  const sender = String(filters.sender || '').trim().toLowerCase();
-  if (sender && sender !== 'all' && String(note.from || '').trim().toLowerCase() !== sender) return false;
-  const scope = String(filters.scope || '').trim().toLowerCase();
-  if (scope && scope !== 'all' && scope !== 'team-hub') {
-    const scopeName = String(teamHubAppName(teamHubAppForTag(scope, apps)) || scope).trim().toLowerCase();
-    if (tagKey && tagKey !== scope && tagKey !== scopeName) return false;
-  }
-  const tagFilter = String(filters.tag || '').trim().toLowerCase();
-  if (tagFilter && tagKey !== tagFilter) return false;
-  const project = String(filters.project || '').trim().toLowerCase();
-  if (project && project !== 'all' && project !== 'team-hub') {
-    if (!tagKey) return false;
-    const projectApp = teamHubAppForTag(project, apps);
-    const projectId = projectApp ? String(projectApp.id).trim().toLowerCase() : project;
-    const projectName = teamHubAppName(projectApp).trim().toLowerCase();
-    if (tagKey !== projectId && !(projectName && tagKey === projectName)) return false;
-  }
-  return true;
+function talkFilterApps(apps = []) {
+  return (Array.isArray(apps) ? apps : [])
+    .filter(app => app && app.id)
+    .map(app => ({ id: app.id, name: displayNameFor(app.id, app.meta) || app.id }));
 }
 
 function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE, filters = null, apps = sortedDiscoveredApps() } = {}) {
   const feed = readTeamHubFeed();
   const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, TEAM_HUB_NOTES_MAX_PAGE) : TEAM_HUB_ARCHIVE_PAGE;
   const filter = filters && typeof filters === 'object' ? filters : null;
-  const hasFilter = Boolean(filter && (
-    String(filter.q || '').trim()
-    || String(filter.tag || '').trim()
-    || ['project', 'sender', 'scope', 'type'].some(key => {
-      const value = String(filter[key] || '').trim().toLowerCase();
-      return Boolean(value) && value !== 'all' && !(key === 'scope' && value === 'team-hub');
-    })
-  ));
-  const matchingNotes = hasFilter ? feed.notes.filter(note => teamHubNoteMatchesFilters(note, filter, apps)) : feed.notes;
+  const filterApps = talkFilterApps(apps);
+  const hasFilter = talkFilterRules.hasActiveFilters(filter);
+  const matchingNotes = hasFilter
+    ? feed.notes.filter(note => talkFilterRules.messageMatchesFilters(talkFilterRules.filterMessageFromHubNote(note), filter, { apps: filterApps }))
+    : feed.notes;
   let start = 0;
   if (before) {
     const index = matchingNotes.findIndex(note => note.id === before);
