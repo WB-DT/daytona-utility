@@ -18,6 +18,7 @@
   let senderOptionsKey = '';
   let lastFilterActive = false;
   let filterHistoryLoading = false;
+  let customTagKeys = new Map();
 
   function sortNewestFirst(list) {
     const seen = new Set();
@@ -348,13 +349,15 @@
 
   function messageMatchesTalkProject(message, projectFilter) {
     if (!projectFilter || projectFilter === 'all') return true;
-    const project = messageProject(message);
     const filterId = hubProjectKey(projectFilter);
-    if (hubProjectTagMatches(project.id, filterId)) return true;
+    const project = messageProject(message);
+    const projectId = hubProjectKey(project.id);
+    if (projectId && projectId === filterId) return true;
     const tag = String(message?.projectTag || '').trim();
     if (!tag) return false;
-    const filterApp = hubProjectForTag(filterId);
-    return hubProjectTagMatches(tag, filterId, filterApp && filterApp.name ? filterApp.name : '');
+    const customTagKey = customTagKeys.get(filterId);
+    if (customTagKey) return hubProjectTagMatches(tag, customTagKey);
+    return hubProjectTagMatches(tag, filterId, hubProjectLabel(filterId));
   }
 
   function messageMatchesTalkFilters(message, filters) {
@@ -380,6 +383,8 @@
 
   function buildProjectOptions(messages) {
     const projects = new Map();
+    const customTagIds = new Map();
+    customTagKeys = new Map();
     messages.forEach(message => {
       const project = messageProject(message);
       if (project.id && !projects.has(project.id)) projects.set(project.id, project.name || project.id);
@@ -387,12 +392,20 @@
     const addCustomTag = tag => {
       const clean = String(tag || '').trim();
       const key = hubProjectKey(clean);
-      if (!key || key === 'all' || key === 'team-hub' || projects.has(key) || hubProjectForTag(key)) return;
-      projects.set(key, clean);
+      // Monitored project tags already use that project's filter option.
+      if (!key || customTagIds.has(key) || hubProjectForTag(key)) return;
+      let id = `custom:${key}`;
+      let suffix = 1;
+      while (projects.has(id)) {
+        suffix += 1;
+        id = `custom:${key}:${suffix}`;
+      }
+      projects.set(id, clean);
+      customTagIds.set(key, id);
+      customTagKeys.set(id, key);
     };
-    messages.forEach(message => { if (message?.projectTag) addCustomTag(message.projectTag); });
     if (!state.appId || state.appId === 'all') {
-      const tagCounts = state.hubProjectCounts && Array.isArray(state.hubProjectCounts.tags) ? state.hubProjectCounts.tags : [];
+      const tagCounts = Array.isArray(state.hubProjectCounts?.tags) ? state.hubProjectCounts.tags : [];
       tagCounts.forEach(item => { if (Number(item?.count) > 0) addCustomTag(item?.tag); });
     }
     const order = new Map((state.apps || []).map((app, index) => [app.id, index]));

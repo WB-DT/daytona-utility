@@ -314,13 +314,8 @@
   }
 
   function hubProjectForTag(tag, apps = state.apps) {
-    const key = hubProjectKey(tag);
-    if (!key) return null;
-    return (Array.isArray(apps) ? apps : []).find(item => {
-      const id = hubProjectKey(item && item.id);
-      const name = hubProjectKey(item && item.name);
-      return Boolean((id && id === key) || (name && name === key));
-    }) || null;
+    if (!hubProjectKey(tag)) return null;
+    return (Array.isArray(apps) ? apps : []).find(item => hubProjectTagMatches(tag, item && item.id, item && item.name)) || null;
   }
 
   function hubNoteInScope(note, scope = currentHubScope()) {
@@ -344,15 +339,13 @@
 
   function hubScopeTotalCount() {
     const scope = currentHubScope();
-    if (!scope.id || scope.id === 'all' || scope.id === 'team-hub') return state.hubNotesTotal;
+    const id = hubProjectKey(scope.id);
+    if (!id || id === 'all' || id === 'team-hub') return state.hubNotesTotal;
     const counts = state.hubProjectCounts;
     if (!counts || typeof counts !== 'object') return null;
-    const id = String(scope.id).trim().toLowerCase();
-    const name = String(scope.name || '').trim().toLowerCase();
     let total = Math.max(0, Number(counts.untagged) || 0);
     (Array.isArray(counts.tags) ? counts.tags : []).forEach(item => {
-      const tag = String(item && item.tag ? item.tag : '').trim().toLowerCase();
-      if (tag && (tag === id || Boolean(name && tag === name))) total += Math.max(0, Number(item.count) || 0);
+      if (hubProjectTagMatches(item && item.tag, id, scope.name)) total += Math.max(0, Number(item.count) || 0);
     });
     return total;
   }

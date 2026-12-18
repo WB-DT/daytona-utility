@@ -71,12 +71,12 @@ async function getJson(url, options) {
 async function fetchAllHubNotes(base) {
   const notes = [];
   let before = '';
-  for (let guard = 0; guard < 30; guard += 1) {
+  for (let guard = 0; guard < 1000; guard += 1) {
     const query = `limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}`;
     const { status, body } = await getJson(`${base}/api/team-hub/notes?${query}`);
     if (status !== 200 || !Array.isArray(body?.notes)) break;
     notes.push(...body.notes);
-    if (!body.notesHasMore || !body.nextBefore) break;
+    if (!body.notesHasMore || !body.nextBefore || body.nextBefore === before) break;
     before = body.nextBefore;
   }
   return notes;
@@ -139,9 +139,12 @@ try {
   const seedFeedPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'feed.json');
   const seedFeed = JSON.parse(readFileSync(seedFeedPath, 'utf8'));
   const seededMessages = Array.isArray(seedFeed.messages) ? seedFeed.messages : [];
+  // Ignore live project tags so the seeded tag counts stay fixed.
+  seededMessages.forEach(message => { if (message && typeof message === 'object') delete message.project; });
   const archiveBase = Date.parse('2026-12-01T00:00:00.000Z');
+  const seededProjects = { 10: 'Workforce Project', 11: 'case test tag', 12: 'Special Projects Lab', 13: 'Case Test Tag', 16: 'all', 17: 'team-hub' };
   for (let index = 1; index <= 70; index += 1) {
-    const seededProject = index === 10 ? 'Workforce Project' : (index === 12 ? 'Special Projects Lab' : (index % 7 === 0 ? 'performance-review' : (index % 5 === 0 ? 'workforce' : '')));
+    const seededProject = seededProjects[index] || (index % 7 === 0 ? 'performance-review' : (index % 5 === 0 ? 'workforce' : ''));
     seededMessages.push({
       id: `hub-archive-${String(index).padStart(3, '0')}`,
       ts: new Date(archiveBase + index * 60000).toISOString(),
@@ -233,9 +236,10 @@ try {
     const expectedAllTotals = metricsTotal(state.apps.flatMap(app => Object.values(app.tracker.days || {})));
     const expectedTodayTotals = metricsTotal(state.apps.map(app => app.tracker.days?.[todayKey]).filter(Boolean));
     check('team hub is excluded from apps and exposes live shared totals', stateResponse.status === 200 && state.apps.every(app => app.id !== 'team-hub') && hub?.id === 'team-hub' && hub?.stats?.todayKey === todayKey && metricKeys.every(key => hub.stats.totals[key] === expectedAllTotals[key] && hub.stats.today[key] === expectedTodayTotals[key]) && hub.stats.apps.length === 3 && hub.stats.apps.every(item => state.apps.some(app => app.id === item.id && app.name === item.name)), JSON.stringify({ totals: hub?.stats?.totals, expectedAllTotals, today: hub?.stats?.today }));
-    check('team hub starts with the shared seed note and a valid session list', hub?.notes?.some(note => note.id === 'hub-seed-1' && note.text.includes('Team Hub is live')) && hub?.noteCount >= 1 && Array.isArray(hub?.sessions) && hub.sessions.every(session => typeof session.id === 'string') && typeof hub?.updatedAt === 'string', JSON.stringify({ notes: hub?.notes, sessions: hub?.sessions }));
     const fullHub = (await getJson(`${base}/api/team-hub`)).body;
     const allHubFeedNotes = await fetchAllHubNotes(base);
+    const seedHubNote = allHubFeedNotes.find(note => note.id === 'hub-seed-1');
+    check('team hub starts with the shared seed note and a valid session list', Boolean(seedHubNote?.text?.includes('Team Hub is live')) && hub?.noteCount >= 1 && Array.isArray(hub?.sessions) && hub.sessions.every(session => typeof session.id === 'string') && typeof hub?.updatedAt === 'string', JSON.stringify({ seedHubNote, sessions: hub?.sessions }));
     const hubStateNotes = hub?.notes || [];
     const hubApiNotes = fullHub?.notes || [];
     const stateNewestMatches = hubStateNotes.length === 60 && allHubFeedNotes.length === hub.noteCount && hubStateNotes.every((note, index) => note.id === allHubFeedNotes[index]?.id) && !hubStateNotes.some(note => note.id === 'hub-archive-001') && allHubFeedNotes.some(note => note.id === 'hub-archive-001');
@@ -981,13 +985,19 @@ try {
   {
     const { context, page, errors } = await openPage();
     await waitReady(page);
-    const picked = await page.evaluate(() => {
+    const picked = await page.evaluate(async () => {
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
       let guard = 0;
       while (!document.querySelector('.talk-item .talk-shots') && guard < 100) {
         const more = document.getElementById('talk-more');
         if (!more) break;
         more.click();
         guard += 1;
+        // Older Team Hub notes load asynchronously; wait for the button to refresh.
+        for (let attempt = 0; attempt < 60 && !document.querySelector('.talk-item .talk-shots'); attempt += 1) {
+          await sleep(50);
+          if (document.getElementById('talk-more') !== more) break;
+        }
       }
       const notes = [...document.querySelectorAll('.talk-item')];
       const withShot = notes.find(item => item.querySelector('.talk-shots'));
@@ -1630,7 +1640,7 @@ try {
     const expectedCustomTags = [...new Set((filterState.teamHub.projectCounts?.tags || [])
       .filter(item => Number(item.count) > 0)
       .map(item => String(item.tag || '').trim().toLowerCase())
-      .filter(tag => tag && tag !== 'all' && tag !== 'team-hub' && !knownProjectKeys.has(tag)))].sort();
+      .filter(tag => tag && !knownProjectKeys.has(tag)))].sort().map(tag => `custom:${tag}`);
 
     const initial = await page.evaluate(() => ({
       total: window.RoundTable.state.messages.length,
@@ -1648,7 +1658,7 @@ try {
       searchLabel: document.querySelector('label[for="talk-search"]')?.textContent || '',
       more: document.getElementById('talk-more')?.textContent || ''
     }));
-    check('Table talk shows search and filter controls with projects, senders and note types', initial.filtersHidden === false && initial.items === 4 && initial.total > 80 && initial.total === initialLoadedTotal && initial.hubLoaded === 60 && initial.hubTotal === hubNotesCount && initial.hubHasMore === true && initial.summary === `${filterTotal} notes` && initial.clearHidden === true && initial.allPressed === 'true' && initial.fixPressed === 'false' && initial.searchLabel === 'Search Table talk' && ['all', ...filterState.apps.map(app => app.id), 'team-hub', ...expectedCustomTags].every(id => initial.projects.includes(id)) && initial.projects.length === filterState.apps.length + 2 + expectedCustomTags.length && expectedCustomTags.includes('special projects lab') && initial.senders.includes('All senders') && initial.senders.includes('Buffy') && initial.senders.includes('Early Sender') && initial.more === 'Load 20 older updates' && filterRequests.length === 0, JSON.stringify({ initial, expectedCustomTags, loadedHubNotes, hubNotesCount, filterTotal, filterRequests }));
+    check('Table talk shows search and filter controls with projects, senders and note types', initial.filtersHidden === false && initial.items === 4 && initial.total > 80 && initial.total === initialLoadedTotal && initial.hubLoaded === 60 && initial.hubTotal === hubNotesCount && initial.hubHasMore === true && initial.summary === `${filterTotal} notes` && initial.clearHidden === true && initial.allPressed === 'true' && initial.fixPressed === 'false' && initial.searchLabel === 'Search Table talk' && ['all', ...filterState.apps.map(app => app.id), 'team-hub', ...expectedCustomTags].every(id => initial.projects.includes(id)) && initial.projects.length === filterState.apps.length + 2 + expectedCustomTags.length && expectedCustomTags.includes('custom:special projects lab') && initial.projects.includes('custom:all') && initial.projects.includes('custom:team-hub') && initial.senders.includes('All senders') && initial.senders.includes('Buffy') && initial.senders.includes('Early Sender') && initial.more === 'Load 20 older updates' && filterRequests.length === 0, JSON.stringify({ initial, expectedCustomTags, loadedHubNotes, hubNotesCount, filterTotal, filterRequests }));
 
     await page.locator('#talk-filter-sender').selectOption('early sender');
     await page.waitForFunction(expected => document.querySelectorAll('.talk-item').length === 1 && document.querySelector('.talk-item')?.dataset.messageId === 'hub:hub-archive-000' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal);
@@ -1865,7 +1875,7 @@ try {
       items: document.querySelectorAll('.talk-item').length,
       projects: [...document.getElementById('talk-filter-project').options].map(option => option.value)
     }));
-    check('Changing the project scope resets Table talk filters', scoped.app === 'workforce' && scoped.search === '' && scoped.project === 'all' && scoped.sender === 'all' && scoped.pressed.length === 1 && scoped.pressed[0] === 'all' && scoped.items === 4 && scoped.summary === `${scoped.total} notes` && scoped.projects.includes('workforce') && scoped.projects.includes('team-hub') && !scoped.projects.includes('act-managers') && !scoped.projects.includes('special projects lab'), JSON.stringify(scoped));
+    check('Changing the project scope resets Table talk filters', scoped.app === 'workforce' && scoped.search === '' && scoped.project === 'all' && scoped.sender === 'all' && scoped.pressed.length === 1 && scoped.pressed[0] === 'all' && scoped.items === 4 && scoped.summary === `${scoped.total} notes` && scoped.projects.includes('workforce') && scoped.projects.includes('team-hub') && !scoped.projects.includes('act-managers') && !scoped.projects.includes('custom:special projects lab') && !scoped.projects.includes('custom:case test tag') && !scoped.projects.includes('custom:all') && !scoped.projects.includes('custom:team-hub'), JSON.stringify(scoped));
 
     await page.locator('.app-switch[data-app="all"]').click();
     await page.waitForFunction(() => window.RoundTable.state.appId === 'all' && document.querySelectorAll('.talk-item').length === 4 && document.getElementById('talk-filter-clear')?.hidden === true);
@@ -1904,6 +1914,40 @@ try {
     }));
     check('Show new updates clears filters and opens the newest note', newestAfterFilter.id.endsWith('filter-live-001') && newestAfterFilter.text === 'Filtered Table talk live update.' && newestAfterFilter.active === newestAfterFilter.id && newestAfterFilter.focus === newestAfterFilter.id && newestAfterFilter.search === '' && newestAfterFilter.project === 'all' && newestAfterFilter.sender === 'all' && newestAfterFilter.pressed.length === 1 && newestAfterFilter.pressed[0] === 'all' && newestAfterFilter.newHidden === true && newestAfterFilter.clearHidden === true && newestAfterFilter.summary.endsWith('notes'), JSON.stringify(newestAfterFilter));
     await page.unroute('**/api/state*');
+    const liveTagPayload = JSON.parse(JSON.stringify((await getJson(`${base}/api/state`)).body));
+    const liveTagId = 'hub-live-tag-check';
+    const liveTagEntry = {
+      id: liveTagId,
+      ts: new Date(Date.now() + 2000).toISOString(),
+      from: 'Live Tag Chat',
+      role: 'QA',
+      session: 'live-tag',
+      project: 'Live Poll Tag',
+      text: 'Custom tag note from a live poll.',
+      source: 'team-hub'
+    };
+    liveTagPayload.teamHub.notes = [liveTagEntry, ...(liveTagPayload.teamHub.notes || [])];
+    liveTagPayload.teamHub.noteCount = (Number(liveTagPayload.teamHub.noteCount) || 0) + 1;
+    liveTagPayload.teamHub.updatedAt = liveTagEntry.ts;
+    liveTagPayload.teamHub.projectCounts = liveTagPayload.teamHub.projectCounts || { untagged: 0, tags: [] };
+    liveTagPayload.teamHub.projectCounts.tags = [...(liveTagPayload.teamHub.projectCounts.tags || []), { tag: 'Live Poll Tag', count: 1 }];
+    await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(liveTagPayload) }));
+    await page.waitForFunction(() => [...document.getElementById('talk-filter-project').options].some(option => option.value === 'custom:live poll tag'), null, { timeout: 8000 });
+    await page.locator('#talk-filter-project').selectOption('custom:live poll tag');
+    await page.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 1 && document.querySelector('#talk-list .talk-item')?.dataset.messageId === `hub:${expected.id}` && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected.total} notes`, { id: liveTagId, total: filterTotal + 1 }, { timeout: 8000 });
+    const liveTagFilter = await page.evaluate(() => {
+      const item = document.querySelector('#talk-list .talk-item');
+      const select = document.getElementById('talk-filter-project');
+      return {
+        id: item?.dataset.messageId || '',
+        tag: item?.querySelector('.talk-project-tag')?.textContent || '',
+        project: select?.value || '',
+        label: [...(select?.options || [])].find(option => option.value === select?.value)?.textContent || '',
+        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+      };
+    });
+    check('Live poll adds a new custom Team Hub tag to the project filter', liveTagFilter.id === `hub:${liveTagId}` && liveTagFilter.tag === 'Live Poll Tag' && liveTagFilter.project === 'custom:live poll tag' && liveTagFilter.label === 'Live Poll Tag' && liveTagFilter.summary === `Showing 1 of ${filterTotal + 1} notes`, JSON.stringify(liveTagFilter));
+    await page.unroute('**/api/state*');
     check('Table talk filter browser checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
 
@@ -1917,10 +1961,11 @@ try {
         hubLoaded: window.RoundTable.state.hubNotes.length,
         hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
         projects: options.map(option => option.value),
-        customLabel: options.find(option => option.value === 'special projects lab')?.textContent || ''
+        customLabel: options.find(option => option.value === 'custom:special projects lab')?.textContent || '',
+        caseLabel: options.find(option => option.value === 'custom:case test tag')?.textContent || ''
       };
     });
-    await freshPage.locator('#talk-filter-project').selectOption('special projects lab');
+    await freshPage.locator('#talk-filter-project').selectOption('custom:special projects lab');
     await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 1 && document.querySelector('#talk-list .talk-item')?.dataset.messageId === 'hub:hub-archive-012' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal, { timeout: 10000 });
     const freshCustom = await freshPage.evaluate(() => {
       const item = document.querySelector('#talk-list .talk-item');
@@ -1937,7 +1982,51 @@ try {
         otherTagVisible: [...document.querySelectorAll('#talk-list .talk-item .talk-project-tag')].some(node => node.textContent !== 'Special Projects Lab')
       };
     });
-    check('Project filter lists and loads an archived custom Team Hub tag with its label', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('special projects lab') && freshBefore.customLabel === 'Special Projects Lab' && freshRequests.length > 0 && freshCustom.hubLoaded === hubNotesCount && !freshCustom.hubHasMore && freshCustom.id === 'hub:hub-archive-012' && freshCustom.tag === 'Special Projects Lab' && freshCustom.summary === `Showing 1 of ${filterTotal} notes` && freshCustom.project === 'special projects lab' && freshCustom.label === 'Special Projects Lab' && !freshCustom.untaggedVisible && !freshCustom.otherTagVisible && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshCustom, hubNotesCount, filterTotal, freshErrors }));
+    check('Project filter lists and loads an archived custom Team Hub tag with its label', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshBefore.customLabel === 'Special Projects Lab' && freshRequests.length > 0 && freshCustom.hubLoaded === hubNotesCount && !freshCustom.hubHasMore && freshCustom.id === 'hub:hub-archive-012' && freshCustom.tag === 'Special Projects Lab' && freshCustom.summary === `Showing 1 of ${filterTotal} notes` && freshCustom.project === 'custom:special projects lab' && freshCustom.label === 'Special Projects Lab' && !freshCustom.untaggedVisible && !freshCustom.otherTagVisible && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshCustom, hubNotesCount, filterTotal, freshErrors }));
+
+    await freshPage.locator('#talk-filter-project').selectOption('custom:case test tag');
+    await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 2 && Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-011"]')) && Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-013"]')) && document.getElementById('talk-filter-summary')?.textContent === `Showing 2 of ${expected} notes`, filterTotal, { timeout: 10000 });
+    const freshMixedCase = await freshPage.evaluate(() => {
+      const select = document.getElementById('talk-filter-project');
+      const options = [...(select?.options || [])];
+      const tagFor = id => document.querySelector(`#talk-list .talk-item[data-message-id="${id}"] .talk-project-tag`)?.textContent || '';
+      return {
+        project: select?.value || '',
+        label: options.find(option => option.value === select?.value)?.textContent || '',
+        matchingOptions: options.filter(option => String(option.textContent || '').trim().toLowerCase() === 'case test tag').length,
+        tag11: tagFor('hub:hub-archive-011'),
+        tag13: tagFor('hub:hub-archive-013'),
+        summary: document.getElementById('talk-filter-summary')?.textContent || '',
+        untaggedVisible: [...document.querySelectorAll('#talk-list .talk-item')].some(node => !node.querySelector('.talk-project-tag'))
+      };
+    });
+    check('Project filter groups mixed-case custom Team Hub tags under one option', freshBefore.caseLabel === 'Case Test Tag' && freshMixedCase.project === 'custom:case test tag' && freshMixedCase.label === 'Case Test Tag' && freshMixedCase.matchingOptions === 1 && freshMixedCase.tag11 === 'case test tag' && freshMixedCase.tag13 === 'Case Test Tag' && freshMixedCase.summary === `Showing 2 of ${filterTotal} notes` && !freshMixedCase.untaggedVisible, JSON.stringify({ caseLabel: freshBefore.caseLabel, freshMixedCase }));
+
+    await freshPage.locator('#talk-filter-project').selectOption('custom:all');
+    await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 1 && document.querySelector('#talk-list .talk-item')?.dataset.messageId === 'hub:hub-archive-016' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal, { timeout: 10000 });
+    const freshReservedAll = await freshPage.evaluate(() => {
+      const select = document.getElementById('talk-filter-project');
+      return {
+        project: select?.value || '',
+        label: [...(select?.options || [])].find(option => option.value === select?.value)?.textContent || '',
+        tag: document.querySelector('#talk-list .talk-item .talk-project-tag')?.textContent || '',
+        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+      };
+    });
+    await freshPage.locator('#talk-filter-project').selectOption('custom:team-hub');
+    await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 1 && document.querySelector('#talk-list .talk-item')?.dataset.messageId === 'hub:hub-archive-017' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, filterTotal, { timeout: 10000 });
+    const freshReservedTeamHub = await freshPage.evaluate(() => {
+      const select = document.getElementById('talk-filter-project');
+      const options = [...(select?.options || [])];
+      return {
+        project: select?.value || '',
+        label: options.find(option => option.value === select?.value)?.textContent || '',
+        tag: document.querySelector('#talk-list .talk-item .talk-project-tag')?.textContent || '',
+        summary: document.getElementById('talk-filter-summary')?.textContent || '',
+        broadValues: ['all', 'team-hub'].every(value => options.some(option => option.value === value))
+      };
+    });
+    check('Project filter gives custom tags named all and team-hub their own choices', freshBefore.projects.includes('custom:all') && freshBefore.projects.includes('custom:team-hub') && freshReservedAll.project === 'custom:all' && freshReservedAll.label === 'all' && freshReservedAll.tag === 'all' && freshReservedAll.summary === `Showing 1 of ${filterTotal} notes` && freshReservedTeamHub.project === 'custom:team-hub' && freshReservedTeamHub.label === 'team-hub' && freshReservedTeamHub.tag === 'team-hub' && freshReservedTeamHub.summary === `Showing 1 of ${filterTotal} notes` && freshReservedTeamHub.broadValues, JSON.stringify({ freshReservedAll, freshReservedTeamHub }));
 
     await freshPage.locator('#talk-filter-project').selectOption('workforce');
     const freshProjectCount = workforceFeedCount + workforceTaggedHubCount;
@@ -1952,7 +2041,7 @@ try {
       otherTagOlder: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-007"]')),
       tags: [...new Set([...document.querySelectorAll('#talk-list .talk-project-tag')].map(node => node.textContent))]
     }));
-    check('Project filter shows archived Team Hub notes tagged by project id and display name', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('special projects lab') && freshRequests.length > 0 && freshFilter.hubLoaded === hubNotesCount && !freshFilter.hubHasMore && freshFilter.taggedOlder && freshFilter.displayNameOlder && !freshFilter.untaggedOlder && !freshFilter.otherTagOlder && freshFilter.tags.length === 1 && freshFilter.tags[0] === 'Workforce Project' && freshFilter.summary === `Showing ${freshProjectCount} of ${filterTotal} notes` && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshFilter, freshProjectCount, freshErrors }));
+    check('Project filter shows archived Team Hub notes tagged by project id and display name', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshRequests.length > 0 && freshFilter.hubLoaded === hubNotesCount && !freshFilter.hubHasMore && freshFilter.taggedOlder && freshFilter.displayNameOlder && !freshFilter.untaggedOlder && !freshFilter.otherTagOlder && freshFilter.tags.length === 1 && freshFilter.tags[0] === 'Workforce Project' && freshFilter.summary === `Showing ${freshProjectCount} of ${filterTotal} notes` && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshFilter, freshProjectCount, freshErrors }));
     await freshContext.close();
   }
 
@@ -1966,7 +2055,7 @@ try {
     const countsTotal = (Number(taggedCounts.untagged) || 0) + (Array.isArray(taggedCounts.tags) ? taggedCounts.tags.reduce((sum, item) => sum + (Number(item.count) || 0), 0) : 0);
     const workTagCount = taggedHub.notes.filter(note => String(note.project || '').toLowerCase() === 'workforce').length;
     const perfTagCount = taggedHub.notes.filter(note => String(note.project || '').toLowerCase() === 'performance-review').length;
-    check('Team Hub notes accept an optional project tag and count tags by project', tagWorkPost.status === 201 && tagWorkPost.body.entry?.project === 'workforce' && tagPerfPost.body.entry?.project === 'performance-review' && tagPlainPost.status === 201 && !Object.prototype.hasOwnProperty.call(tagPlainPost.body.entry || {}, 'project') && countsTotal === taggedHub.noteCount && taggedCounts.untagged === taggedHub.notes.filter(note => !note.project).length && taggedCounts.tags?.some(item => item.tag === 'workforce' && item.count === workTagCount) && taggedCounts.tags?.some(item => item.tag === 'performance-review' && item.count === perfTagCount) && workTagCount >= 2 && perfTagCount >= 1, JSON.stringify({ entry: tagWorkPost.body.entry, counts: taggedCounts, noteCount: taggedHub.noteCount }));
+    check('Team Hub notes accept an optional project tag and count tags by project', tagWorkPost.status === 201 && tagWorkPost.body.entry?.project === 'workforce' && tagPerfPost.body.entry?.project === 'performance-review' && tagPlainPost.status === 201 && !Object.prototype.hasOwnProperty.call(tagPlainPost.body.entry || {}, 'project') && countsTotal === taggedHub.noteCount && taggedCounts.untagged === taggedHub.notes.filter(note => !note.project).length && taggedCounts.tags?.some(item => item.tag === 'workforce' && item.count === workTagCount) && taggedCounts.tags?.some(item => item.tag === 'performance-review' && item.count === perfTagCount) && taggedCounts.tags?.some(item => item.tag === 'Case Test Tag' && item.count === 2) && workTagCount >= 2 && perfTagCount >= 1, JSON.stringify({ entry: tagWorkPost.body.entry, counts: taggedCounts, noteCount: taggedHub.noteCount }));
     const taggedPage = await getJson(`${base}/api/team-hub/notes?limit=20`);
     check('Team Hub notes endpoint returns optional project tags', taggedPage.status === 200 && taggedPage.body.notes?.find(note => note.id === tagWorkPost.body.entry.id)?.project === 'workforce' && taggedPage.body.notes?.find(note => note.id === tagPerfPost.body.entry.id)?.project === 'performance-review' && taggedPage.body.notes?.some(note => note.id === tagPlainPost.body.entry.id && !note.project), JSON.stringify({ status: taggedPage.status, count: taggedPage.body?.notes?.length }));
 
@@ -2069,24 +2158,25 @@ try {
     }, { work: tagWorkPost.body.entry.id, perf: tagPerfPost.body.entry.id, plain: tagPlainPost.body.entry.id });
     check('All projects scope keeps every Team Hub project tag visible and labels tags', allView.hasWork && allView.hasPerf && allView.hasPlain && allView.workTag === 'Workforce Project' && allView.perfTag === 'Performance Review Portal' && allView.plainHasTag === false && allView.summary === `${allExpectedTotal} notes`, JSON.stringify({ allView, allExpectedTotal }));
 
-    await page.locator('#talk-filter-project').selectOption('special projects lab');
+    await page.locator('#talk-filter-project').selectOption('custom:special projects lab');
+    await page.locator('#talk-filter-sender').selectOption('archive chat');
+    await page.locator('.talk-type[data-talk-type="chat"]').click();
+    await page.locator('#talk-search').fill('Archived chat note 12');
     await page.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 1 && document.querySelector('#talk-list .talk-item')?.dataset.messageId === 'hub:hub-archive-012' && document.getElementById('talk-filter-summary')?.textContent === `Showing 1 of ${expected} notes`, allExpectedTotal, { timeout: 8000 });
-    const customTagFilter = await page.evaluate(() => {
+    const combinedCustomFilters = await page.evaluate(() => {
       const item = document.querySelector('#talk-list .talk-item');
-      const select = document.getElementById('talk-filter-project');
       return {
         id: item?.dataset.messageId || '',
         text: item?.querySelector('.talk-text')?.textContent || '',
         tag: item?.querySelector('.talk-project-tag')?.textContent || '',
-        app: item?.dataset.app || '',
         summary: document.getElementById('talk-filter-summary')?.textContent || '',
-        project: select?.value || '',
-        label: [...(select?.options || [])].find(option => option.value === select?.value)?.textContent || '',
-        projects: [...(select?.options || [])].map(option => option.value),
-        untaggedVisible: [...document.querySelectorAll('#talk-list .talk-item')].some(node => node.dataset.app === 'team-hub' && !node.querySelector('.talk-project-tag'))
+        project: document.getElementById('talk-filter-project')?.value || '',
+        sender: document.getElementById('talk-filter-sender')?.value || '',
+        pressed: [...document.querySelectorAll('.talk-type')].filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.talkType),
+        search: document.getElementById('talk-search')?.value || ''
       };
     });
-    check('Project filter lists and filters custom Team Hub tags', customTagFilter.id === 'hub:hub-archive-012' && customTagFilter.text.includes('Archived chat note 12 for full Table talk history.') && customTagFilter.tag === 'Special Projects Lab' && customTagFilter.app === 'team-hub' && customTagFilter.summary === `Showing 1 of ${allExpectedTotal} notes` && customTagFilter.project === 'special projects lab' && customTagFilter.label === 'Special Projects Lab' && customTagFilter.projects.includes('special projects lab') && customTagFilter.projects.includes('team-hub') && !customTagFilter.untaggedVisible, JSON.stringify(customTagFilter));
+    check('Custom Team Hub tag, sender, note type and search filters combine', combinedCustomFilters.id === 'hub:hub-archive-012' && combinedCustomFilters.text === 'Archived chat note 12 for full Table talk history.' && combinedCustomFilters.tag === 'Special Projects Lab' && combinedCustomFilters.summary === `Showing 1 of ${allExpectedTotal} notes` && combinedCustomFilters.project === 'custom:special projects lab' && combinedCustomFilters.sender === 'archive chat' && combinedCustomFilters.pressed.length === 1 && combinedCustomFilters.pressed[0] === 'chat' && combinedCustomFilters.search === 'Archived chat note 12', JSON.stringify(combinedCustomFilters));
 
     await page.locator('.app-switch[data-app="workforce"]').click();
     await page.waitForFunction(() => window.RoundTable?.state?.appId === 'workforce' && document.getElementById('talk-filter-clear')?.hidden === true && document.getElementById('talk-filter-project')?.value === 'all', null, { timeout: 8000 });
