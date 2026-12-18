@@ -39,13 +39,6 @@
     'recent-email': ['filter-emailed-7d'],
     intro: ['filter-has-intro']
   };
-  var FILTER_IDS = [
-    'filter-multilist', 'filter-followup', 'filter-no-followup', 'filter-nonotes',
-    'filter-hasnotes', 'filter-norecent', 'filter-sent-only', 'filter-hidesent',
-    'filter-noemails', 'filter-emailed-7d', 'filter-has-intro', 'filter-florida',
-    'filter-massachusetts', 'filter-mgrnotes'
-  ];
-
   function updateQuickViewUI(active) {
     $all('.crm-qv').forEach(function (button) {
       var on = button.getAttribute('data-crm-view') === active;
@@ -54,22 +47,81 @@
     });
   }
 
+  var GALLERY_FILTER_SELECTOR = '.filter-action-chk, #filter-bar-container input[type="checkbox"], #filter-mgrnotes';
+
+  // One owner for "is a gallery filter on": checkboxes plus the search box.
+  function checkedGalleryFilters() {
+    var boxes = $all(GALLERY_FILTER_SELECTOR).filter(function (box) { return box.checked; });
+    return {
+      ids: boxes.filter(function (box) { return !box.classList.contains('filter-action-chk'); }).map(function (box) { return box.id; }),
+      action: boxes.some(function (box) { return box.classList.contains('filter-action-chk'); })
+    };
+  }
+
+  function galleryFilterState() {
+    var search = document.getElementById('search-bar');
+    var query = search ? clean(search.value) : '';
+    var checked = checkedGalleryFilters();
+    var pills = checked.ids.length > 0 || checked.action;
+    return { active: !!query || pills, searchOnly: !!query && !pills, checked: checked };
+  }
+
   function syncQuickViewFromFilters() {
-    var checked = FILTER_IDS.filter(function (id) {
-      var box = document.getElementById(id);
-      return box && box.checked;
-    });
-    var actionChecked = $all('.filter-action-chk').some(function (box) { return box.checked; });
+    var checked = galleryFilterState().checked;
     var active = '';
-    if (!checked.length && !actionChecked) {
+    if (!checked.ids.length && !checked.action) {
       active = 'all';
-    } else if (!actionChecked) {
+    } else if (!checked.action && checked.ids.length) {
       Object.keys(QUICK_VIEWS).forEach(function (view) {
         var ids = QUICK_VIEWS[view];
-        if (ids && ids.length === checked.length && ids.every(function (id) { return checked.indexOf(id) >= 0; })) active = view;
+        if (ids && ids.length === checked.ids.length && ids.every(function (id) { return checked.ids.indexOf(id) >= 0; })) active = view;
       });
     }
     updateQuickViewUI(active);
+  }
+
+  function buildEmptyState(total, searchOnly) {
+    var wrap = document.createElement('div');
+    wrap.className = 'crm-empty-state';
+    wrap.setAttribute('role', 'status');
+    var countText = total > 0 ? 'None of the ' + total + ' accounts match. ' : '';
+    wrap.innerHTML =
+      '<i class="fas fa-filter" aria-hidden="true"></i>' +
+      '<strong>' + (searchOnly ? 'No accounts match this search' : 'No accounts match these filters') + '</strong>' +
+      '<span>' + countText + (searchOnly ? 'Try a company, contact or account number.' : 'Clear the filters to see the full list again.') + '</span>' +
+      '<button type="button" class="crm-empty-clear">' + (searchOnly ? 'Clear search' : 'Clear filters') + '</button>';
+    return wrap;
+  }
+
+  // The host prints "(0 of 0 visible)" and a bare "No records found." when a filter hides every
+  // account, and "(30 of 36 visible)" when more matches exist than the 30-card page. Replace that
+  // with the full picture (shown / matching / total) and a way back when nothing matches.
+  function fixGalleryEmptyState() {
+    var list = document.getElementById('record-gallery-list');
+    if (!list) return;
+    if (/Records not loaded/i.test(list.textContent || '')) return;
+    var countEl = document.getElementById('gallery-visible-count');
+    var filter = galleryFilterState();
+    var hasCards = !!list.querySelector('.gallery-item');
+    var total = parseInt(clean(textOf('#stat-total')).replace(/[^\d]/g, ''), 10);
+    if (isNaN(total)) total = 0;
+    if (filter.active && !hasCards) {
+      if (!list.querySelector('.crm-empty-state')) {
+        list.innerHTML = '';
+        list.appendChild(buildEmptyState(total, filter.searchOnly));
+      }
+      if (countEl) setText(countEl, total > 0 ? '(0 matching of ' + total + ' accounts)' : '(0 matching)');
+      return;
+    }
+    if (filter.active && hasCards && countEl && total > 0) {
+      var match = clean(countEl.textContent).match(/^\((\d+) of (\d+) visible\)$/);
+      if (match) setText(countEl, '(' + match[1] + ' of ' + match[2] + ' matching \u00b7 ' + total + ' total)');
+    }
+  }
+
+  function refreshGalleryOutcome() {
+    syncQuickViewFromFilters();
+    fixGalleryEmptyState();
   }
 
   function applyQuickView(view) {
@@ -77,11 +129,7 @@
     if (view === 'all' && typeof window.clearAllFilters === 'function') {
       window.clearAllFilters();
     } else {
-      FILTER_IDS.forEach(function (id) {
-        var box = document.getElementById(id);
-        if (box) box.checked = false;
-      });
-      $all('.filter-action-chk').forEach(function (box) { box.checked = false; });
+      $all(GALLERY_FILTER_SELECTOR).forEach(function (box) { box.checked = false; });
       (QUICK_VIEWS[view] || []).forEach(function (id) {
         var box = document.getElementById(id);
         if (box) box.checked = true;
@@ -303,6 +351,16 @@
     var button = document.getElementById('crm-tools-btn');
     var panel = document.getElementById('topbar-utility-controls');
     if (!button || !panel) return;
+    button.setAttribute('aria-haspopup', 'dialog');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Tools');
+    function closeTools(returnFocus) {
+      document.body.classList.remove('crm-tools-open');
+      button.setAttribute('aria-expanded', 'false');
+      if (returnFocus) button.focus();
+    }
+    if (button.dataset.crmToolsBound === '1') return;
+    button.dataset.crmToolsBound = '1';
     button.addEventListener('click', function (event) {
       event.stopPropagation();
       var open = document.body.classList.toggle('crm-tools-open');
@@ -312,19 +370,210 @@
         var width = Math.min(330, window.innerWidth - 24);
         panel.style.setProperty('left', Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)) + 'px', 'important');
         panel.style.setProperty('top', Math.round(rect.bottom + 8) + 'px', 'important');
+        var first = panel.querySelector('input:not([disabled]), button:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        if (first) setTimeout(function () { if (document.body.classList.contains('crm-tools-open')) first.focus(); }, 0);
       }
     });
     document.addEventListener('click', function (event) {
       if (!document.body.classList.contains('crm-tools-open')) return;
       if (panel.contains(event.target) || button.contains(event.target)) return;
-      document.body.classList.remove('crm-tools-open');
-      button.setAttribute('aria-expanded', 'false');
+      closeTools(false);
     });
     document.addEventListener('keydown', function (event) {
       if (event.key !== 'Escape' || !document.body.classList.contains('crm-tools-open')) return;
-      document.body.classList.remove('crm-tools-open');
-      button.setAttribute('aria-expanded', 'false');
-      button.focus();
+      closeTools(true);
+    });
+  }
+
+  var themeSwitchTimer = null;
+
+  // Mirrors the CSS rule body[data-theme]:not([data-theme="modern"]): every non-modern theme is dark.
+  function isDarkTheme() {
+    var theme = clean(document.body.getAttribute('data-theme')).toLowerCase();
+    return document.body.hasAttribute('data-theme') && theme !== 'modern';
+  }
+
+  function syncThemeButton() {
+    var button = document.getElementById('theme-toggle-btn');
+    if (!button) return;
+    var dark = isDarkTheme();
+    button.setAttribute('aria-pressed', String(dark));
+    button.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+    button.title = dark ? 'Switch to light theme' : 'Switch to dark theme';
+    var icon = button.querySelector('i');
+    if (icon) {
+      var next = dark ? 'fas fa-sun' : 'fas fa-moon';
+      if (icon.className !== next) icon.className = next;
+    }
+  }
+
+  function makeMemoryStore() {
+    var data = {};
+    var store = {
+      getItem: function (key) { key = String(key); return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null; },
+      setItem: function (key, value) { data[String(key)] = String(value); },
+      removeItem: function (key) { delete data[String(key)]; },
+      clear: function () { data = {}; },
+      key: function (index) { var keys = Object.keys(data); return index >= 0 && index < keys.length ? keys[index] : null; }
+    };
+    Object.defineProperty(store, 'length', { get: function () { return Object.keys(data).length; } });
+    return store;
+  }
+
+  // If the browser blocks storage (private mode, full quota, locked-down iframe), the host init
+  // reads and writes localStorage without guards and stops before the records load. Add an
+  // in-memory fallback to the Storage methods so the workspace still opens; data lasts until
+  // the tab closes. Reads and writes that the browser allows still use the native storage.
+  function installStorageFallback() {
+    if (window.__crmStorageFallback) return;
+    window.__crmStorageFallback = true;
+    var proto = window.Storage && window.Storage.prototype;
+    if (proto && !proto.__crmStoragePatched) {
+      try {
+        var nativeGet = proto.getItem, nativeSet = proto.setItem, nativeRemove = proto.removeItem, nativeClear = proto.clear;
+        var memories = typeof WeakMap === 'function' ? new WeakMap() : null;
+        var memoryFor = function (store) {
+          if (!memories || !store || typeof store !== 'object') return null;
+          var mem = memories.get(store);
+          if (!mem) { mem = makeMemoryStore(); memories.set(store, mem); }
+          return mem;
+        };
+        var existingMemory = function (store) { return memories && store && typeof store === 'object' ? memories.get(store) || null : null; };
+        proto.getItem = function (key) {
+          var value = null;
+          try { value = nativeGet.call(this, key); } catch (error) { /* fall through to memory */ }
+          if (value !== null && value !== undefined) return value;
+          var mem = memoryFor(this);
+          return mem ? mem.getItem(key) : null;
+        };
+        proto.setItem = function (key, value) {
+          try { return nativeSet.call(this, key, value); }
+          catch (error) { var mem = memoryFor(this); if (mem) mem.setItem(key, value); }
+        };
+        proto.removeItem = function (key) {
+          try { nativeRemove.call(this, key); } catch (error) { /* blocked: clean the memory copy below */ }
+          var mem = existingMemory(this);
+          if (mem) mem.removeItem(key);
+        };
+        proto.clear = function () {
+          try { nativeClear.call(this); } catch (error) { /* blocked: clean the memory copy below */ }
+          var mem = existingMemory(this);
+          if (mem) mem.clear();
+        };
+        proto.__crmStoragePatched = true;
+      } catch (error) { /* Storage.prototype is locked; the getter fallback below still runs */ }
+    }
+    // Some locked-down frames throw on the window.localStorage getter itself; swap in a memory store.
+    ['localStorage', 'sessionStorage'].forEach(function (kind) {
+      try { window[kind].getItem('__crm_storage_probe__'); return; }
+      catch (error) { /* the getter throws: fall through */ }
+      var shim = makeMemoryStore();
+      try {
+        Object.defineProperty(window, kind, { configurable: true, get: function () { return shim; } });
+      } catch (error) { /* keep the native store if it cannot be replaced */ }
+    });
+  }
+
+  // Wraps the host theme APIs. Must run before the host DOMContentLoaded init: if browser
+  // storage is blocked, the native loadSavedTheme throws and stops the rest of host setup.
+  function wrapThemeStorage() {
+    try {
+      if (typeof window.loadSavedTheme === 'function' && !window.loadSavedTheme.__crmThemeSafe) {
+        var nativeLoadSavedTheme = window.loadSavedTheme;
+        var safeLoadSavedTheme = function () {
+          try {
+            return nativeLoadSavedTheme.apply(this, arguments);
+          } catch (error) {
+            if (!document.body.hasAttribute('data-theme')) document.body.setAttribute('data-theme', 'modern');
+          } finally {
+            syncThemeButton();
+          }
+        };
+        safeLoadSavedTheme.__crmThemeSafe = true;
+        window.loadSavedTheme = safeLoadSavedTheme;
+      }
+      if (typeof window.toggleThemeMode === 'function' && !window.toggleThemeMode.__crmThemeWrapped) {
+        var nativeToggleThemeMode = window.toggleThemeMode;
+        var wrappedToggleThemeMode = function () {
+          var current = clean(document.body.getAttribute('data-theme')).toLowerCase();
+          // The host toggle only knows midnight <-> modern; any other dark theme goes straight to light.
+          if (isDarkTheme() && current !== 'midnight') {
+            document.body.setAttribute('data-theme', 'modern');
+            try { localStorage.setItem('daytona_user_theme', 'modern'); } catch (error) { /* storage can be blocked */ }
+            syncThemeButton();
+            return;
+          }
+          try {
+            return nativeToggleThemeMode.apply(this, arguments);
+          } catch (error) {
+            // Storage can block the saved preference after the theme flips; keep the flip and sync below.
+          } finally {
+            syncThemeButton();
+          }
+        };
+        wrappedToggleThemeMode.__crmThemeWrapped = true;
+        window.toggleThemeMode = wrappedToggleThemeMode;
+      }
+    } catch (error) { /* host theme APIs are locked; native behavior stays */ }
+    syncThemeButton();
+  }
+
+  function bindThemeToggle() {
+    var button = document.getElementById('theme-toggle-btn');
+    if (button && button.dataset.crmThemeBound !== '1') {
+      button.dataset.crmThemeBound = '1';
+      button.addEventListener('click', function () {
+        document.documentElement.classList.add('crm-theme-switching');
+        if (themeSwitchTimer) clearTimeout(themeSwitchTimer);
+        themeSwitchTimer = setTimeout(function () {
+          document.documentElement.classList.remove('crm-theme-switching');
+        }, 220);
+        setTimeout(syncThemeButton, 0);
+      });
+    }
+    wrapThemeStorage();
+  }
+
+  function setFiltersOpen(open) {
+    document.body.classList.toggle('crm-filters-open', !!open);
+    var toggle = document.getElementById('crm-filter-toggle');
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(!!open));
+      toggle.textContent = open ? 'Hide filters' : 'All filters';
+    }
+  }
+
+  function ensureHeaderLayout(host) {
+    var first = host.querySelector(':scope > div:first-child');
+    var toolbar = $('.crm-toolbar', host);
+    var metrics = document.getElementById('crm-metrics');
+    if (!metrics) {
+      metrics = document.createElement('div');
+      metrics.id = 'crm-metrics';
+      metrics.className = 'crm-metrics';
+      metrics.setAttribute('aria-label', 'Account metrics');
+      host.insertBefore(metrics, toolbar || null);
+    }
+    if (first) {
+      $all(':scope > .stats-pill', first).forEach(function (pill) {
+        if (pill.parentElement !== metrics) metrics.appendChild(pill);
+      });
+    }
+    var strip = document.getElementById('header-stats-strip');
+    if (strip && strip.parentElement !== metrics) metrics.appendChild(strip);
+    var session = document.getElementById('header-session-area');
+    var themeButton = document.getElementById('theme-toggle-btn');
+    if (session && themeButton && themeButton.parentElement !== session) {
+      themeButton.classList.add('crm-theme-btn');
+      var reportButton = session.querySelector('button[onclick="window.reportIssue()"]');
+      if (reportButton) session.insertBefore(themeButton, reportButton);
+      else session.insertBefore(themeButton, session.firstChild);
+    }
+    var brand = $('.crm-brand', host);
+    var quick = document.getElementById('crm-quickviews');
+    var popover = document.getElementById('topbar-utility-controls');
+    [brand, quick, metrics, session, toolbar, popover].forEach(function (node) {
+      if (node) host.appendChild(node);
     });
   }
 
@@ -354,27 +603,74 @@
           '<button type="button" class="crm-qv" data-crm-view="intro" aria-pressed="false">Intros</button>' +
         '</div>' +
         '<button type="button" class="crm-filter-toggle" id="crm-filter-toggle" aria-expanded="false">All filters</button>';
-      toolbar.appendChild(bar);
+      host.insertBefore(bar, toolbar);
       if (filterBar) toolbar.appendChild(filterBar);
       $all('.crm-qv', bar).forEach(function (button) {
         button.addEventListener('click', function () { applyQuickView(button.getAttribute('data-crm-view')); });
       });
-      var toggle = $('#crm-filter-toggle', bar);
-      if (toggle) {
-        toggle.addEventListener('click', function () {
-          var open = document.body.classList.toggle('crm-filters-open');
-          toggle.setAttribute('aria-expanded', String(open));
-          toggle.textContent = open ? 'Hide filters' : 'All filters';
+      var tabsWrap = $('.crm-qv-tabs', bar);
+      if (tabsWrap) {
+        tabsWrap.addEventListener('focusin', function (event) {
+          var focused = event.target && event.target.closest ? event.target.closest('.crm-qv') : null;
+          if (focused && focused.scrollIntoView) focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         });
+      }
+      var toggle = $('#crm-filter-toggle', bar);
+      if (toggle && filterBar) {
+        var resetButton = $('#filter-reset-toolbar-btn', filterBar);
+        if (resetButton) {
+          filterBar.insertBefore(toggle, resetButton);
+          resetButton.setAttribute('aria-label', 'Reset filters');
+        } else {
+          filterBar.appendChild(toggle);
+        }
       }
     }
 
     if (filterBar && filterBar.parentElement !== toolbar) toolbar.appendChild(filterBar);
 
+    var filtersToggle = document.getElementById('crm-filter-toggle');
+    if (filtersToggle && filtersToggle.dataset.crmFilterBound !== '1') {
+      filtersToggle.dataset.crmFilterBound = '1';
+      filtersToggle.addEventListener('click', function () {
+        setFiltersOpen(!document.body.classList.contains('crm-filters-open'));
+      });
+    }
+
     var firstPill = document.getElementById('filter-multilist');
     if (firstPill) {
       var group = firstPill.closest('div');
       if (group) group.classList.add('crm-advanced-filters');
+    }
+    var advancedGroup = document.querySelector('.crm-advanced-filters');
+    if (advancedGroup && advancedGroup.dataset.crmFiltersBound !== '1') {
+      advancedGroup.dataset.crmFiltersBound = '1';
+      advancedGroup.addEventListener('change', function () {
+        if (window.innerWidth <= 560) {
+          setFiltersOpen(false);
+          if (filtersToggle) filtersToggle.focus();
+        }
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape' || !document.body.classList.contains('crm-filters-open')) return;
+        if (event.target && advancedGroup.contains(event.target)) {
+          setFiltersOpen(false);
+          if (filtersToggle) filtersToggle.focus();
+        }
+      });
+    }
+
+    if (filterBar && filterBar.dataset.crmResetBound !== '1') {
+      filterBar.dataset.crmResetBound = '1';
+      filterBar.addEventListener('click', function (event) {
+        if (event.target && event.target.closest && event.target.closest('#filter-reset-toolbar-btn, #clear-filters-btn')) setFiltersOpen(false);
+      });
+    }
+
+    var introsList = document.getElementById('new-intros-list');
+    if (introsList && !introsList.hasAttribute('tabindex')) {
+      introsList.setAttribute('tabindex', '0');
+      introsList.setAttribute('aria-label', 'New intros list');
     }
 
     var profile = document.getElementById('profile-column');
@@ -410,11 +706,18 @@
     var historyLabel = document.querySelector('.history-title-line .text-xs');
     if (historyLabel && /History Feed/i.test(historyLabel.textContent || '')) historyLabel.textContent = 'Activity timeline';
     var search = document.getElementById('search-bar');
-    if (search) search.setAttribute('placeholder', 'Search accounts, contacts, account no... (/');
+    if (search) {
+      search.setAttribute('placeholder', 'Search accounts, contacts, account no...');
+      search.setAttribute('aria-label', 'Search accounts, contacts, or account number');
+    }
+
+    ensureHeaderLayout(host);
+    bindThemeToggle();
   }
 
   function bindEvents() {
     installBrandGuards();
+    bindThemeToggle();
     bindStepActions();
     bindToolsMenu();
     bindClick('#crm-save-btn', function () {
@@ -440,11 +743,21 @@
       if (typeof original !== 'function' || original.__crmFilterWrapped) return;
       var wrapped = function () {
         var result = original.apply(this, arguments);
-        syncQuickViewFromFilters();
+        refreshGalleryOutcome();
         return result;
       };
       wrapped.__crmFilterWrapped = true;
       window[name] = wrapped;
+    });
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest || !target.closest('.crm-empty-clear')) return;
+      setFiltersOpen(false);
+      if (typeof window.clearAllFilters === 'function') window.clearAllFilters();
+      // The wrapped clearAllFilters already refreshes; refresh here only if the host API was missing.
+      if (!window.clearAllFilters || !window.clearAllFilters.__crmFilterWrapped) refreshGalleryOutcome();
+      var search = document.getElementById('search-bar');
+      if (search) search.focus();
     });
     document.addEventListener('change', function (event) {
       var target = event.target;
@@ -482,18 +795,22 @@
     decorate();
     bindEvents();
     installBrandGuards();
-    syncQuickViewFromFilters();
+    refreshGalleryOutcome();
     scheduleSync();
     setInterval(function () {
       var main = document.getElementById('main-app-container');
       if (main && getComputedStyle(main).display !== 'none') {
         scheduleSync();
-        syncQuickViewFromFilters();
+        refreshGalleryOutcome();
+        syncThemeButton();
       }
     }, 900);
     document.documentElement.setAttribute('data-crm-ready', 'true');
   }
 
+  // Install the storage guards during parsing, before the host DOMContentLoaded handler runs.
+  try { installStorageFallback(); } catch (error) { /* keep native storage */ }
+  try { wrapThemeStorage(); } catch (error) { /* keep native theme APIs */ }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();
 })();

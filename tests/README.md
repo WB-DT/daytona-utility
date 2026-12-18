@@ -20,6 +20,14 @@ node tools/check-local-apps.mjs
 
 Result: **57 passed** (1.3 m). The Local App Shelf checks passed 65 of 65.
 
+Daytona CRM top bar and theme work (`REDACTED.html`, same day):
+
+```
+npx playwright test tests/redacted-crm.spec.js --reporter=line
+```
+
+Result: **6 passed** (1.3 m; 1.2-1.3 m across runs); `--repeat-each=2` gave **12 passed** (1.3 m). The Local App Shelf checks passed 65 of 65 after the change. The spec covers the theme toggle, dark Resume modal, compact header at 1440/1024/390/320 (idle and with an active quick view), Tools popover labels and keyboard flow, the All filters overlay, a 24-width sweep, axe-core light/dark with the New Intros dialog, Tools popover and All filters overlay open, the zero-match gallery empty state with Clear filters/search (light and dark, `role="status"`), the Follow-ups count before and after load-more (`30 of 36` then `36 of 36 matching · 41 total`), Clear filters closing the open overlay, workspace widths 390/760/768/900/901/1024/1200/1279/1280px (in the stacked range the card grows to fit both panels, the middle column scrolls with the account header pinned at the top and the workspace footer reachable, and the expand toggle works there too), all seven host dark themes with axe, and blocked browser storage in four contexts (`daytona_*` keys throw, every `setItem` throws, every storage access and getter throws, and a locked non-writable `Storage.prototype` where the window storage getters are swapped for memory stores). Screenshots are in `test-results/top-secret/playwright/` (`workspace-390.png`, `workspace-1024.png`, `empty-filter-light.png`, `empty-filter-dark.png` are new) and the round-table before/after pair is in `test-results/top-secret/roundtable/screenshots/`.
+
 The 57-test run leaves out `tests/roundtable-live.spec.js` and `tests/act-hide-logistics.spec.js`. `tests/roundtable-live.spec.js` currently fails on its `#bubble-name` check (it sees `Buffy` where it expects `Newbie`).
 
 `tests/performance-review-portal.spec.js` passed 11 of 11 tests on its own (33 of 33 with `--repeat-each=3`). `tests/act-hide-logistics.spec.js` passed 2 of 2 tests on its own.
@@ -123,6 +131,7 @@ PR_BASE=http://127.0.0.1:4414 npx playwright test tests/performance-review-porta
 | `tests/docx-parse.spec.js` | 2 | 4413 | Sample and generated `.docx` files show paragraphs, tables, comments, and tracked changes. |
 | `tests/manager-console.spec.js` | 6 | 4431 | Scoped queue, deep link, note save, 390 px layout, notification toast, error toast and reload, stale cache guards, account switch during slow or finished save. |
 | `tests/performance-review-portal.spec.js` | 11 | 4414 | Setup validation, focus and future hire date; review type panels and EOQ wording; rating labels and persistence; KPI validation, aggregation and manual rows; Reset KPI rows keeps a manual KPI row; tools menu; drafts; demo review; 390/320 px mobile; light theme contrast. |
+| `tests/redacted-crm.spec.js` | 6 | 4440 | Daytona CRM redacted local copy: theme toggle, keyboard and reload persistence; dark Resume modal; compact top bar at 1440/1024/390/320 idle and with an active quick view, plus a 24-width sweep; Tools popover labels and keyboard flow; All filters overlay and Reset; axe-core WCAG A/AA light and dark with the New Intros dialog, Tools popover and All filters overlay open; zero-match filter/search empty state with Clear filters/search, Follow-ups count before and after load-more, Clear filters closing the open overlay; workspace at 390/760/768/900/901/1024/1200/1279/1280px (stacked panels full height in a growing card, scrolling middle column, pinned account header, reachable footer, expand toggle); all seven host dark themes pass axe; blocked browser storage (daytona keys throw, every setItem throws, every storage access and getter throws, locked non-writable Storage.prototype with memory-store getter swap). |
 | `tests/reporting-suite.spec.js` | 1 | 4440 | Reporting Suite local app: 8 pages, filters, login view, 5-minute refresh label and clean field names. |
 | `tests/roundtable-live.spec.js` | 1 | Own | Six agents report live updates and tracker graphics refresh in an isolated temp copy. |
 | `tests/workforce.spec.js` | 13 | Own | Workforce app coverage; see the next section. |
