@@ -28,7 +28,14 @@ const FIRST_LOOKBACK_MS = 30 * 60 * 1000;
 const MAX_LOOKBACK_MS = 60 * 60 * 1000;
 const SESSION_FRESH_MS = 5 * 60 * 1000;
 const MAX_SEEN = 600;
-const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'test-results-pw', '.cloud-attachments', '.freebuff', 'pbi-agent-skills', '__pycache__']);
+const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'test-results-pw', '.cloud-attachments', '.freebuff', 'pbi-agent-skills', '__pycache__', '.cache', '.pytest_cache', 'playwright-report']);
+const TEST_OUTPUT_PREFIXES = ['test-results/', 'tests/', 'guide/', 'release/daytona-utility-main/tests/'];
+const TEST_NOISE_EXTENSIONS = /\.(png|jpe?g|webp|gif|webm|mp4|mov|log|trace|har|pyc)$/i;
+const GENERATED_TEST_DIRS = /^test-results\/(?:a11y|act-hide-logistics|act-package-smoke|audit(?:-[^/]*)?|circular|cls(?:-[^/]*)?|cwv(?:-[^/]*)?|docx-[^/]*|evals(?:-[^/]*)?|package-split|pbi-suite|perf(?:-[^/]*)?|profile(?:-[^/]*)?|security|visual|zip-smoke)(?:\/|$)/i;
+const BROWSER_OUTPUT_FILES = new Set([
+  '.last-run.json', 'axe-details.json', 'build-info.json', 'cwv.json', 'demo-result.json', 'docx-crosscheck.json',
+  'playwright-result.json', 'portal-load.json', 'probe.json', 'report.json', 'trace.json', 'walkthrough.json'
+]);
 const APP_NAMES = {
   'act-managers': 'ACT + Manager Console',
   'workforce': 'Workforce',
@@ -117,28 +124,30 @@ const AREA_RULES = [
   ['TOP SECRET', ['release/redacted/', 'test-results/top-secret/', 'tools/build_redacted', 'tools/redacted_']],
   ['Performance Review Portal', [
     'test-results/performance-review/', 'test-results/zip-smoke/', 'release/packages/performancereviewportal',
-    'release/packages/manifest', 'release/daytona-utility-main/performancereview',
-    'release/daytona-utility-main/performance-review', 'release/daytona-utility-main/index.html',
-    'tests/performance-review', 'tools/check-performance-reporting', 'tools/check_portal_package_smoke',
-    'guide/performance-review/'
+    'release/packages/performancereview', 'release/daytona-utility-main/performancereview',
+    'release/daytona-utility-main/performance-review', 'release/daytona-utility-main/demo-review',
+    'release/daytona-utility-main/index.html', 'tests/performance-review', 'tools/check-performance-reporting',
+    'tools/check_portal_package_smoke', 'tools/build_demo_review', 'tools/check_demo_review', 'guide/performance-review/'
   ]],
   ['ACT + Manager Console', [
     'test-results/act-managers/', 'release/daytona-utility-main/actprerelease', 'release/daytona-utility-main/act.html',
     'release/daytona-utility-main/managers console', 'release/daytona-utility-main/act-integration/',
     'release/daytona-utility-main/assets/', 'release/daytona-utility-main/modules/',
-    'release/daytona-utility-main/tests/', 'tests/act', 'tests/manager', 'tools/act-', 'tools/manager-', 'guide/manager/'
+    'release/daytona-utility-main/tests/', 'release/packages/actprerelease', 'release/packages/managersconsole',
+    'tests/act', 'tests/manager', 'tools/act-', 'tools/manager-', 'guide/manager/'
   ]],
   ['Team Hub + round table', [
     'agent-roundtable.html', 'tools/team-hub.mjs', 'tools/agent-roundtable-server.mjs',
     'tools/check-roundtable.mjs', 'tools/watch-fix-requests.mjs', 'tools/roundtable', 'tests/roundtable',
-    'test-results/team-hub/project-tracking.md'
+    'tools/check-watch-team-progress', 'tools/watch-team-progress', 'test-results/team-hub/'
   ]],
   ['Local shelf', ['local-apps.html', 'tools/local_apps_server', 'tools/check-local-apps', 'tools/local_auth_bypass']],
-  ['Action Tracker', ['action-tracker-pbi/', 'action-tracker-live/', 'release/action-tracker/', 'test-results/action-tracker/', 'tests/action-tracker']],
+  ['Action Tracker', ['action-tracker-pbi/', 'action-tracker-live/', 'action-tracker-live.zip', 'release/action-tracker/', 'test-results/action-tracker/', 'tests/action-tracker']],
   ['Reporting Suite', ['release/reporting-suite/', 'test-results/reporting-suite/', 'tests/reporting-suite']],
   ['Workforce', ['release/daytona-utility-main/workforce', 'test-results/workforce/', 'tests/workforce']],
   ['Release packages', ['release/packages/', 'tools/package_', 'tools/check_package']],
-  ['Guides + skills', ['.agents/skills/', 'guide/', 'guide.json', 'tools/guide', 'tools/finish_guide', 'tools/check_app_skills.py']]
+  ['Guides + skills', ['.agents/skills/', 'guide/', 'guide.json', 'tools/guide', 'tools/finish_guide', 'tools/check_app_skills.py']],
+  ['Docs and reports', ['tests/readme.md']]
 ];
 
 function classify(rel) {
@@ -156,14 +165,23 @@ function classify(rel) {
 
 function skipDir(rel) {
   if (rel === 'test-results/team-hub/roundtable') return true;
-  return SKIP_DIR_NAMES.has(rel.split('/').pop());
+  const low = rel.toLowerCase();
+  return SKIP_DIR_NAMES.has(low.split('/').pop()) || GENERATED_TEST_DIRS.test(low);
 }
 
 function skipFile(rel) {
-  if (rel === 'tools/watch-team-progress.mjs') return true;
-  if (rel.startsWith('test-results/team-hub/roundtable/')) return true;
-  if (/^test-results\/[^/]+\/roundtable\/live-log\.jsonl$/.test(rel)) return true;
-  return false;
+  const low = rel.toLowerCase();
+  if (low === 'tools/watch-team-progress.mjs') return true;
+  if (low.startsWith('test-results/team-hub/roundtable/')) return true;
+  if (/^test-results\/[^/]+\/roundtable\/live-log\.jsonl$/.test(low)) return true;
+  const segments = low.split('/');
+  if (segments.some(segment => SKIP_DIR_NAMES.has(segment)) || GENERATED_TEST_DIRS.test(low)) return true;
+  if (!TEST_OUTPUT_PREFIXES.some(prefix => low.startsWith(prefix))) return false;
+  // Ignore test screenshots, videos, logs, traces, archives and browser reports.
+  if (TEST_NOISE_EXTENSIONS.test(low)) return true;
+  if (/^test-results\/[^/]+\/final-agents\/.*\.json$/.test(low)) return true;
+  if ((low.startsWith('test-results/') || low.startsWith('tests/')) && /\.(zip|html)$/.test(low)) return true;
+  return BROWSER_OUTPUT_FILES.has(segments[segments.length - 1]);
 }
 
 function scanFiles() {
@@ -206,7 +224,8 @@ function diffFiles(previous, current, sinceMs) {
     if (!before || before[0] !== value[0] || before[1] !== value[1]) changed.push(rel);
   }
   for (const rel of Object.keys(previous)) {
-    if (!(rel in current)) changed.push(rel);
+    // Ignore old noise paths left in a saved state from before filtering was added.
+    if (!(rel in current) && !skipFile(rel)) changed.push(rel);
   }
   return changed;
 }

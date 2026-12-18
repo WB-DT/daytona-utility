@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Repeatable local checks for the progress watcher commands: start, duplicate start,
-// status, stop, double stop, stale lock cleanup, and lock PID safety.
+// status, stop, double stop, stale lock cleanup, lock PID safety, and update filtering.
 // Runs against an isolated temporary copy so the live watcher is not touched.
 // Run from any folder: node tools/check-watch-team-progress.mjs
 import { spawn, spawnSync } from 'node:child_process';
@@ -108,6 +108,32 @@ try {
     copyFileSync(join(ROOT, 'tools', rel), join(tempTools, rel));
   }
 
+  // Fixture files: real source changes grouped by project, plus test noise that must be ignored.
+  const fixtureReal = [
+    'release/daytona-utility-main/ACTPrerelease.html',
+    'tests/performance-review-portal.spec.js',
+    'test-results/performance-review/FINAL-10-REPORT.md',
+    'test-results/performance-review/roundtable/tracker.json',
+    'test-results/team-hub/PROJECT-TRACKING.md'
+  ];
+  const fixtureNoise = [
+    'test-results/action-tracker/demo/01-executive-summary.png',
+    'test-results/reporting-suite/playwright-result.json',
+    'test-results/reporting-suite/trace.zip',
+    'test-results/zip-smoke/index.html',
+    'test-results/a11y/act-axe.md',
+    'test-results/evals/evals.md',
+    'test-results/workforce/final-agents/mobile/mobile-check.json',
+    'test-results/pbi-suite/extract/suite-data-summary.json',
+    'test-results/visual/act-flow-direct.png',
+    'test-results/docx-demo.png',
+    'tests/.cache/sync-warns-and-resets-KPI-rows.png'
+  ];
+  for (const rel of [...fixtureReal, ...fixtureNoise]) {
+    mkdirSync(dirname(join(tempRoot, rel)), { recursive: true });
+    writeFileSync(join(tempRoot, rel), 'fixture\n', 'utf8');
+  }
+
   // 1. Start in the background.
   const start = runCli(['start']);
   const lockAfterStart = readJson(lockPath, null);
@@ -122,6 +148,31 @@ try {
   check('start posts the first update and saves state', firstCycleDone && feedCount() === 1, JSON.stringify({ firstCycleDone, feedCount: feedCount() }));
   const sessionsAfterStart = readJson(sessionsPath, { sessions: [] });
   check('start marks the watcher session active', (sessionsAfterStart.sessions || []).some(session => session.id === 'buffy-watch' && session.status === 'active'), JSON.stringify(sessionsAfterStart.sessions || []));
+  const firstNoteText = String(readJson(feedPath, { messages: [] })?.messages?.[0]?.text || '');
+  const noiseNames = fixtureNoise.map(rel => rel.split('/').pop());
+  check('first update ignores test screenshots, browser output and generated reports', noiseNames.every(name => !firstNoteText.includes(name)), firstNoteText);
+  const expectedGroups = [
+    ['ACTPrerelease.html', 'ACT + Manager Console'],
+    ['performance-review-portal.spec.js', 'Performance Review Portal']
+  ];
+  check(
+    'first update groups real changes by project',
+    expectedGroups.every(([file, group]) => firstNoteText.includes(file) && firstNoteText.includes(group)) &&
+      firstNoteText.includes('Team Hub + round table'),
+    firstNoteText
+  );
+  const stateFileKeys = Object.keys(readJson(statePath, null)?.files || {});
+  check(
+    'watcher state skips test noise files',
+    fixtureNoise.every(rel => !stateFileKeys.includes(rel)) &&
+      !stateFileKeys.includes('test-results/team-hub/roundtable/progress-watch.json'),
+    JSON.stringify(fixtureNoise.filter(rel => stateFileKeys.includes(rel)))
+  );
+  check(
+    'watcher state keeps real docs and roundtable files',
+    fixtureReal.every(rel => stateFileKeys.includes(rel)),
+    JSON.stringify(fixtureReal.filter(rel => !stateFileKeys.includes(rel)))
+  );
 
   // 2. Status while running.
   const status = runCli(['status']);
@@ -184,7 +235,39 @@ try {
   const stopAfterStale = runCli(['stop']);
   check('stop cleans up the restarted watcher', stopAfterStale.status === 0 && !existsSync(lockPath) && !isAlive(secondPid), JSON.stringify({ stdout: stopAfterStale.stdout, alive: isAlive(secondPid) }));
 
-  // 7. A lock that points to another live process must not be killed.
+  // 7. Old noise paths saved in state before filtering must not appear as removed files.
+  const oldNoisePaths = [
+    'test-results/action-tracker/demo/old-shot.png',
+    'test-results/evals/old-result.json',
+    'tests/.cache/old-cache.png'
+  ];
+  const stateBeforeOldNoise = readJson(statePath, null);
+  if (stateBeforeOldNoise) {
+    stateBeforeOldNoise.files = stateBeforeOldNoise.files || {};
+    for (const rel of oldNoisePaths) stateBeforeOldNoise.files[rel] = [Date.now(), 12];
+    stateBeforeOldNoise.lastRunAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    writeFileSync(statePath, `${JSON.stringify(stateBeforeOldNoise)}\n`, 'utf8');
+  }
+  const startAfterOldNoise = runCli(['start']);
+  const thirdPid = Number(readJson(lockPath, null)?.pid);
+  trackPid(pidFromOutput(startAfterOldNoise.stdout));
+  trackPid(thirdPid);
+  const oldNoiseCycleDone = await waitFor(() => feedCount() >= 2, 10000);
+  const oldNoiseNote = String(readJson(feedPath, { messages: [] })?.messages?.[0]?.text || '');
+  const stateAfterOldNoise = Object.keys(readJson(statePath, null)?.files || {});
+  check(
+    'old ignored files in saved state are not reported as changes',
+    startAfterOldNoise.status === 0 &&
+      oldNoiseCycleDone &&
+      !oldNoiseNote.includes('Other work') &&
+      oldNoisePaths.map(rel => rel.split('/').pop()).every(name => !oldNoiseNote.includes(name)) &&
+      oldNoisePaths.every(rel => !stateAfterOldNoise.includes(rel)),
+    JSON.stringify({ stdout: startAfterOldNoise.stdout, oldNoiseCycleDone, oldNoiseNote, stateAfterOldNoise })
+  );
+  const stopAfterOldNoise = runCli(['stop']);
+  check('stop cleans up the old-noise test watcher', stopAfterOldNoise.status === 0 && !existsSync(lockPath) && !isAlive(thirdPid), JSON.stringify({ stdout: stopAfterOldNoise.stdout, alive: isAlive(thirdPid) }));
+
+  // 8. A lock that points to another live process must not be killed.
   dummy = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
   await waitFor(() => isAlive(dummy.pid), 3000);
   writeLock(dummy.pid);
