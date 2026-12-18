@@ -484,21 +484,48 @@
         if (app) app.style.display = 'block';
       } catch (_) {}
     };
+    window.addEventListener('saved-review-restored', () => {
+      if (window.__demoReviewLoader?.state?.active) {
+        window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'local-shelf' } }));
+      }
+    }, true);
+    let demoLoading = false;
+    let demoRetries = 0;
+    const loadDemo = () => {
+      if (window.__demoReviewLoader?.state?.active) return true;
+      if (typeof window.loadDemoReviewV527 !== 'function') return false;
+      if (demoLoading) return true;
+      demoLoading = true;
+      try {
+        Promise.resolve(window.loadDemoReviewV527())
+          .catch(() => {})
+          .then(() => {
+            demoLoading = false;
+            if (!window.__demoReviewLoader?.state?.active && demoRetries < 1) {
+              demoRetries += 1;
+              setTimeout(loadDemo, 250);
+            }
+          });
+      } catch (_) {
+        demoLoading = false;
+        return false;
+      }
+      return true;
+    };
     const startPortal = () => {
       openPortal();
       let attempts = 0;
       const timer = setInterval(() => {
         attempts += 1;
         openPortal();
-        if (attempts >= 40) clearInterval(timer);
+        if (loadDemo() || attempts >= 40) clearInterval(timer);
       }, 250);
-      setTimeout(() => clearInterval(timer), 12000);
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startPortal, { once: true });
     else startPortal();
     window.addEventListener('load', () => {
       openPortal();
-      setTimeout(() => { openPortal(); }, 600);
+      setTimeout(() => { openPortal(); loadDemo(); }, 600);
     }, { once: true });
   }
 })();

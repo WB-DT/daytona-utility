@@ -11,15 +11,14 @@ import hashlib
 import json
 import os
 import re
+import sys
 import uuid
-from datetime import date, datetime, timedelta
-from email.utils import parsedate_to_datetime
+from datetime import date, timedelta
 from pathlib import Path
 
-SRC = Path(
-    ".cloud-attachments/"
-    "ddd828081a97a5b2023fec127e5e9e6585a15962b38d5575378aa2bd438a604d.txt"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mock_data_source import find_export, table_rows  # noqa: E402
+
 OUT = Path("mock-data.json")
 REP = os.environ.get("MOCK_REP", "Test Rep")
 TODAY = date.today()
@@ -88,37 +87,20 @@ REP_FIELD = {
 }
 
 
-def cells(line: str) -> list[str]:
-    parts = re.split(r"(?<!\\)\|", line.strip())
-    return [p.strip().replace("\\|", "|") for p in parts[1:-1]]
-
-
-text = SRC.read_text(encoding="utf-8", errors="replace")
-lines = [ln for ln in text.splitlines() if ln.startswith("|")]
-if len(lines) < 3:
+export_header, export_rows = table_rows(find_export())
+if not export_header or not export_rows:
     raise SystemExit("no table found in the export")
 
-header = cells(lines[0])
-index = {name: i for i, name in enumerate(header)}
+index = {name: i for i, name in enumerate(export_header)}
 rows = []
-for line in lines[1:]:
-    if set(line.strip()) <= set("|-: "):
-        continue
-    values = cells(line)
-    if len(values) < len(header):
+for values in export_rows:
+    if len(values) < len(export_header):
         continue
     rows.append({name: values[i] for name, i in index.items()})
 
 
 def col(row: dict, name: str) -> str:
     return (row.get(name) or "").strip()
-
-
-def iso(value: str) -> str:
-    try:
-        return parsedate_to_datetime(value).date().isoformat()
-    except (TypeError, ValueError):
-        return ""
 
 
 by_account: dict[str, dict] = {}
@@ -302,7 +284,6 @@ for entity, count in SPLIT:
                 f"Note: {note_text}"
             )
         action = col(row, "cr714_action") or "No Action"
-        message = col(row, "cr714_actionmessage")[:300]
         followup = day(14) if action not in ("No Action", "") else ""
         important = len(accounts) % 7 == 0
         manager_note = "Watch the renewal date." if len(accounts) % 5 == 0 else ""

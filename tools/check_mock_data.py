@@ -2,21 +2,21 @@
 
 import json
 import re
+import sys
 from pathlib import Path
 
-SRC = Path(
-    ".cloud-attachments/"
-    "ddd828081a97a5b2023fec127e5e9e6585a15962b38d5575378aa2bd438a604d.txt"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mock_data_source import find_export, table_rows  # noqa: E402
+
 OUT = Path("mock-data.json")
 SPEC = json.loads(Path("tools/act-fields.json").read_text(encoding="utf-8"))
 FIELDS = SPEC["fields"]
 REP_FIELD = SPEC["repField"]
 GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-data = json.loads(OUT.read_text(encoding="utf-8"))
 blob = OUT.read_text(encoding="utf-8")
-text = SRC.read_text(encoding="utf-8", errors="replace")
+data = json.loads(blob)
+export_header, export_rows = table_rows(find_export())
 problems = []
 
 rep = data["meta"]["rep"]
@@ -60,23 +60,19 @@ for row in data["cr714_dt_act_fctbls"]["value"]:
 
 # Real values from the export that must not appear in the output.
 def column(name):
-    lines = [ln for ln in text.splitlines() if ln.startswith("|")]
-    header = [c.strip() for c in re.split(r"(?<!\\)\|", lines[0].strip())[1:-1]]
-    i = header.index(name)
-    values = set()
-    for line in lines[1:]:
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
-        if len(cells) == len(header) and cells[i]:
-            values.add(cells[i])
-    return values
+    if name not in export_header:
+        return set()
+    i = export_header.index(name)
+    return {row[i] for row in export_rows if len(row) == len(export_header) and row[i]}
 
+blob_lower = blob.lower()
 leaks = []
 for field in ("cr714_companyname", "cr714_d365accountname", "cr714_contactname"):
     for value in column(field):
         if len(value) > 3 and value in blob:
             leaks.append((field, value))
 for value in column("cr714_primaryemail"):
-    if "@" in value and value.lower() in blob.lower():
+    if "@" in value and value.lower() in blob_lower:
         leaks.append(("email", value))
 for value in column("cr714_accountnumber"):
     if value and value in blob:

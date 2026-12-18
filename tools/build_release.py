@@ -34,6 +34,7 @@ FILES = {
     Path("tools/director_round.mjs"): "tools/director_round.mjs",
     Path("tools/make_mock_data.py"): "tools/make_mock_data.py",
     Path("tools/check_mock_data.py"): "tools/check_mock_data.py",
+    Path("tools/mock_data_source.py"): "tools/mock_data_source.py",
 }
 
 FORBIDDEN = ("node_modules", ".env", "session.json", ".git", "test-results/", "real-data")
