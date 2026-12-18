@@ -930,3 +930,170 @@ test("Redacted CRM: blocked browser storage still opens and keeps the theme in s
   expect(locked.errors).toEqual([]);
   await locked.context.close();
 });
+
+test("Redacted CRM: Competitor menu stays attached, shows every option and does not dirty an unchanged record", async ({ page, browser }) => {
+  test.setTimeout(150000);
+  const errors = [];
+  await stubExternals(page, errors);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page);
+  await page.locator(".gallery-item").first().click();
+  await page.waitForFunction(() => document.getElementById("competitor-display")?.classList.contains("is-editable"));
+  const trigger = page.locator("#competitor-display");
+  const menu = page.locator("#competitor-dropdown");
+  await trigger.scrollIntoViewIfNeeded();
+  const cleanState = await page.evaluate(() => ({ manual: !!window.hasUnsavedChanges, dirty: typeof window.isDirty === "function" ? window.isDirty() : false }));
+  expect(cleanState).toEqual({ manual: false, dirty: false });
+
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.waitForFunction(() => document.getElementById("competitor-dropdown")?.dataset.dropDirection === "up");
+  const desktop = await page.evaluate(() => {
+    const d = document.getElementById("competitor-display").getBoundingClientRect();
+    const dd = document.getElementById("competitor-dropdown");
+    const m = dd.getBoundingClientRect();
+    const options = [...dd.querySelectorAll(".custom-dropdown-item")];
+    const done = dd.querySelector("button");
+    const br = done.getBoundingClientRect();
+    return {
+      gap: Math.round(d.top - m.bottom),
+      menuBottom: Math.round(m.bottom), triggerTop: Math.round(d.top),
+      menuLeft: Math.round(m.left), menuRight: Math.round(m.right), triggerLeft: Math.round(d.left), triggerRight: Math.round(d.right),
+      options: options.length,
+      allOptionsVisible: options.every(el => { const r = el.getBoundingClientRect(); return r.top >= m.top - 1 && r.bottom <= m.bottom + 1; }),
+      doneVisible: br.top >= m.top - 1 && br.bottom <= m.bottom + 1,
+      scrolls: dd.scrollHeight > dd.clientHeight + 1,
+      insideViewport: m.left >= 0 && m.right <= innerWidth && m.top >= 0 && m.bottom <= innerHeight
+    };
+  });
+  expect(desktop.gap, "menu sits just above the field").toBeGreaterThanOrEqual(4);
+  expect(desktop.gap).toBeLessThanOrEqual(6);
+  expect(desktop.menuBottom).toBeLessThan(desktop.triggerTop);
+  expect(Math.abs(desktop.menuLeft - desktop.triggerLeft)).toBeLessThanOrEqual(1);
+  expect(Math.abs(desktop.menuRight - desktop.triggerRight)).toBeLessThanOrEqual(1);
+  expect(desktop.options).toBe(11);
+  expect(desktop.allOptionsVisible).toBe(true);
+  expect(desktop.doneVisible).toBe(true);
+  expect(desktop.scrolls).toBe(false);
+  expect(desktop.insideViewport).toBe(true);
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+  // Closing with Done after no change keeps the record clean.
+  await menu.getByRole("button", { name: "Done" }).click();
+  await expect(menu).toBeHidden();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => ({ manual: !!window.hasUnsavedChanges, dirty: window.isDirty?.() }))).toEqual(cleanState);
+
+  // Activating Done with Enter closes the menu and returns focus to the field.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await menu.getByRole("button", { name: "Done" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(await page.evaluate(() => ({ manual: !!window.hasUnsavedChanges, dirty: window.isDirty?.() }))).toEqual(cleanState);
+
+  // Keyboard: Tab enters the menu, Escape closes it and returns focus to the field.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".comp-chk").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => ({ manual: !!window.hasUnsavedChanges, dirty: window.isDirty?.() }))).toEqual(cleanState);
+
+  // Selecting a value and typing an Other value updates the field, label and dirty state.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await menu.locator('.comp-chk[value="Amazon"]').check();
+  await expect(trigger).toHaveText("Amazon");
+  await expect(trigger).toHaveAttribute("aria-label", "Amazon");
+  expect(await page.evaluate(() => !!window.hasUnsavedChanges)).toBe(true);
+  await expect(page.locator("#comp-chk-other")).toHaveAccessibleName("Other");
+  await page.locator("#comp-chk-other").check();
+  await expect(page.locator("#comp-other-text")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const dd = document.getElementById("competitor-dropdown");
+    const m = dd.getBoundingClientRect();
+    const b = dd.querySelector("button").getBoundingClientRect();
+    const d = document.getElementById("competitor-display").getBoundingClientRect();
+    return Math.round(d.top - m.bottom) >= 4 && Math.round(d.top - m.bottom) <= 6 && b.bottom <= m.bottom + 1;
+  })).toBe(true);
+  await page.locator("#comp-other-text").fill("Acme");
+  await expect(trigger).toHaveText("Amazon, Acme");
+  await menu.getByRole("button", { name: "Done" }).click();
+  await expect(menu).toBeHidden();
+
+  // Dark theme uses the dark menu tokens and keeps the menu attached.
+  await page.locator("#theme-toggle-btn").click();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "midnight");
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.waitForFunction(() => document.getElementById("competitor-dropdown")?.dataset.dropDirection === "up");
+  const dark = await page.evaluate(() => {
+    const d = document.getElementById("competitor-display").getBoundingClientRect();
+    const dd = document.getElementById("competitor-dropdown");
+    const m = dd.getBoundingClientRect();
+    const item = getComputedStyle(dd.querySelector(".custom-dropdown-item"));
+    return { gap: Math.round(d.top - m.bottom), bg: getComputedStyle(dd).backgroundColor, ink: item.color };
+  });
+  expect(dark.gap).toBeGreaterThanOrEqual(4);
+  expect(dark.gap).toBeLessThanOrEqual(6);
+  expect(luminance(dark.bg)).toBeLessThan(0.08);
+  expect(luminance(dark.ink)).toBeGreaterThan(0.6);
+  await page.keyboard.press("Escape");
+
+  // A resize that moves the trigger off-screen closes the menu instead of leaving it floating.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await expect(menu).toBeHidden();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  expect(errors).toEqual([]);
+
+  // Phone: the menu fits the viewport, shows every option without a cut-off Done button,
+  // and reveals the Other input plus Done after Other is checked.
+  const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const phone = await phoneCtx.newPage();
+  const phoneErrors = [];
+  await stubExternals(phone, phoneErrors);
+  await openApp(phone);
+  await phone.locator(".gallery-item").first().click();
+  await phone.waitForFunction(() => document.getElementById("competitor-display")?.classList.contains("is-editable"));
+  await phone.locator("#competitor-display").scrollIntoViewIfNeeded();
+  await phone.locator("#competitor-display").click();
+  await phone.waitForFunction(() => document.getElementById("competitor-dropdown")?.dataset.dropDirection);
+  const mobile = await phone.evaluate(() => {
+    const d = document.getElementById("competitor-display").getBoundingClientRect();
+    const dd = document.getElementById("competitor-dropdown");
+    const m = dd.getBoundingClientRect();
+    const options = [...dd.querySelectorAll(".custom-dropdown-item")];
+    return {
+      gap: Math.round(d.top - m.bottom),
+      allOptionsVisible: options.every(el => { const r = el.getBoundingClientRect(); return r.top >= m.top - 1 && r.bottom <= m.bottom + 1; }),
+      scrolls: dd.scrollHeight > dd.clientHeight + 1,
+      insideViewport: m.left >= 0 && m.right <= innerWidth && m.top >= 0 && m.bottom <= innerHeight,
+      doneHidden: getComputedStyle(dd.querySelector("button")).display === "none"
+    };
+  });
+  expect(mobile.gap).toBeGreaterThanOrEqual(4);
+  expect(mobile.gap).toBeLessThanOrEqual(6);
+  expect(mobile.allOptionsVisible).toBe(true);
+  expect(mobile.scrolls).toBe(false);
+  expect(mobile.insideViewport).toBe(true);
+  expect(mobile.doneHidden).toBe(true);
+  await phone.locator("#comp-chk-other").check();
+  await expect(phone.locator("#comp-other-text")).toBeVisible();
+  await expect.poll(() => phone.evaluate(() => {
+    const dd = document.getElementById("competitor-dropdown");
+    const m = dd.getBoundingClientRect();
+    const input = document.getElementById("comp-other-text").getBoundingClientRect();
+    const done = dd.querySelector("button").getBoundingClientRect();
+    return input.top >= m.top && input.bottom <= m.bottom + 1 && done.top >= m.top && done.bottom <= m.bottom + 1;
+  })).toBe(true);
+  expect(phoneErrors).toEqual([]);
+  await phoneCtx.close();
+});
