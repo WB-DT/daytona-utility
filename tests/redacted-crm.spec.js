@@ -726,6 +726,25 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
   await phone.evaluate(() => { document.querySelector(".card.workspace").scrollIntoView({ block: "start" }); });
   await phone.waitForTimeout(250);
   await shot(phone, OUT_DIR, "workspace-390.png");
+  // At 320px with an account open the footer buttons still fit their labels inside the card.
+  await phone.setViewportSize({ width: 320, height: 568 });
+  await phone.waitForTimeout(300);
+  const narrow = await phone.evaluate(() => {
+    const ws = document.querySelector(".card.workspace").getBoundingClientRect();
+    const footer = document.getElementById("workspace-controls-footer").getBoundingClientRect();
+    const buttons = Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary"));
+    return {
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      footerBottom: footer.bottom,
+      wsBottom: ws.bottom,
+      clipped: buttons.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.id || b.textContent.trim()),
+      heights: buttons.map(b => Math.round(b.getBoundingClientRect().height))
+    };
+  });
+  expect(narrow.overflow, "320px page overflow").toBeLessThanOrEqual(0);
+  expect(narrow.clipped, "320px footer button labels fit").toEqual([]);
+  expect(narrow.heights, "320px footer button height").toEqual([34, 34, 34]);
+  expect(narrow.footerBottom, "320px footer inside card").toBeLessThanOrEqual(narrow.wsBottom + 1);
   // Stacking starts at 760px; from 768px the two columns return with no overflow.
   await phone.setViewportSize({ width: 760, height: 844 });
   await phone.waitForTimeout(250);
@@ -813,12 +832,27 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
   expect(phoneErrors).toEqual([]);
   await phoneCtx.close();
 
-  // Desktop: every non-modern host theme shares the dark tokens and passes axe.
+  // Desktop: with an account open, every non-modern host theme shares the dark tokens and passes axe.
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errors = [];
   await stubExternals(page, errors);
   await openApp(page);
+  await page.locator(".gallery-item").first().click();
+  await page.waitForTimeout(700);
+  const middle = await page.evaluate(() => {
+    const quick = Array.from(document.querySelectorAll("#quick-action-grid .quick-action-btn"));
+    const tileTargets = Array.from(document.querySelectorAll("#contact-sticky-header .grid.grid-cols-4 > div:not(.hidden) > label, #contact-sticky-header .grid.grid-cols-4 > div:not(.hidden) > input"));
+    const footerBtns = Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary"));
+    return {
+      quickClipped: quick.filter(b => b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1).map(b => b.textContent.trim()),
+      smallTiles: tileTargets.filter(el => el.getBoundingClientRect().height < 24).length,
+      footerHeights: [...new Set(footerBtns.map(b => Math.round(b.getBoundingClientRect().height)))]
+    };
+  });
+  expect(middle.quickClipped, "quick-action labels are not clipped").toEqual([]);
+  expect(middle.smallTiles, "contact tile targets are at least 24px").toBe(0);
+  expect(middle.footerHeights, "footer buttons share one height").toEqual([34]);
   await loadAxe(page);
   for (const theme of ["midnight", "oled", "matt", "gatsby", "ocean", "forest", "sunset"]) {
     const result = await page.evaluate(async (name) => {

@@ -699,6 +699,9 @@
       profile.insertBefore(flow, profile.firstChild);
     }
 
+    var expandBtn = document.querySelector('#left-workspace-panel button[onclick*="expandLeftWorkspace"]');
+    if (expandBtn && !expandBtn.hasAttribute('aria-label')) expandBtn.setAttribute('aria-label', 'Toggle note box full width');
+
     var galleryLabel = document.querySelector('#gallery-normal-content > .flex span');
     if (galleryLabel && galleryLabel.firstChild && /Account List/i.test(galleryLabel.firstChild.nodeValue || '')) {
       galleryLabel.firstChild.nodeValue = galleryLabel.firstChild.nodeValue.replace(/Account List/i, 'Accounts');
