@@ -425,23 +425,43 @@ test.describe("Performance Review Portal", () => {
     await clickControl(page, "#btn-refresh-page3-preview");
     await expect.poll(() => page.evaluate(() => document.body.innerText.includes("Review preview refreshed.")), { timeout: 5000 }).toBe(true);
 
-    // Checkboxes toggle on and off. Use an in-page click so the toast dock cannot cover the input.
-    for (const id of ["#ack-checkbox", "#include-login-report", "#include-avaya-report"]) {
-      const checked = () => page.locator(id).isChecked();
-      const before = await checked();
-      await clickControl(page, id);
-      await expect.poll(checked, { timeout: 5000 }).toBe(!before);
-      await clickControl(page, id);
-      await expect.poll(checked, { timeout: 5000 }).toBe(before);
-    }
+    // Page 3 shows the live review document, hides the old dashboard, and keeps the KPI editor usable.
+    await expect.poll(() => page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      const host = document.querySelector("#page3-connected-kpi-host #page2-sbs-grid");
+      return {
+        pages: doc ? doc.querySelectorAll(".prd-sheet").length : 0,
+        docVisible: Boolean(doc && doc.getClientRects().length > 0),
+        docData: Boolean(doc && /Inbound|Outbound|Avery|Employee/.test(doc.innerText)),
+        oldShellHidden: getComputedStyle(document.getElementById("page3-stable-shell")).display === "none",
+        oldControlsHidden: getComputedStyle(document.getElementById("page3-report-controls")).display === "none",
+        kpiHostVisible: Boolean(host && host.getClientRects().length > 0),
+      };
+    }), { timeout: 8000 }).toEqual({
+      pages: 2,
+      docVisible: true,
+      docData: true,
+      oldShellHidden: true,
+      oldControlsHidden: true,
+      kpiHostVisible: true,
+    });
+
+    // A KPI edit on Page 3 updates the live review document.
+    const edited = await page.evaluate(async () => {
+      const row = [...document.querySelectorAll("#page3-connected-kpi-host #page2-sbs-grid tr[data-column-key]")]
+        .find((candidate) => (candidate.querySelector(".sbs-kpi-label-input")?.value || "").trim() && candidate.querySelector(".sbs-current-value"));
+      if (!row) return false;
+      const input = row.querySelector(".sbs-current-value");
+      input.value = "777";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return Boolean(document.querySelector("#page3-actual-review-document")?.innerText.includes("777"));
+    });
+    expect(edited).toBe(true);
 
     // Export button exists and is enabled.
     expect(await page.locator("#btn-export-review-docx").isEnabled()).toBe(true);
-
-    // Report filter and clear buttons accept input.
-    await page.locator("#page3-filter-avaya").fill("nothing-matches");
-    await clickControl(page, '[data-clear-report="avaya"]');
-    expect(await page.locator("#page3-filter-avaya").inputValue()).toBe("");
 
     // Back to Step 2 returns focus to the overall rating.
     await clickControl(page, "#btn-back-to-panel2");
@@ -847,6 +867,126 @@ test.describe("Performance Review Portal", () => {
       expect(item.missing, item.sel).toBe(false);
       expect(item.ratio, item.sel).toBeGreaterThanOrEqual(4.5);
     }
+    expect(errors).toEqual([]);
+  });
+
+  test("Page 3 print and DOCX export keep the review after the dashboard is hidden", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const rating = await page.evaluate(() => {
+      const select = document.getElementById("eom-overall-rating");
+      return [...select.options].find((o) => o.value)?.value || "";
+    });
+    expect(rating).not.toBe("");
+    await page.locator("#eom-overall-rating").selectOption(rating);
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => {
+      const panel3 = document.getElementById("panel-3");
+      return Boolean(panel3 && panel3.getClientRects().length > 0);
+    }), { timeout: 15000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
+    }), { timeout: 8000 }).toBe(2);
+
+    // Edit a Page 3 KPI value so print and export must show live data.
+    const edited = await page.evaluate(async () => {
+      const row = [...document.querySelectorAll("#page3-connected-kpi-host #page2-sbs-grid tr[data-column-key]")]
+        .find((candidate) => (candidate.querySelector(".sbs-kpi-label-input")?.value || "").trim() && candidate.querySelector(".sbs-current-value"));
+      if (!row) return false;
+      const input = row.querySelector(".sbs-current-value");
+      input.value = "777";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return Boolean(document.querySelector("#page3-actual-review-document")?.innerText.includes("777"));
+    });
+    expect(edited).toBe(true);
+
+    // Print view shows the live review document, not the hidden old shell.
+    await page.emulateMedia({ media: "print" });
+    const printState = await page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      const shell = document.getElementById("page3-stable-shell");
+      const panel3 = document.getElementById("panel-3");
+      const main = document.getElementById("main-app");
+      const sheet = doc?.querySelector(".prd-sheet");
+      const text = doc?.innerText || "";
+      return {
+        docDisplay: doc ? getComputedStyle(doc).display : "missing",
+        docWidth: sheet ? sheet.getBoundingClientRect().width : 0,
+        shellDisplay: shell ? getComputedStyle(shell).display : "missing",
+        panel3Display: panel3 ? getComputedStyle(panel3).display : "missing",
+        mainDisplay: main ? getComputedStyle(main).display : "missing",
+        hasReview: /Performance Review/i.test(text) && /Employee and review details/i.test(text),
+        hasKpiValue: text.includes("777"),
+      };
+    });
+    expect(printState.docDisplay).toBe("block");
+    expect(printState.docWidth).toBeGreaterThan(200);
+    expect(printState.shellDisplay).toBe("none");
+    expect(printState.panel3Display).toBe("block");
+    expect(printState.mainDisplay).toBe("block");
+    expect(printState.hasReview).toBe(true);
+    expect(printState.hasKpiValue).toBe(true);
+    await page.emulateMedia({ media: "screen" });
+
+    // The Page 3 print action builds a print document from live data.
+    const printAction = await page.evaluate(async () => {
+      const calls = [];
+      window.print = () => { calls.push(Date.now()); };
+      const ok = window.legacyPreparePrintPreviewRemoved("DRAFT");
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const root = document.getElementById("standalone-eom-print-root");
+      const name = document.getElementById("employee-name");
+      const employee = name ? (name.selectedOptions?.[0]?.textContent || name.value || "").trim() : "";
+      const result = {
+        ok,
+        calls: calls.length,
+        active: document.body.classList.contains("standalone-eom-print-active"),
+        hasReview: /Performance Review/.test(root?.innerText || ""),
+        hasEmployee: Boolean(employee) && (root?.innerText || "").includes(employee),
+        textLength: (root?.innerText || "").length,
+      };
+      document.body.classList.remove("standalone-eom-print-active");
+      if (root) { root.innerHTML = ""; root.setAttribute("aria-hidden", "true"); }
+      return result;
+    });
+    expect(printAction.ok).toBe(true);
+    expect(printAction.calls).toBe(1);
+    expect(printAction.active).toBe(true);
+    expect(printAction.hasReview).toBe(true);
+    expect(printAction.hasEmployee).toBe(true);
+    expect(printAction.textLength).toBeGreaterThan(300);
+
+    // DOCX export still contains the review and the live KPI value.
+    const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
+    await clickControl(page, "#btn-export-review-docx");
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.docx$/i);
+    await expect.poll(() => page.evaluate(() => window.__reviewDocxBlob instanceof Blob && window.__reviewDocxBlob.size > 0), { timeout: 30000 }).toBe(true);
+    const docx = await page.evaluate(async () => {
+      const blob = window.__reviewDocxBlob;
+      if (!blob || !window.JSZip) return { text: "", size: 0 };
+      const zip = await window.JSZip.loadAsync(blob);
+      const file = zip.file("word/document.xml");
+      const xml = file ? await file.async("string") : "";
+      const text = xml.replace(/<[^>]+>/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'");
+      return { text, size: blob.size };
+    });
+    expect(docx.size).toBeGreaterThan(0);
+    expect(docx.text).toMatch(/PERFORMANCE ACTION PLAN/i);
+    expect(docx.text).toMatch(/Employee Signature/i);
+    expect(docx.text).toContain("777");
     expect(errors).toEqual([]);
   });
 });

@@ -11180,3 +11180,323 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   else ready();
 })();
 
+/* module: v528-page3-actual-review-document */
+(function () {
+  'use strict';
+  var HOST_ID = 'page3-actual-review-document';
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var RATING_SENTENCE = { EE: 'Exceeds expectations', ME: 'Meets expectations', BE: 'Below expectations' };
+  var renderTimer = 0;
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function raw(id) {
+    var el = document.getElementById(id);
+    return el ? String(el.value || '').trim() : '';
+  }
+
+  function selectedText(id) {
+    var el = document.getElementById(id);
+    if (!el) return '';
+    if (el.tagName === 'SELECT') {
+      if (!String(el.value || '').trim()) return '';
+      var option = el.options[el.selectedIndex];
+      var text = option ? String(option.textContent || '').trim() : '';
+      return text || String(el.value || '').trim();
+    }
+    return String(el.value || '').trim();
+  }
+
+  function cleanValue(value) {
+    var text = String(value == null ? '' : value).trim();
+    if (!text || /^[—–-]+$/.test(text) || /^select( rating)?$/i.test(text)) return '';
+    return text;
+  }
+
+  function prettyDate(value) {
+    var text = String(value || '').trim();
+    if (!text) return '—';
+    var match = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) {
+      var date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      if (!isNaN(date.getTime())) return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+    }
+    return text;
+  }
+
+  function previousPeriod(text) {
+    var match = String(text || '').trim().match(/^([A-Za-z]+)\s+(\d{4})$/);
+    if (!match) return 'Previous review';
+    var index = MONTHS.findIndex(function (name) { return name.toLowerCase() === match[1].toLowerCase(); });
+    if (index < 0) return 'Previous review';
+    var month = index === 0 ? 11 : index - 1;
+    var year = index === 0 ? Number(match[2]) - 1 : Number(match[2]);
+    return MONTHS[month] + ' ' + year;
+  }
+
+  function ratingCode(value) {
+    var text = String(value == null ? '' : value).trim().toLowerCase();
+    if (!text) return '';
+    if (/exceed|\bee\b|^green|↑|▲/.test(text)) return 'EE';
+    if (/below|\bbe\b|^red|↓|▼/.test(text)) return 'BE';
+    if (/meet|\bme\b|^yellow|→|▶/.test(text)) return 'ME';
+    return '';
+  }
+
+  function lowerIsBetter(label) {
+    var text = String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!text) return false;
+    return /\b(?:acw|after call work|talk time|handle time|wrap up time|break adherence|lunch adherence)\b/.test(text) || (/\b(?:avg|average)\b/.test(text) && /\b(?:break|lunch|personal)\b/.test(text));
+  }
+
+  function comparableNumber(value) {
+    var text = cleanValue(value).replace(/,/g, '');
+    if (!text) return null;
+    var times = text.match(/\d{1,3}:\d{2}(?::\d{2})?/g);
+    if (times && times.length) {
+      var parts = times[times.length - 1].split(':').map(Number);
+      return parts[0] * 3600 + parts[1] * 60 + (parts[2] || 0);
+    }
+    var numbers = text.match(/-?\d+(?:\.\d+)?/g);
+    return numbers && numbers.length ? Number(numbers[numbers.length - 1]) : null;
+  }
+
+  function trendFromValues(label, previous, current, rating) {
+    var prior = comparableNumber(previous);
+    var next = comparableNumber(current);
+    if (prior !== null && next !== null && Number.isFinite(prior) && Number.isFinite(next)) {
+      var tolerance = Math.max(Math.abs(prior), Math.abs(next), 1) * 0.0001;
+      if (Math.abs(next - prior) <= tolerance) return 'flat';
+      var improving = lowerIsBetter(label) ? next < prior : next > prior;
+      return improving ? 'up' : 'down';
+    }
+    return trendFromRating(rating);
+  }
+
+  function trendFromRating(code) {
+    if (code === 'EE') return 'up';
+    if (code === 'BE') return 'down';
+    return 'flat';
+  }
+
+  function controlValue(root, selector) {
+    var el = root.querySelector(selector);
+    if (!el) return '';
+    if ('value' in el) return String(el.value || '');
+    return String(el.textContent || '');
+  }
+
+  function kpiRows() {
+    var rows = [];
+    var seen = new Set();
+    document.querySelectorAll('#page2-sbs-grid tbody tr[data-column-key]').forEach(function (row) {
+      var key = row.dataset.columnKey || '';
+      if (!key || seen.has(key)) return;
+      var label = (controlValue(row, '.sbs-kpi-label-input') || controlValue(row, '.sbs-kpi-label')).trim();
+      if (!label) return;
+      var previous = cleanValue(controlValue(row, '.sbs-parsed-value-input') || controlValue(row, '.sbs-parsed-value'));
+      var current = cleanValue(controlValue(row, '.sbs-current-value'));
+      var previousRating = ratingCode(controlValue(row, '.sbs-parsed-rating') || row.querySelector('.sbs-parsed-rating')?.dataset?.rating || '');
+      var currentRating = ratingCode(controlValue(row, '.sbs-current-rating') || row.querySelector('.sbs-current-rating')?.dataset?.rating || '');
+      if (!previous && !current && !previousRating && !currentRating && /^optional\s+kpi\s+\d+/i.test(label)) return;
+      seen.add(key);
+      rows.push({ key: key, label: label, previous: previous, current: current, previousRating: previousRating, currentRating: currentRating });
+    });
+    return rows;
+  }
+
+  function narrativeCard(title, value) {
+    var lines = String(value || '').replace(/\r/g, '').split('\n').map(function (line) {
+      return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
+    }).filter(Boolean);
+    var body = lines.length ? '<ul>' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>' : '<p class="prd-empty">—</p>';
+    return '<article class="prd-qual-card"><h3>' + esc(title) + '</h3>' + body + '</article>';
+  }
+
+  function ratingChip(code) {
+    if (!code) return '<span class="prd-unrated">—</span>';
+    return '<span class="prd-rating prd-rating-' + code.toLowerCase() + '">' + code + '</span>';
+  }
+
+  function ratingBox(label, code) {
+    return '<div class="prd-rating-box"><span>' + esc(label) + '</span><strong>' + ratingChip(code) + ' ' + esc(code ? RATING_SENTENCE[code] : 'Not rated') + '</strong></div>';
+  }
+
+  function periodCard(title, period, rows, which) {
+    var heads = rows.map(function (row) { return '<th scope="col">' + esc(row.label) + '</th>'; }).join('');
+    var cells = rows.map(function (row) {
+      var value = which === 'previous' ? row.previous : row.current;
+      var rating = which === 'previous' ? row.previousRating : row.currentRating;
+      var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(row.label, row.previous, row.current, rating);
+      var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
+      return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
+    }).join('');
+    var body = rows.length ? '<div class="prd-table-scroll"><table class="prd-kpi-table"><caption>' + esc(title + ' — ' + period) + '</caption><thead><tr>' + heads + '</tr></thead><tbody><tr>' + cells + '</tr></tbody></table></div>' : '<p class="prd-empty">No KPI rows yet.</p>';
+    return '<div class="prd-period-card"><div class="prd-period-top"><span class="prd-period-label">' + esc(title) + '</span><strong>' + esc(period) + '</strong></div>' + body + '</div>';
+  }
+
+  function reportTable(containerId) {
+    var container = document.getElementById(containerId);
+    var table = container ? container.querySelector('table') : null;
+    if (!table) return '';
+    var hasRows = Array.from(table.querySelectorAll('tbody tr')).some(function (row) {
+      if (!row.cells || !row.cells.length) return false;
+      var text = String(row.textContent || '').replace(/\s+/g, ' ').trim();
+      return Boolean(text) && !/^no (matching )?(rows|data)/i.test(text);
+    });
+    if (!hasRows) return '';
+    var copy = table.cloneNode(true);
+    copy.removeAttribute('id');
+    copy.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
+    copy.querySelectorAll('input,button,select,textarea').forEach(function (el) { el.remove(); });
+    copy.classList.add('prd-report-table');
+    return '<div class="prd-table-scroll">' + copy.outerHTML + '</div>';
+  }
+
+  function collect() {
+    var typeValue = raw('review-type');
+    var typeLabel = selectedText('review-type') || 'Performance Review';
+    var name = selectedText('employee-name') || raw('employee-name');
+    var period = selectedText('review-period') || raw('review-period');
+    var rows = kpiRows();
+    var counts = { EE: 0, ME: 0, BE: 0 };
+    rows.forEach(function (row) { if (Object.prototype.hasOwnProperty.call(counts, row.currentRating)) counts[row.currentRating] += 1; });
+    var isExtended = Boolean(typeValue && typeValue !== 'eom' && typeValue !== 'eoq');
+    var lastMonthText = raw('eom-opportunities-last-month') || (typeof window.getOpportunitiesLastMonthV52518 === 'function' ? window.getOpportunitiesLastMonthV52518() : '');
+    return {
+      typeValue: typeValue,
+      typeLabel: typeLabel,
+      title: typeValue === 'eom' ? 'Inside Sales Rep End of Month & Performance Action Plan' : typeLabel + ' & Performance Action Plan',
+      name: name || '—',
+      jobTitle: raw('job-title') || '—',
+      department: raw('department') || '—',
+      manager: raw('manager-name') || '—',
+      supervisor: raw('supervisor-name'),
+      seniorManager: raw('sr-manager-name') || '—',
+      reviewer: raw('reviewer-name') || '—',
+      reviewDate: prettyDate(raw('review-date')),
+      period: period || '—',
+      rows: rows,
+      counts: counts,
+      overallRating: ratingCode(raw('eom-overall-rating')),
+      attendanceRating: ratingCode(raw('eom-attendance-rating')),
+      qualitative: isExtended ? [
+        { title: 'Reviewer comments', value: raw('ext-reviewer-comments') },
+        { title: 'Action plan', value: raw('ext-action-plan') },
+        { title: 'Employee voice', value: raw('ext-employee-voice') }
+      ] : [
+        { title: 'Opportunities last month', value: lastMonthText },
+        { title: 'Opportunities this month', value: raw('eom-opportunities-month') },
+        { title: 'Ongoing opportunities', value: raw('eom-opportunities-year') },
+        { title: 'SMART action plan', value: raw('eom-smart-plan') },
+        { title: 'Best practices & tips', value: raw('eom-best-practices') },
+        { title: 'EOM employee voice / commitment', value: raw('eom-employee-voice') }
+      ]
+    };
+  }
+
+  function pageFoot(data, page, total) {
+    return '<div class="prd-pagefoot"><span><strong>' + esc(data.name) + '</strong> · ' + esc(data.period) + '</span><span>Page ' + page + ' of ' + total + ' · Performance review record</span></div>';
+  }
+
+  function pageOneHtml(data, total) {
+    var managerLine = data.manager + (data.supervisor ? ' / ' + data.supervisor : '');
+    var legend = '<div class="prd-legend"><span>' + ratingChip('EE') + ' Exceeds expectations</span><span>' + ratingChip('ME') + ' Meets expectations</span><span>' + ratingChip('BE') + ' Below expectations</span><span>Trend: ↑ improving · → steady · ↓ needs attention</span></div>';
+    return '<section class="prd-sheet" id="page3-doc-page-1" aria-label="Review page 1">' +
+      '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Performance review record</div></div><div class="prd-doc-kind"><strong>' + esc(data.typeLabel) + '</strong>' + esc(data.period) + ' · Performance record</div></div>' +
+      '<h1 class="prd-title">' + esc(data.title) + '</h1>' +
+      '<p class="prd-deck">A concise record of performance, coaching and agreed next steps for ' + esc(data.name) + '.</p>' +
+      '<table class="prd-identity"><caption class="prd-sr-only">Employee and review details</caption><tbody>' +
+      '<tr><th scope="row">Agent name</th><td>' + esc(data.name) + '</td><th scope="row">Job title</th><td>' + esc(data.jobTitle) + '</td></tr>' +
+      '<tr><th scope="row">Department</th><td>' + esc(data.department) + '</td><th scope="row">Manager / supervisor</th><td>' + esc(managerLine) + '</td></tr>' +
+      '<tr><th scope="row">Senior manager</th><td>' + esc(data.seniorManager) + '</td><th scope="row">Reviewer</th><td>' + esc(data.reviewer) + '</td></tr>' +
+      '<tr><th scope="row">Review date</th><td>' + esc(data.reviewDate) + '</td><th scope="row">Review period</th><td>' + esc(data.period) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="prd-band"><span>01</span>Subject / driving factor: Productivity and Quality Performance Overview</div>' +
+      '<div class="prd-expect"><strong>Summary of expectations.</strong> This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.</div>' +
+      '<div class="prd-section-head"><h2>Performance scorecard</h2><p>Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.</p></div>' +
+      periodCard('Last month', previousPeriod(data.period), data.rows, 'previous') +
+      periodCard('This month', data.period, data.rows, 'current') +
+      legend +
+      '<div class="prd-summary-strip"><div><b>' + data.counts.EE + '</b><span>Exceeds</span></div><div><b>' + data.counts.ME + '</b><span>Meets</span></div><div><b>' + data.counts.BE + '</b><span>Below</span></div></div>' +
+      pageFoot(data, 1, total) +
+      '</section>';
+  }
+
+  function pageTwoHtml(data, total) {
+    return '<section class="prd-sheet" id="page3-doc-page-2" aria-label="Review page 2">' +
+      '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Coaching and sign-off record</div></div><div class="prd-doc-kind"><strong>Coaching record</strong>' + esc(data.name) + ' · ' + esc(data.period) + '</div></div>' +
+      '<h2 class="prd-sheet-title">Coaching, commitments and sign-off</h2>' +
+      '<p class="prd-deck">The actions below are the agreed focus for the next review cycle.</p>' +
+      '<div class="prd-section-head"><h2>Performance conversation</h2><p>Observed opportunities and the agreed action plan.</p></div>' +
+      '<div class="prd-qual-grid">' + data.qualitative.map(function (item) { return narrativeCard(item.title, item.value); }).join('') + '</div>' +
+      '<div class="prd-rating-block">' + ratingBox('Overall rating', data.overallRating) + ratingBox('Attendance rating', data.attendanceRating) + '</div>' +
+      '<div class="prd-statement"><strong>Statement of understanding.</strong> I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.</div>' +
+      '<table class="prd-sig-table"><caption class="prd-sr-only">Signature and date record</caption><tbody>' +
+      '<tr><th scope="row">Employee signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '<tr><th scope="row">Manager signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '<tr><th scope="row">Witness signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '</tbody></table>' +
+      pageFoot(data, 2, total) +
+      '</section>';
+  }
+
+  function pageThreeHtml(data, total) {
+    var login = reportTable('page3-login-report-v224');
+    var avaya = reportTable('page3-avaya-report-v224');
+    if (!login && !avaya) return '';
+    return '<section class="prd-sheet" id="page3-doc-page-3" aria-label="Review page 3">' +
+      '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Supporting reports</div></div><div class="prd-doc-kind"><strong>Reporting data</strong>' + esc(data.name) + ' · ' + esc(data.period) + '</div></div>' +
+      '<h2 class="prd-sheet-title">Supporting reports</h2>' +
+      '<p class="prd-deck">Reporting data for the selected employee and review period.</p>' +
+      (login ? '<div class="prd-report-section"><div class="prd-section-head"><h2>Login / Logout report</h2></div>' + login + '</div>' : '') +
+      (avaya ? '<div class="prd-report-section"><div class="prd-section-head"><h2>Avaya report</h2></div>' + avaya + '</div>' : '') +
+      pageFoot(data, 3, total) +
+      '</section>';
+  }
+
+  function render() {
+    var host = document.getElementById(HOST_ID);
+    if (!host) return;
+    var data = collect();
+    var reportPreview = pageThreeHtml(data, 3);
+    var total = reportPreview ? 3 : 2;
+    host.innerHTML = pageOneHtml(data, total) + pageTwoHtml(data, total) + (reportPreview ? pageThreeHtml(data, total) : '');
+    host.dataset.renderSource = 'actual-review-data';
+    host.dataset.renderedAt = new Date().toISOString();
+  }
+
+  function schedule(delay) {
+    window.clearTimeout(renderTimer);
+    renderTimer = window.setTimeout(render, typeof delay === 'number' ? delay : 80);
+  }
+
+  function boot() {
+    render();
+    window.setTimeout(render, 250);
+    window.setTimeout(render, 1200);
+    ['DOMContentLoaded', 'workflow-panel-changed', 'page3-rendered', 'page3-opened', 'page3-preview-refresh', 'review-data-loaded', 'kpi-table-ready', 'kpi-refresh-complete', 'previous-review-parsed', 'dataverse-current-month-kpis-applied'].forEach(function (name) {
+      window.addEventListener(name, function () { schedule(80); }, true);
+    });
+    document.addEventListener('input', function (event) {
+      if (event.target && event.target.closest && event.target.closest('#panel-1, #panel-2, #panel-3')) schedule();
+    }, true);
+    document.addEventListener('change', function (event) {
+      if (event.target && event.target.closest && event.target.closest('#panel-1, #panel-2, #panel-3')) schedule();
+    }, true);
+    document.addEventListener('click', function (event) {
+      if (event.target && event.target.closest && event.target.closest('#btn-refresh-page3-preview')) schedule(0);
+    }, true);
+    var reports = document.getElementById('page3-dataverse-reports-v224');
+    if (reports && 'MutationObserver' in window) new MutationObserver(function () { schedule(150); }).observe(reports, { childList: true, subtree: true });
+  }
+
+  window.Page3ActualReviewDocumentV528 = Object.freeze({ render: render, collect: collect });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+  else boot();
+})();
+

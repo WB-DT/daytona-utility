@@ -484,18 +484,13 @@
         if (app) app.style.display = 'block';
       } catch (_) {}
     };
-    const loadDemo = () => {
-      if (typeof window.loadDemoReviewV527 !== 'function') return false;
-      if (window.__demoReviewLoader && window.__demoReviewLoader.state && window.__demoReviewLoader.state.active) return true;
-      try { window.loadDemoReviewV527(); return true; } catch (_) { return false; }
-    };
     const startPortal = () => {
       openPortal();
       let attempts = 0;
       const timer = setInterval(() => {
         attempts += 1;
         openPortal();
-        if (loadDemo() || attempts >= 40) clearInterval(timer);
+        if (attempts >= 40) clearInterval(timer);
       }, 250);
       setTimeout(() => clearInterval(timer), 12000);
     };
@@ -503,7 +498,7 @@
     else startPortal();
     window.addEventListener('load', () => {
       openPortal();
-      setTimeout(() => { openPortal(); loadDemo(); }, 600);
+      setTimeout(() => { openPortal(); }, 600);
     }, { once: true });
   }
 })();
