@@ -55,6 +55,7 @@ EXPECTED = [
 BUNDLED = {
     "html-app-team": {
         "guide_deck.mjs": "guide_deck.mjs",
+        "finish_guide.py": "finish_guide.py",
         "build_guide_pptx.py": "build_guide_pptx.py",
     },
 }

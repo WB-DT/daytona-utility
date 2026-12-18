@@ -365,7 +365,7 @@ try {
     }
     console.log(`video -> ${target} (${fs.statSync(target).size} bytes)`);
   }
-  console.log(`\n${steps.length} steps and ${sectionResults.filter(Boolean).length} sections captured. Next: python tools/build_guide_pptx.py ${path.join(OUT, "steps.json")}`);
+  console.log(`\n${steps.length} steps and ${sectionResults.filter(Boolean).length} sections captured. Next: python tools/finish_guide.py ${path.join(OUT, "steps.json")}`);
 } finally {
   await context.close().catch(() => {});
   await browser.close().catch(() => {});

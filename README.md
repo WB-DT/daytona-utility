@@ -6,7 +6,7 @@ This repo holds the ACT prerelease app, the ACT Manager Console, the email asset
 
 The canonical source is the live repository copy in `release/daytona-utility-main/`.
 
-- **ACT prerelease:** `release/daytona-utility-main/ACTPrerelease.html` (build `6.10.26-act44-cadence-visibility-1`). It keeps the single-file app shape. The email asset loader is inline and reads `ACT101_Email_Assets.payload.txt` beside the page. Toasts use the same dark slide-in card as the Manager Console, with a title, body, and optional action buttons; unread manager notifications in ACT show **Open account** and **Dismiss**. Cadence records load when the signed-in rep matches either Cadence Rep (`cr714_accountrep`) or Retention Rep (`cr714_retentionrep`), so a Cadence rep sees the record even when other datasets list a different rep; the query drops a missing column if an older schema does not have it.
+- **ACT prerelease:** `release/daytona-utility-main/ACTPrerelease.html` (build `6.10.26-act44-hide-logistics-1`). It keeps the single-file app shape. The email asset loader is inline and reads `ACT101_Email_Assets.payload.txt` beside the page. Toasts use the same dark slide-in card as the Manager Console, with a title, body, and optional action buttons; unread manager notifications in ACT show **Open account** and **Dismiss**. Cadence records load when the signed-in rep matches either Cadence Rep (`cr714_accountrep`) or Retention Rep (`cr714_retentionrep`), so a Cadence rep sees the record even when other datasets list a different rep; the query drops a missing column if an older schema does not have it. The **Hide logistics** checkbox in the History toolbar hides logistics notes from the timeline, updates the visible count, persists in the browser, and applies to Review Workspace Note History too.
 - **Manager Console:** `release/daytona-utility-main/Managers Console.html`. It uses the CSS and JS files in `assets/` and the supporting files in `modules/`. Unread items raise a toast with Open account and Dismiss; the bell opens the drawer. Failed activity loads show an error toast and are not cached; saving a note invalidates that account's cached history. A save that finishes after an account switch leaves the new account's panel and message draft intact. The response form has response type, message, and Save to ACT.
 - **Performance Review Reporting:** `release/daytona-utility-main/PerformanceReviewReporting.html` is the manager reporting workspace. It combines Performance Review Portal team review history, the Manager Console team scope rules, LiveLeaderboard today activity, and Zenith team milestones in three tabs (Team review history, Live leaderboard, Zenith team dashboard). Demo mode uses 143 fictional employees; live mode signs in with the shared MSAL client and reads the shared Dataverse tables. The review timeline pages 10 cards at a time, CSV export neutralizes formula cells, live ratings keep categorical labels, and live errors use friendly text. Check it with `node tools/check-performance-reporting.mjs` (129/129 pass, including stubbed live data, axe dark and light, and 390 px mobile). Shared project tracking across chats lives in `test-results/team-hub/PROJECT-TRACKING.md` and the round table's **One team across every chat** section.
 - **Manager integration:** `release/daytona-utility-main/act-integration/` holds the notification bridge that is inlined in `ACTPrerelease.html`. `schema/` holds the notification table files.
@@ -42,22 +42,23 @@ Run the shelf check again with:
 node tools/check-local-apps.mjs
 ```
 
-The check uses free local ports and a temporary folder. It checks routes, the host guard, local test-data auth bypass injection and real shelf pages (ACT, Manager Console live and snapshot, Portal live and alias, Portal demo editability, value preservation, archive PDF state, archive entry preview and comparison preview), live change tracking, preview reload, restart recovery, and round-table auto-start, reuse, restart and stop. It does not change repo files. Last result: 62 of 62 checks pass.
+The check uses free local ports and a temporary folder. It checks routes, the host guard, local test-data auth bypass injection and real shelf pages (ACT, Manager Console live and snapshot, Portal live and alias, Portal demo editability, value preservation, archive PDF state, archive entry preview and comparison preview), live change tracking, preview reload, restart recovery, and round-table auto-start, reuse, restart and stop. It does not change repo files. Last result: 65 of 65 checks pass.
 
 ### Checks
 
 Full Playwright guide: `tests/README.md` (setup, local servers, run commands, coverage, latest results, and troubleshooting).
 
-Root browser checks (46 tests: 23 ACT, 6 Manager Console, 2 docx, 13 Workforce, 1 Action Tracker, 1 round table):
+Root browser checks (60 tests: 25 ACT, 6 Manager Console, 2 docx, 13 Workforce, 1 Action Tracker, 1 Reporting Suite, 11 Performance Review Portal, 1 round table):
 
 ```
 node release/daytona-utility-main/tests/server.mjs 4431
 python -m http.server 4413 --bind 127.0.0.1
 node tools/local_apps_server.mjs
+node release/daytona-utility-main/tests/server.mjs 4414
 npx playwright test --reporter=line
 ```
 
-The ACT and Manager specs use `APP_URL` and `MANAGER_URL` (default `http://127.0.0.1:4431/...`). The docx spec uses `DOCX_URL` (default `http://127.0.0.1:4413/docx/index.html`). The Action Tracker spec uses `http://127.0.0.1:4440/action-tracker/index.html` from the local shelf. The Workforce, ACT cadence visibility, and round-table live specs start their own servers.
+The ACT and Manager specs use `APP_URL` and `MANAGER_URL` (default `http://127.0.0.1:4431/...`). The docx spec uses `DOCX_URL` (default `http://127.0.0.1:4413/docx/index.html`). The Action Tracker spec uses `http://127.0.0.1:4440/action-tracker/index.html` and the Reporting Suite spec uses `http://127.0.0.1:4440/reporting-suite/index.html` from the local shelf. The Performance Review Portal spec uses `PR_BASE` (default `http://127.0.0.1:4414/index.html`). The Workforce, ACT cadence visibility, and round-table live specs start their own servers.
 
 Live-lane checks:
 
@@ -78,8 +79,9 @@ node test-results/act-managers/final-agents/probes/run-probes.mjs
 - **ACT:** `guide/ACT-detailed-guide.pptx` (29 slides, 10 steps, 17 sections), `guide/demo.webm`, `guide/demo.mp4`, and `guide/preview.html`.
 - **Manager Console:** `guide/manager/manager-detailed-guide.pptx` (23 slides, 11 steps, 10 sections), `guide/manager/demo.webm`, `guide/manager/demo.mp4`, and `guide/manager/preview.html`.
 - `guide/act-guide.pptx` and `guide/manager/manager-guide.pptx` mirror the current detailed decks.
-- Capture: `GUIDE=guide.json node tools/guide_deck.mjs` or `GUIDE=guide.manager.json node tools/guide_deck.mjs`.
-- Build a deck: `OUT_PATH=guide/ACT-detailed-guide.pptx python tools/build_guide_pptx.py guide/steps.json` or `OUT_PATH=guide/manager/manager-detailed-guide.pptx python tools/build_guide_pptx.py guide/manager/steps.json`.
+- Capture screenshots, deck data, and WebM: `GUIDE=guide.json node tools/guide_deck.mjs` or `GUIDE=guide.manager.json node tools/guide_deck.mjs`.
+- Finish a guide: `python tools/finish_guide.py guide/steps.json` or `python tools/finish_guide.py guide/manager/steps.json`. It reads the files beside `steps.json` (`sections.json` and `demo.webm`), converts `demo.webm` to `demo.mp4`, builds the detailed deck and `preview.html` there, and copies the deck to the short mirror name (`act-guide.pptx` or `manager-guide.pptx`). Use `--out` or `--mirror` to override paths, or `--skip-video` after a `VIDEO=0` capture.
+- The MP4 conversion uses the ffmpeg binary from `imageio-ffmpeg`, or `ffmpeg` on `PATH`. If both are missing: `python -m pip install imageio-ffmpeg`.
 - The Manager guide uses the live layout: notification toast, queue filters, scoped account information, manager response, note history, notification drawer, reporting, and the 390 px phone layout. The ACT guide shows the Send to Masonville button, its completed state, and the email template image.
 - Both videos are silent and use on-screen step or section captions. They use fixture data only.
 
@@ -129,7 +131,7 @@ Verify all three zips and their extracted dependencies:
 python tools/check_package_zips.py --report test-results/zip-smoke/report.json
 ```
 
-The check confirms each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass (ACT 2 files, Manager 19 files, Portal 13 files). Extracted-zip smoke from the current packages: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the rebuilt Portal/Reporting package loads all four packaged HTML pages (`index.html`, `PerformanceReviewPortal.html`, `PerformanceReviewReporting.html`, and the sample October 2026 review HTML) with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
+The check verifies that each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass (ACT 2 files, Manager 19 files, Portal 13 files). ACT package smoke passes 9 of 9 and all 25 ACT Playwright tests pass against the extracted package; the earlier Manager run passed 6 of 6. Extracted Portal/Reporting zip smoke passes on the rebuilt package: all four packaged HTML pages (`index.html`, `PerformanceReviewPortal.html`, `PerformanceReviewReporting.html`, and the sample October 2026 review HTML) load with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
 
 Run the extracted PerformanceReviewPortal zip browser smoke check:
 

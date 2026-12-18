@@ -20,9 +20,9 @@ node tools/check-local-apps.mjs
 
 Result: **57 passed** (1.3 m). The Local App Shelf checks passed 65 of 65.
 
-The 57-test run leaves out `tests/roundtable-live.spec.js`. That spec currently fails on its `#bubble-name` check (it sees `Buffy` where it expects `Newbie`).
+The 57-test run leaves out `tests/roundtable-live.spec.js` and `tests/act-hide-logistics.spec.js`. `tests/roundtable-live.spec.js` currently fails on its `#bubble-name` check (it sees `Buffy` where it expects `Newbie`).
 
-`tests/performance-review-portal.spec.js` also passed 11 of 11 tests on its own (33 of 33 with `--repeat-each=3`).
+`tests/performance-review-portal.spec.js` passed 11 of 11 tests on its own (33 of 33 with `--repeat-each=3`). `tests/act-hide-logistics.spec.js` passed 2 of 2 tests on its own.
 
 Earlier run: the Workforce email download test passed 10 of 10 repeated runs:
 
@@ -113,6 +113,7 @@ PR_BASE=http://127.0.0.1:4414 npx playwright test tests/performance-review-porta
 | --- | --- | --- | --- |
 | `tests/act-auth.spec.js` | 1 | 4431 | Newest cached tenant account wins over a stale saved account. |
 | `tests/act-cadence-visibility.spec.js` | 4 | Own | Cadence and Retention reps see assigned Cadence records; apostrophe escaping; missing `cr714_accountrep` column fallback. |
+| `tests/act-hide-logistics.spec.js` | 2 | 4431 | Hide logistics hides logistics notes, updates counts and empty state, resets counts on empty-history accounts, persists across account switch and reload, syncs Review Workspace Note History, and fits 390 px. |
 | `tests/act-list.spec.js` | 7 | 4431 | 41 fixture records load; Has Notes filter and reset; search; detail view; account links; keyboard open with no Masonville write; escaped search text. |
 | `tests/act-masonville.spec.js` | 5 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID. |
 | `tests/act-note-save.spec.js` | 1 | 4431 | Note saves to the stubbed Dataverse table. |

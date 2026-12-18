@@ -108,7 +108,7 @@ if (!download) {
     /^ACT_Diagnostics_.*\.json$/.test(download.suggestedFilename()),
     download.suggestedFilename()
   );
-  check("diagnostics has the build id", data.build === "6.10.26-act44-cadence-visibility-1", data.build);
+  check("diagnostics has the build id", data.build === "6.10.26-act44-hide-logistics-1", data.build);
   check(
     "diagnostics reports the packaged payload file",
     data.emailAssetPayload?.resolvedFile === "ACT101_Email_Assets.payload.txt",

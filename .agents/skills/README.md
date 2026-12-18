@@ -18,7 +18,7 @@ Imported from the Freebuff account on 2026-12-15. Power BI skills were added on 
 The Freebuff account skills are the source for names, descriptions and instructions.
 The local copies have these deliberate differences:
 
-- `html-app-team/guide_deck.mjs` and `html-app-team/build_guide_pptx.py` match the current files in `tools/`. Do not replace a newer `tools/` file with an older skill copy. The account copy of `html-app-team` was updated on 2026-12-15 to hold the same resources.
+- `html-app-team/guide_deck.mjs`, `html-app-team/finish_guide.py`, and `html-app-team/build_guide_pptx.py` match the current files in `tools/`. Do not replace a newer `tools/` file with an older skill copy. The account copy of `html-app-team` was last updated on 2026-12-15; `finish_guide.py` was added on 2026-12-17 and must be synced to the account copy before a re-import.
 - `core-web-vitals`, `app-horde-lead`, `app-horde-power` and `app-regression-pass` mark ACT paths and examples as examples, or take the page URL as a setting. The account copies were updated on 2026-12-15 to match the local wording and cards, so a re-import keeps the cleanup.
 - The 21 account `CARD.md` files mark their dated eval results as historical. They were not re-run on the current build. The five Power BI cards state their local install and verification status with dates.
 
@@ -43,6 +43,6 @@ The local copies have these deliberate differences:
 
 ## Bundled files
 
-- `html-app-team/`: `SKILL.md`, `CARD.md`, `guide_deck.mjs`, `build_guide_pptx.py`.
+- `html-app-team/`: `SKILL.md`, `CARD.md`, `guide_deck.mjs`, `finish_guide.py`, `build_guide_pptx.py`.
 - `powerbi-report-cli/`, `powerbi-semantic-model/`, `powerbi-factory-ops/` and `powerbi-audit/`: `SKILL.md`, `CARD.md` plus their original `references/`, `scripts/` and `assets/` from `pbi-agent-skills`.
 - All other skills: `SKILL.md` and `CARD.md`.

@@ -52,7 +52,7 @@ const APPS = [
     name: 'ACT Prerelease',
     mark: 'ACT',
     tone: 'blue',
-    build: 'ACT lane · build 6.10.26-act44-cadence-visibility-1',
+    build: 'ACT lane · build 6.10.26-act44-hide-logistics-1',
     summary: 'Representative account workspace. It keeps the single-file shape and adds the Manager Console notification bridge.',
     versions: [
       {
