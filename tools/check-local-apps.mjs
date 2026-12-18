@@ -413,6 +413,11 @@ try {
   const priorPdf = readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-jordan-avery-september-2026-prior.pdf'));
   const priorPdfHead = priorPdf.subarray(0, 8).toString('latin1');
   const demoReviewData = JSON.parse(readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-october-2026.json'), 'utf8'));
+  const demoRatingValues = { BE: 'below', EE: 'exceeds', ME: 'meets' };
+  const demoRatingClasses = { BE: 'status-red', EE: 'status-green', ME: 'status-yellow' };
+  const expectedOverallRating = demoRatingValues[demoReviewData.ratings.overall];
+  const expectedAttendanceRating = demoRatingValues[demoReviewData.ratings.attendance];
+  const expectedOverallClass = demoRatingClasses[demoReviewData.ratings.overall];
   const normalizeDemoPlan = value => (Array.isArray(value) ? value.join('\n') : String(value || '')).replace(/\s+/g, ' ').trim();
   const expectedDemoPlan = normalizeDemoPlan(demoReviewData.smartActionPlan);
   const portalFieldIds = ['manager-name', 'job-title', 'department', 'sr-manager-name', 'reviewer-name', 'review-date', 'review-period'];
@@ -740,6 +745,61 @@ try {
   const portalPreview = portalDemoFlow.preview;
   const portalNative = portalDemoFlow.native;
   check('Portal archive PDF preview opens in the comparison modal and stays in Actual file mode', portalDemoFlow.ok && portalPreview.modalDisplay !== 'none' && portalPreview.dataOpen === 'true' && portalPreview.iframeSrc.startsWith('blob:') && portalPreview.iframeDisplay === 'block' && portalPreview.pdf?.length === priorPdf.length && portalPreview.pdf?.head === priorPdfHead && portalPreview.subtitle === 'Live preview from SharePoint archive' && portalPreview.nativeActive === true && portalNative.nativeActive === true && portalNative.binaryActive === false && portalNative.iframeSrc === portalPreview.iframeSrc && portalNative.iframeDisplay === 'block' && portalNative.modalDisplay !== 'none' && portalNative.modalOpen === 'true' && portalNative.subtitle === 'Live preview from SharePoint archive' && portalNative.fallback === false && portalDemoFlow.pageErrors.length === 0, JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, priorPdf: { length: priorPdf.length, head: priorPdfHead }, preview: portalPreview, native: portalNative, pageErrors: portalDemoFlow.pageErrors }));
+
+  const portalRatingFlow = await (async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || ['data:', 'blob:', 'about:'].includes(url.protocol)) return route.continue();
+      return route.abort();
+    });
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      window.__portalRestoreCount = 0;
+      window.__portalLastRestoreAt = 0;
+      window.addEventListener('saved-review-restored', () => {
+        window.__portalRestoreCount += 1;
+        window.__portalLastRestoreAt = performance.now();
+      }, true);
+    });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    const flow = { ok: false, ratings: null, page3: null, pageErrors };
+    try {
+      await page.goto(base + '/live/index.html', { waitUntil: 'commit', timeout: 15000 });
+      await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
+      await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
+      await page.waitForFunction(expected => (document.getElementById('eom-overall-rating')?.value || '') === expected, expectedOverallRating, { timeout: 5000 });
+      flow.ratings = await page.evaluate(() => ({
+        overall: document.getElementById('eom-overall-rating')?.value || '',
+        overallClass: document.getElementById('eom-overall-rating')?.className || '',
+        overallInvalid: document.getElementById('eom-overall-rating')?.getAttribute('aria-invalid') || '',
+        attendance: document.getElementById('eom-attendance-rating')?.value || ''
+      }));
+      await page.locator('#btn-next-panel1').click();
+      await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none'; }, null, { timeout: 5000 });
+      await page.locator('#btn-next-panel2').click();
+      await page.waitForFunction(() => { const panel3 = document.getElementById('panel-3'); const surface = document.getElementById('demo-review-surface'); const frame = document.getElementById('demo-review-frame'); return Boolean(panel3 && getComputedStyle(panel3).display !== 'none' && surface?.classList.contains('is-open') && frame?.getAttribute('src')); }, null, { timeout: 15000 });
+      flow.page3 = await page.evaluate(() => {
+        const surface = document.getElementById('demo-review-surface');
+        const frame = document.getElementById('demo-review-frame');
+        return {
+          panel3: getComputedStyle(document.getElementById('panel-3')).display,
+          demoOpen: surface?.classList.contains('is-open') === true,
+          frameSrc: frame?.getAttribute('src') || '',
+          frameReady: (() => { try { return frame?.contentDocument?.readyState || ''; } catch (_) { return 'blocked'; } })()
+        };
+      });
+      flow.ok = true;
+      return flow;
+    } catch (error) {
+      flow.error = error.message;
+      return flow;
+    } finally {
+      await context.close().catch(() => {});
+    }
+  })();
+  check('Portal demo fills ratings and reaches Page 3 with one click', portalRatingFlow.ok && portalRatingFlow.ratings?.overall === expectedOverallRating && portalRatingFlow.ratings?.attendance === expectedAttendanceRating && portalRatingFlow.ratings?.overallClass.includes(expectedOverallClass) && portalRatingFlow.ratings?.overallInvalid === '' && portalRatingFlow.page3?.panel3 !== 'none' && portalRatingFlow.page3?.demoOpen === true && portalRatingFlow.page3?.frameSrc.includes('demo-review-october-2026-review.html') && portalRatingFlow.page3?.frameReady === 'complete' && portalRatingFlow.pageErrors.length === 0, JSON.stringify(portalRatingFlow));
 
   const manifest = JSON.parse(readFileSync(join(ROOT, 'release', 'packages', 'MANIFEST.json'), 'utf8'));
   const manifestFiles = name => (manifest.packages.find(pkg => pkg.name === name)?.files || []).map(file => (typeof file === 'string' ? file : file && file.file)).filter(Boolean);

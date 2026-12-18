@@ -42,7 +42,7 @@ Run the shelf check again with:
 node tools/check-local-apps.mjs
 ```
 
-The check uses free local ports and a temporary folder. It checks routes, the host guard, local test-data auth bypass injection and real shelf pages (ACT, Manager Console live and snapshot, Portal live and alias, Portal demo editability, value preservation, archive PDF state, archive entry preview and comparison preview), live change tracking, preview reload, restart recovery, and round-table auto-start, reuse, restart and stop. It does not change repo files. Last result: 65 of 65 checks pass.
+The check uses free local ports and a temporary folder. It checks routes, the host guard, local test-data auth bypass injection and real shelf pages (ACT, Manager Console live and snapshot, Portal live and alias, Portal demo editability, value preservation, demo ratings and one-click Page 3 flow, archive PDF state, archive entry preview and comparison preview), live change tracking, preview reload, restart recovery, and round-table auto-start, reuse, restart and stop. It does not change repo files. Last result: 66 of 66 checks pass.
 
 ### Checks
 
