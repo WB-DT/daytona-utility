@@ -343,9 +343,19 @@
   }
 
   function filterNeedsOlderHubNotes(filters = talkFilterState()) {
-    if (filters.project !== 'all' && filters.project !== 'team-hub') return false;
-    if (filters.type === 'screenshots') return false;
-    return true;
+    return filters.type !== 'screenshots';
+  }
+
+  function messageMatchesTalkProject(message, projectFilter) {
+    if (!projectFilter || projectFilter === 'all') return true;
+    const project = messageProject(message);
+    const filterId = String(projectFilter).trim().toLowerCase();
+    if (project.id && String(project.id).trim().toLowerCase() === filterId) return true;
+    const tag = String(message?.projectTag || '').trim().toLowerCase();
+    if (!tag) return false;
+    if (tag === filterId) return true;
+    const label = hubProjectLabel(projectFilter).trim().toLowerCase();
+    return Boolean(label && tag === label);
   }
 
   function messageMatchesTalkFilters(message, filters) {
@@ -356,7 +366,7 @@
       const haystack = [message.text, senderLabel(message), project.name, message.role || '', projectTag, projectTag ? hubProjectLabel(projectTag) : ''].join('\n').toLowerCase();
       if (!query.split(' ').every(token => haystack.includes(token))) return false;
     }
-    if (filters.project !== 'all' && messageProject(message).id !== filters.project) return false;
+    if (!messageMatchesTalkProject(message, filters.project)) return false;
     if (filters.sender !== 'all' && senderKey(message) !== filters.sender) return false;
     return messageMatchesTalkType(message, filters.type);
   }
