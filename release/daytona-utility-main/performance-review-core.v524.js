@@ -1419,11 +1419,15 @@ if(!window.KPIObserverHub){
       if (existingToast) {
         existingToast.dataset.toastKey = toastKey;
         existingToast.dataset.updatedAt = String(Date.now());
+        existingToast.setAttribute('role', 'alert');
+        existingToast.setAttribute('aria-live', 'assertive');
         return existingToast;
       }
       const toast = document.createElement('div');
       toast.className = 'toast';
       toast.dataset.toastKey = toastKey;
+      toast.setAttribute('role', 'alert');
+      toast.setAttribute('aria-live', 'assertive');
       
       const isSuccess = msg.toLowerCase().includes('success') || msg.toLowerCase().includes('attached') || msg.toLowerCase().includes('cached');
       if(isSuccess) toast.classList.add('success');
@@ -7606,7 +7610,7 @@ function setReviewPeriod(){
 function markPeriodManual(e){if(e.isTrusted)e.currentTarget.dataset.userSelected='true'}
 function syncThemeButton(){
  const html=document.documentElement;const theme=html.classList.contains('dark')?'Dark':html.classList.contains('blue-theme')?'Blue':'Light';
- qa('button[onclick*="cycleTheme"],#theme-toggle,.theme-toggle-btn').forEach(btn=>{btn.dataset.theme=theme;btn.setAttribute('aria-label',`Theme: ${theme}. Click to change.`);btn.setAttribute('aria-pressed',theme==='Dark'?'true':'false');const label=q('[data-theme-label],.theme-label',btn);if(label)label.textContent=theme});
+ qa('button[onclick*="cycleTheme"],#theme-toggle,button.theme-toggle-btn[data-theme]').forEach(btn=>{btn.dataset.theme=theme;const vis=String(btn.textContent||'').replace(/\s+/g,' ').trim();const label=q('[data-theme-label],.theme-label',btn);if(label)label.textContent=theme;btn.setAttribute('aria-label',vis||`Theme: ${theme}. Click to change.`);if(btn.tagName==='BUTTON')btn.setAttribute('aria-pressed',theme==='Dark'?'true':'false');else btn.removeAttribute('aria-pressed');});
 }
 function prepareClonedKpiRow(row){
  const uid=`custom-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;row.dataset.kpiKind='custom';row.dataset.customKpi='true';row.classList.remove('v59-duplicate-row');row.hidden=false;row.removeAttribute('style');
@@ -8403,7 +8407,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  'use strict';
  var modal=document.getElementById('history-modal'),lastFocus=null;
  if(!modal)return;
- window.closeHistoryModal=function(){modal.style.display='none';document.body.style.overflow='';if(lastFocus&&lastFocus.focus)lastFocus.focus()};
+ window.closeHistoryModal=function(){modal.style.display='none';document.body.style.overflow='';const restore=function(){if(!modal||getComputedStyle(modal).display!=='none')return;const active=document.activeElement;if(active&&active!==document.body&&!modal.contains(active)&&active.getClientRects&&active.getClientRects().length)return;let target=(lastFocus&&lastFocus!==document.body&&lastFocus.isConnected&&lastFocus.getClientRects&&lastFocus.getClientRects().length)?lastFocus:null;if(!target){const nav=document.getElementById('btn-nav-history');if(nav&&nav.getClientRects().length)target=nav;}if(!target)target=document.querySelector('#v85-tools .v85-tools-button');if(target&&target.focus)target.focus();};setTimeout(restore,0);setTimeout(restore,60)};
  window.openHistoryModal=function(){lastFocus=document.activeElement;modal.style.display='flex';document.body.style.overflow='hidden';var dialog=modal.querySelector('[role="dialog"]');if(dialog)dialog.focus()};
  modal.addEventListener('click',function(e){if(e.target===modal)window.closeHistoryModal()});
  document.addEventListener('keydown',function(e){if(e.key==='Escape'&&modal.style.display!=='none')window.closeHistoryModal()});
@@ -8700,7 +8704,7 @@ function create(source){
  if(!source)return;
  var f=document.getElementById(source.id+'-isolated-editor');
  if(!f){f=document.createElement('iframe');f.className='page2-isolated-editor';f.id=source.id+'-isolated-editor';f.title=(document.querySelector('label[for="'+source.id+'"]')||{}).textContent||'Review text editor';f.setAttribute('sandbox','allow-same-origin');f.srcdoc=frameHtml(source.value,source.placeholder||'');source.insertAdjacentElement('afterend',f);}
- source.dataset.v101IsolatedSource='true';
+ source.dataset.v101IsolatedSource='true';source.tabIndex=-1;source.setAttribute('aria-hidden','true');
  var entry={source:source,frame:f};editors.set(source.id,entry);
  var bind=function(){var d=doc(entry),b=d&&d.body;if(!b||b.dataset.v343Sync==='true')return;b.dataset.v343Sync='true';b.addEventListener('input',function(){source.value=read(entry);source.dataset.userEdited='true';source.dispatchEvent(new Event('input',{bubbles:true}));});};
  f.addEventListener('load',bind);
@@ -10271,11 +10275,15 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
   function applyViewerHeight(viewer, height, minHeight) {
     if (window.innerWidth <= 700) return false;
     if (!viewer || !Number.isFinite(height) || height < minHeight) return false;
-    const pixels = `${Math.round(height)}px`;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const topPx = parseFloat(rootStyle.getPropertyValue('--pr-pane-top')) || 76;
+    const available = Math.max(240, Math.floor(window.innerHeight - topPx - 10));
+    const capped = Math.max(240, Math.min(height, available));
+    const pixels = `${Math.round(capped)}px`;
     viewer.style.removeProperty('--comparison-matched-height');
     viewer.style.setProperty('--comparison-half-height', pixels);
     viewer.style.setProperty('height', pixels, 'important');
-    viewer.style.setProperty('min-height', pixels, 'important');
+    viewer.style.setProperty('min-height', '0', 'important');
     viewer.style.setProperty('max-height', pixels, 'important');
     return true;
   }
@@ -10638,3 +10646,532 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
  document.addEventListener('click',event=>{const target=event.target.closest?.('[data-ux-stage="2"],#step-2,[data-step="2"],[data-panel="2"]');if(target)setTimeout(scheduleRetry,0)},true);
  window.addEventListener('popstate',()=>setTimeout(()=>{const panel=document.getElementById('panel-2');if(panel&&getComputedStyle(panel).display!=='none')scheduleRetry()},0));
 })();
+
+
+/* ===== v530 production UX fixes (folded into core from the page-level override) ===== */
+(() => {
+  'use strict';
+  if (window.__productionFixesV530) return;
+  window.__productionFixesV530 = true;
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const clean = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const prefersReducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const KPI_FIELD = '#page2-sbs-grid .sbs-current-value,#page2-sbs-grid .sbs-parsed-value';
+  let invalidKpiInput = null;
+  let invalidRatingInput = null;
+
+  function kpiProblem(raw) {
+    const value = String(raw == null ? '' : raw).trim();
+    if (!value || /^[—–-]$/.test(value) || /^n\/?a$/i.test(value)) return '';
+    if (/^-/.test(value)) return 'Enter zero or more. Negative values are not allowed.';
+    if (/[<>]/.test(value)) return 'Use numbers or standard values only.';
+    if (/^\d{1,4}(?::\d{1,2}){1,2}$/.test(value)) return '';
+    if (/^\d{1,3}\s*\/\s*\d{1,3}\s*\/\s*\d{1,3}:\d{2}(?::\d{2})?$/.test(value)) return '';
+    const numeric = value.replace(/[$,%\s]/g, '');
+    if (!/^\d+(?:\.\d+)?$/.test(numeric)) return 'Enter a number, a time such as 1:42, a percentage such as 95%, or N/A.';
+    const n = Number(numeric);
+    if (!Number.isFinite(n)) return 'Enter a smaller value.';
+    if (n > 1000000000) return 'Enter a value no larger than 1,000,000,000.';
+    return '';
+  }
+  window.__prKpiProblemV530 = kpiProblem;
+
+  const pushToast = (m, isError) => {
+    const message = String(m == null ? '' : m);
+    const key = message.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
+    if (isError && typeof window.showError === 'function') { try { window.showError(message); return; } catch (_) {} }
+    if (typeof window.showToast === 'function') { try { window.showToast(message, isError); return; } catch (_) {} }
+    if (!isError && typeof window.showSuccess === 'function') { try { window.showSuccess(message); return; } catch (_) {} }
+    const host = document.getElementById('toast-container');
+    if (!host) return;
+    if (host.querySelector('.toast[data-v530-toast="' + key + '"]')) return;
+    if (Array.from(host.querySelectorAll('.toast')).some((node) => clean(node.textContent) === clean(message))) return;
+    const el = document.createElement('div');
+    el.className = 'toast ' + (isError ? 'error' : 'success');
+    el.dataset.v530Toast = key;
+    el.setAttribute('role', isError ? 'alert' : 'status');
+    el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+    el.textContent = message;
+    host.appendChild(el);
+    setTimeout(() => { try { el.remove(); } catch (_) {} }, 4500);
+  };
+  const toastError = (m) => { try { pushToast(m, true); } catch (_) {} };
+  const toastOk = (m) => { try { pushToast(m, false); } catch (_) {} };
+
+  function showKpiError(input, reason) {
+    let err = document.getElementById('kpi-value-error-v528');
+    if (!err) {
+      const table = document.getElementById('page2-sbs-grid');
+      if (table) {
+        err = document.createElement('p');
+        err.id = 'kpi-value-error-v528';
+        err.setAttribute('role', 'alert');
+        err.hidden = true;
+        (table.closest('.sbs-scroll') || table.parentElement).insertAdjacentElement('afterend', err);
+      }
+    }
+    if (reason) {
+      invalidKpiInput = input;
+      input.setAttribute('aria-invalid', 'true');
+      input.title = reason;
+      if (err) { err.textContent = 'KPI value: ' + reason; err.hidden = false; input.setAttribute('aria-describedby', err.id); }
+      const enforce = () => {
+        if (invalidKpiInput !== input || !input.isConnected) return;
+        const box = document.getElementById('kpi-value-error-v528');
+        if (box && !box.hidden) input.setAttribute('aria-invalid', 'true');
+      };
+      setTimeout(enforce, 0);
+      setTimeout(enforce, 150);
+      return;
+    }
+    if (invalidKpiInput === input) invalidKpiInput = null;
+    input.setAttribute('aria-invalid', 'false');
+    input.removeAttribute('title');
+    if (err && /^KPI value:/.test(err.textContent || '')) { err.hidden = true; err.textContent = ''; }
+    if ((input.getAttribute('aria-describedby') || '').includes('kpi-value-error-v528')) input.removeAttribute('aria-describedby');
+  }
+  window.addEventListener('focusin', (e) => {
+    const input = e.target?.closest?.(KPI_FIELD);
+    if (!input) return;
+    if (!kpiProblem(input.value)) input.dataset.lastValidValueV530 = input.value;
+    if (matchMedia('(max-width: 700px)').matches) setTimeout(() => { try { input.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' }); } catch (_) {} }, 280);
+  }, true);
+  window.addEventListener('input', (e) => {
+    const input = e.target?.closest?.(KPI_FIELD);
+    if (!input) return;
+    const reason = kpiProblem(input.value);
+    if (reason) { showKpiError(input, reason); return; }
+    input.dataset.lastValidValueV530 = input.value;
+    showKpiError(input, '');
+  }, true);
+  window.addEventListener('change', (e) => {
+    const input = e.target?.closest?.(KPI_FIELD);
+    if (!input || input.dataset.prRestoring === '1') return;
+    const reason = kpiProblem(input.value);
+    if (!reason) { input.dataset.lastValidValueV530 = input.value; return; }
+    const restore = input.dataset.lastValidValueV530 != null ? input.dataset.lastValidValueV530 : (input.defaultValue || '');
+    input.dataset.prRestoring = '1';
+    input.value = restore;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    delete input.dataset.prRestoring;
+    showKpiError(input, reason);
+    toastError(reason + ' The KPI value was restored.');
+    input.focus({ preventScroll: true });
+  }, true);
+
+  function readReviewType() { return String(document.getElementById('review-type')?.value || '').toLowerCase(); }
+  function needsOverallRating() { return (readReviewType() === 'eom' || readReviewType() === 'eoq') && !!document.getElementById('eom-overall-rating'); }
+  function syncReviewTypePanels() {
+    const type = readReviewType();
+    const eom = document.getElementById('eom-panel');
+    const ext = document.getElementById('extended-panel');
+    if (!type || !eom || !ext) return;
+    const op = type === 'eom' || type === 'eoq';
+    eom.style.display = op ? 'block' : 'none';
+    ext.style.display = op ? 'none' : 'block';
+    eom.classList.toggle('active', op);
+    ext.classList.toggle('active', !op);
+  }
+  function applyReviewTypeWording() {
+    const type = readReviewType();
+    $$('h2,h3,.card-title,.step-label').forEach((el) => {
+      if (el.children.length === 0 && /^Panel 2\s*[—–-]\s*Review Content$/.test(clean(el.textContent))) el.textContent = 'Step 2 — Review Content';
+    });
+    if (type === 'eoq') {
+      const label = document.getElementById('label-eom-overall-rating');
+      if (label) {
+        const text = Array.from(label.childNodes).find((n) => n.nodeType === 3);
+        if (text && /Monthly/i.test(text.nodeValue)) text.nodeValue = text.nodeValue.replace(/Monthly/i, 'Quarterly');
+      }
+      const sbsTitle = $('.sbs-head strong');
+      if (sbsTitle && /Last Month vs Current Review/i.test(sbsTitle.textContent)) sbsTitle.textContent = 'Previous Review vs Current Period';
+      const compTitle = $('.current-month-comparison-title');
+      if (compTitle && /Last Month/i.test(compTitle.textContent)) compTitle.textContent = 'Current Review Compared with Previous Review';
+      $$('#page2-sbs-grid thead th').forEach((th) => {
+        const t = clean(th.textContent);
+        if (t === 'Last Month') th.textContent = 'Previous';
+        else if (t === 'This Month') th.textContent = 'Current';
+        else if (/^Last Month['\u2019]?s? Rating$/i.test(t)) th.textContent = 'Previous Rating';
+        else if (/^This Month['\u2019]?s? Rating$/i.test(t)) th.textContent = 'Current Rating';
+      });
+      const opp = document.getElementById('label-eom-opportunities-month');
+      if (opp && /This Month/i.test(opp.textContent)) opp.textContent = opp.textContent.replace(/This Month/i, 'Current Period');
+    }
+  }
+  function addOptionalHints() {
+    const table = document.getElementById('page2-sbs-grid');
+    if (!table) return;
+    if (!document.getElementById('optional-kpi-hint')) {
+      const host = table.closest('.sbs-scroll')?.parentElement || table.parentElement;
+      if (host) {
+        const p = document.createElement('p');
+        p.id = 'optional-kpi-hint';
+        p.className = 'ux-inline-hint';
+        p.textContent = 'Optional KPI rows: rename them or use Remove to delete unused rows.';
+        host.insertBefore(p, table.closest('.sbs-scroll') || table);
+      }
+    }
+    $$('#page2-sbs-grid .sbs-kpi-label-input').forEach((inp) => {
+      if (/^Optional KPI/i.test(inp.value || '') || /^Optional KPI/i.test(inp.placeholder || '')) inp.title = 'Rename this optional KPI or remove the row.';
+    });
+    const last = document.getElementById('eom-opportunities-last-month');
+    if (last && !last.value && !last.placeholder) last.placeholder = 'No previous-review opportunities were loaded for this period.';
+  }
+  const KPI_LABEL_NAMES = {
+    'optional-kpi-1': 'Optional KPI 1', 'optional-kpi-2': 'Optional KPI 2', 'optional-kpi-3': 'Optional KPI 3',
+    'outbound calls': 'Outbound Calls', 'average talk time': 'Average Talk Time', '% call notes': '% Call Notes',
+    'call notes invoices': 'Call Notes Invoices', 'availability per shift': 'Availability per Shift',
+    'total working days days worked average hours': 'Working Days / Hours', 'auxiliary accuracy average': 'Auxiliary Accuracy',
+    'average break 30 minutes': 'Average Break (30 min)', 'average lunch 60 minutes': 'Average Lunch (60 min)',
+    'average personal 10 minutes': 'Average Personal (10 min)'
+  };
+  function normalizeComparisonExtras() {
+    const rows = $$('#page2-sbs-grid tbody tr').length;
+    const loading = document.getElementById('page2-comparison-loading');
+    if (loading && rows > 0) { loading.hidden = true; loading.style.setProperty('display', 'none', 'important'); }
+    const source = document.getElementById('page2-sbs-source');
+    if (source && rows > 0 && /^Loading /i.test(source.textContent)) source.textContent = 'Loaded from the previous review. ' + rows + ' KPI rows.';
+    $$('#page2-sbs-grid .sbs-kpi-label-input').forEach((input) => {
+      if (input.dataset.prLabelBound !== '1') {
+        input.dataset.prLabelBound = '1';
+        const markEdited = () => { input.dataset.prLabelUserEdited = '1'; };
+        input.addEventListener('keydown', markEdited, { once: true });
+        input.addEventListener('paste', markEdited, { once: true });
+      }
+      if (input.dataset.prLabelUserEdited === '1') return;
+      const key = input.dataset.labelKey || '';
+      if (!input.value.trim() && KPI_LABEL_NAMES[key]) input.value = KPI_LABEL_NAMES[key];
+    });
+  }
+  function fixRowLabels() {
+    $$('#page2-sbs-grid tbody tr[data-column-key], #page2-sbs-grid tbody tr[data-manual-kpi="true"]').forEach((row, i) => {
+      const name = clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent || ('KPI row ' + (i + 1))).slice(0, 60);
+      const fields = [['.sbs-parsed-value', 'Previous value'], ['.sbs-current-value', 'Current value'], ['.sbs-parsed-rating', 'Previous rating'], ['.sbs-current-rating', 'Current rating'], ['.sbs-remove-row', 'Remove KPI row']];
+      fields.forEach(([sel, prefix]) => {
+        const el = row.querySelector(sel);
+        if (!el) return;
+        const label = sel === '.sbs-remove-row' ? 'Remove ' + name : prefix + ' for ' + name;
+        if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+      });
+    });
+  }
+  function fixAria() {
+    $$('.ux-panel-intro').forEach((el) => { if (el.hasAttribute('aria-hidden')) el.removeAttribute('aria-hidden'); });
+    const flow = document.getElementById('ux-flow-map');
+    if (flow && flow.hasAttribute('aria-hidden')) flow.removeAttribute('aria-hidden');
+    const names = { 'r-accountability': 'Accountability', 'r-attendance': 'Attendance', 'r-commitment': 'Commitment', 'r-cooperation': 'Cooperation', 'r-dependability': 'Dependability', 'r-growth': 'Growth', 'r-initiative': 'Initiative', 'r-job-knowledge': 'Job knowledge', 'r-professionalism': 'Professionalism', 'r-quantity': 'Quantity', 'r-technology': 'Technology' };
+    Object.entries(names).forEach(([id, label]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (el.hasAttribute('aria-labelledby')) el.removeAttribute('aria-labelledby');
+      if (el.getAttribute('aria-label') !== label + ' rating') el.setAttribute('aria-label', label + ' rating');
+    });
+    const overall = document.getElementById('eom-overall-rating');
+    if (overall && !overall.required) { overall.required = true; overall.setAttribute('aria-required', 'true'); }
+    const period = document.getElementById('review-period');
+    if (period && !period.required) { period.required = true; period.setAttribute('aria-required', 'true'); }
+    const resetZoom = document.querySelector('#doc-zoom-controls button[onclick*="resetDocZoom"]');
+    if (resetZoom) {
+      const t = clean(resetZoom.textContent) || '100%';
+      const label = 'Reset previous document zoom to ' + t;
+      if (resetZoom.getAttribute('aria-label') !== label) resetZoom.setAttribute('aria-label', label);
+    }
+    ['tenure', 'last-review-date'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && el.value) el.title = el.value;
+    });
+    $$('table th').forEach((th) => { if (!th.hasAttribute('scope')) th.setAttribute('scope', 'col'); });
+    $$('textarea[data-v101-isolated-source="true"]').forEach((source) => { source.tabIndex = -1; source.setAttribute('aria-hidden', 'true'); });
+  }
+  function fixToolsMenu() {
+    const tools = document.getElementById('v85-tools');
+    if (!tools) return;
+    const trigger = tools.querySelector('.v85-tools-button');
+    const menu = tools.querySelector('.v85-tools-menu');
+    if (!trigger || !menu) return;
+    trigger.removeAttribute('aria-haspopup');
+    trigger.setAttribute('aria-controls', 'v85-tools-menu');
+    menu.id = 'v85-tools-menu';
+    menu.setAttribute('role', 'group');
+    menu.setAttribute('aria-label', 'Tools');
+    const items = Array.from(menu.querySelectorAll('button,a[href],select,input')).filter((el) => !el.disabled);
+    items.forEach((el) => {
+      el.removeAttribute('aria-hidden');
+      el.removeAttribute('data-a11y-hidden-duplicate');
+      if (el.getAttribute('tabindex') === '-1' || !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
+      if (el.id === 'btn-powerbi-metrics') {
+        el.removeAttribute('aria-pressed');
+        const vis = clean(el.textContent);
+        el.setAttribute('aria-label', vis && /Power BI Metrics/i.test(vis) ? vis : 'Power BI Metrics');
+      }
+      if (el.id === 'btn-nav-history') el.setAttribute('aria-label', 'Open review archive');
+      if (el.id === 'btn-reset-local-cache') el.setAttribute('aria-label', 'Reset local data');
+      if (el.matches('button[onclick*="cycleTheme"]') || el.id === 'btn-visual-mode') {
+        const vis = clean(el.textContent);
+        if (vis) el.setAttribute('aria-label', vis);
+        if (el.tagName !== 'BUTTON') el.removeAttribute('aria-pressed');
+      }
+    });
+    if (!menu.dataset.prKbd) {
+      menu.dataset.prKbd = '1';
+      menu.addEventListener('keydown', (e) => {
+        const list = Array.from(menu.querySelectorAll('button,a[href],select,input')).filter((x) => !x.disabled && x.getClientRects().length);
+        if (!list.length) return;
+        const idx = list.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') { e.preventDefault(); list[(idx + 1 + list.length) % list.length].focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); list[(idx - 1 + list.length) % list.length].focus(); }
+        else if (e.key === 'Home') { e.preventDefault(); list[0].focus(); }
+        else if (e.key === 'End') { e.preventDefault(); list[list.length - 1].focus(); }
+        else if (e.key === 'Escape') { e.preventDefault(); tools.classList.remove('open'); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); setTimeout(() => trigger.focus(), 0); }
+      });
+    }
+    if (!trigger.dataset.prKbd) {
+      trigger.dataset.prKbd = '1';
+      trigger.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (!tools.classList.contains('open')) trigger.click();
+          setTimeout(() => { fixToolsMenu(); menu.querySelector('button,a[href],select,input')?.focus(); }, 30);
+        } else if (e.key === 'Escape') {
+          tools.classList.remove('open'); trigger.setAttribute('aria-expanded', 'false'); trigger.focus(); setTimeout(() => trigger.focus(), 0);
+        }
+      });
+    }
+  }
+  function adjustPanelScroll() {
+    if (!matchMedia('(max-width: 700px)').matches) return;
+    const active = ['panel-1', 'panel-2', 'panel-3'].find((id) => {
+      const el = document.getElementById(id);
+      return el && getComputedStyle(el).display !== 'none' && el.getClientRects().length;
+    });
+    if (!active) return;
+    const header = document.querySelector('header.flat-header-v5');
+    const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+    const card = document.querySelector('#' + active + ' .ux-panel-intro') || document.querySelector('#' + active + ' .card');
+    if (!card) return;
+    const top = card.getBoundingClientRect().top;
+    if (top < headerBottom + 8) window.scrollBy(0, top - headerBottom - 14);
+  }
+  function fitOpenComparisonPanes(top, height) {
+    $$('.comparison-side-pane-v52446').forEach((pane) => {
+      if (!pane.closest('.is-viewer-open')) return;
+      pane.style.setProperty('top', top + 'px', 'important');
+      pane.style.setProperty('height', height + 'px', 'important');
+      pane.style.setProperty('max-height', height + 'px', 'important');
+      pane.style.setProperty('min-height', '0', 'important');
+      pane.style.setProperty('--comparison-half-height', height + 'px');
+    });
+  }
+  function syncComparisonPaneOffset() {
+    const header = document.querySelector('header.flat-header-v5');
+    const visibleHeader = header && header.getClientRects().length ? header.getBoundingClientRect() : null;
+    const headerBottom = visibleHeader ? visibleHeader.bottom : 0;
+    const top = Math.ceil(Math.max(8, headerBottom + 8));
+    const height = Math.max(240, Math.floor(window.innerHeight - top - 10));
+    document.documentElement.style.setProperty('--pr-pane-top', top + 'px');
+    document.documentElement.style.setProperty('--pr-pane-height', height + 'px');
+    fitOpenComparisonPanes(top, height);
+  }
+  let paneSyncQueued = false;
+  function queueComparisonPaneSync() {
+    if (paneSyncQueued) return;
+    paneSyncQueued = true;
+    requestAnimationFrame(() => { paneSyncQueued = false; syncComparisonPaneOffset(); });
+  }
+  let historyWasOpen = false;
+  let historyObserver = null;
+  function ensureHistoryModalName(modal) {
+    if (!modal || modal.getAttribute('role') !== 'dialog') return;
+    if (modal.hasAttribute('aria-label') || modal.hasAttribute('aria-labelledby')) return;
+    const heading = modal.querySelector('h2,h3');
+    if (heading) {
+      if (!heading.id) heading.id = 'history-modal-title-v530';
+      modal.setAttribute('aria-labelledby', heading.id);
+    } else modal.setAttribute('aria-label', 'Review archive');
+  }
+  function restoreHistoryFocus(modal) {
+    const active = document.activeElement;
+    if (active && active !== document.body && !(modal && modal.contains(active)) && active.getClientRects && active.getClientRects().length) return;
+    const nav = document.getElementById('btn-nav-history');
+    if (nav && nav.getClientRects().length) { nav.focus(); return; }
+    const trig = document.querySelector('#v85-tools .v85-tools-button');
+    if (trig) trig.focus();
+  }
+  function fixHistoryModal() {
+    const modal = document.getElementById('history-modal');
+    if (!modal) return;
+    const open = getComputedStyle(modal).display !== 'none' && modal.getClientRects().length > 0;
+    ensureHistoryModalName(modal);
+    const active = document.activeElement;
+    const insideClosed = !active || active === document.body || (modal.contains(active) && !open);
+    if (historyWasOpen && !open && insideClosed) restoreHistoryFocus(modal);
+    historyWasOpen = open;
+  }
+  function watchHistoryModal() {
+    const modal = document.getElementById('history-modal');
+    if (!modal || historyObserver) return;
+    historyObserver = new MutationObserver(() => { setTimeout(fixHistoryModal, 30); setTimeout(fixHistoryModal, 120); });
+    historyObserver.observe(modal, { attributes: true, attributeFilter: ['style', 'class', 'aria-hidden', 'role'] });
+    fixHistoryModal();
+  }
+  function installWrappers() {
+    const go2 = window.goToPanel2;
+    if (typeof go2 === 'function' && !go2.__v530) {
+      const w = function () {
+        const r = go2.apply(this, arguments);
+        setTimeout(() => { syncReviewTypePanels(); applyReviewTypeWording(); addOptionalHints(); fixAria(); syncComparisonPaneOffset(); }, 0);
+        setTimeout(adjustPanelScroll, 120);
+        setTimeout(adjustPanelScroll, 350);
+        setTimeout(() => window.syncPage3Completion?.(), 120);
+        return r;
+      };
+      w.__v530 = true;
+      w.__ux68 = go2.__ux68;
+      window.goToPanel2 = w;
+      try { goToPanel2 = w; } catch (_) {}
+    }
+    const go3 = window.__legacyV439GoToPanel3;
+    if (typeof go3 === 'function' && !go3.__v530) {
+      const w = function () {
+        const r = go3.apply(this, arguments);
+        setTimeout(() => { syncReviewTypePanels(); applyReviewTypeWording(); fixAria(); syncComparisonPaneOffset(); window.syncPage3Completion?.(); }, 0);
+        setTimeout(adjustPanelScroll, 120);
+        setTimeout(adjustPanelScroll, 350);
+        setTimeout(() => window.syncPage3Completion?.(), 150);
+        return r;
+      };
+      w.__v530 = true;
+      w.__ux68 = go3.__ux68;
+      window.__legacyV439GoToPanel3 = w;
+      try { __legacyV439GoToPanel3 = w; } catch (_) {}
+    }
+    const openSide = window.openReviewSideBySideV52447;
+    if (typeof openSide === 'function' && !openSide.__v530) {
+      const w = function () {
+        syncComparisonPaneOffset();
+        const r = openSide.apply(this, arguments);
+        setTimeout(syncComparisonPaneOffset, 100);
+        setTimeout(syncComparisonPaneOffset, 500);
+        return r;
+      };
+      w.__v530 = true;
+      window.openReviewSideBySideV52447 = w;
+    }
+  }
+
+  document.addEventListener('change', (e) => {
+    if (e.target?.id === 'review-type') { syncReviewTypePanels(); applyReviewTypeWording(); window.syncPage3Completion?.(); }
+    if (e.target?.id === 'eom-overall-rating' && String(e.target.value || '').trim()) {
+      if (invalidRatingInput === e.target) invalidRatingInput = null;
+      e.target.removeAttribute('aria-invalid');
+    }
+    if (e.target?.id === 'ack-checkbox' || e.target?.id === 'eom-overall-rating' || e.target?.id === 'review-type') {
+      setTimeout(() => window.syncPage3Completion?.(), 0);
+      setTimeout(() => window.syncPage3Completion?.(), 80);
+    }
+  }, true);
+  document.addEventListener('input', (e) => {
+    if (e.target?.closest?.('#main-app') && e.target.matches?.('input,textarea,select')) document.body.classList.add('behavior-has-unsaved');
+    if (e.target?.classList?.contains('sbs-kpi-label-input')) { applyReviewTypeWording(); fixRowLabels(); }
+  }, true);
+  window.addEventListener('resize', () => { syncComparisonPaneOffset(); setTimeout(syncComparisonPaneOffset, 80); setTimeout(syncComparisonPaneOffset, 250); adjustPanelScroll(); }, { passive: true });
+  window.addEventListener('scroll', queueComparisonPaneSync, { passive: true });
+  window.addEventListener('comparison-modal-opened', () => { syncComparisonPaneOffset(); setTimeout(syncComparisonPaneOffset, 120); setTimeout(syncComparisonPaneOffset, 500); }, true);
+  window.addEventListener('workflow-panel-changed', () => { syncReviewTypePanels(); applyReviewTypeWording(); syncComparisonPaneOffset(); setTimeout(adjustPanelScroll, 80); setTimeout(adjustPanelScroll, 300); }, true);
+  window.addEventListener('panel-changed', () => { syncReviewTypePanels(); syncComparisonPaneOffset(); setTimeout(adjustPanelScroll, 80); }, true);
+  ['page3-rendered', 'page3-opened', 'page3-preview-updated', 'review-data-loaded', 'kpi-table-ready', 'kpi-refresh-complete'].forEach((name) => {
+    window.addEventListener(name, () => { setTimeout(() => { addOptionalHints(); fixAria(); fixRowLabels(); normalizeComparisonExtras(); applyReviewTypeWording(); syncComparisonPaneOffset(); window.syncPage3Completion?.(); }, 0); }, true);
+  });
+  document.addEventListener('click', (e) => {
+    const next = e.target.closest?.('#btn-next-panel2');
+    if (next && needsOverallRating() && !String(document.getElementById('eom-overall-rating')?.value || '').trim()) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const rating = document.getElementById('eom-overall-rating');
+      invalidRatingInput = rating;
+      rating.setAttribute('aria-invalid', 'true');
+      const enforceRating = () => { if (invalidRatingInput === rating && rating.isConnected && !String(rating.value || '').trim()) rating.setAttribute('aria-invalid', 'true'); };
+      setTimeout(enforceRating, 0); setTimeout(enforceRating, 150);
+      toastError('Choose the Performance Rating before continuing.');
+      rating.focus({ preventScroll: true });
+      rating.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      return;
+    }
+    const submit = e.target.closest?.('#btn-submit-final');
+    if (submit && needsOverallRating() && !String(document.getElementById('eom-overall-rating')?.value || '').trim()) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const rating = document.getElementById('eom-overall-rating');
+      invalidRatingInput = rating;
+      rating.setAttribute('aria-invalid', 'true');
+      const enforceRating = () => { if (invalidRatingInput === rating && rating.isConnected && !String(rating.value || '').trim()) rating.setAttribute('aria-invalid', 'true'); };
+      setTimeout(enforceRating, 0); setTimeout(enforceRating, 150);
+      toastError('Choose the Performance Rating before submitting the review.');
+      rating.focus({ preventScroll: true });
+      return;
+    }
+    if (e.target.closest?.('#btn-refresh-page3-preview')) setTimeout(() => toastOk('Review preview refreshed.'), 150);
+    if (e.target.closest?.('.sbs-remove-row')) setTimeout(() => { if (document.activeElement === document.body) (document.querySelector('#page2-sbs-grid .sbs-remove-row') || document.getElementById('sbs-add-manual-row'))?.focus(); }, 180);
+    if (e.target.closest?.('#sbs-restore-rows')) setTimeout(() => { if (document.activeElement === document.body) document.getElementById('sbs-restore-rows')?.focus(); }, 1100);
+    if (e.target.closest?.('#btn-back-to-panel1')) setTimeout(() => { document.getElementById('review-type')?.focus({ preventScroll: true }); adjustPanelScroll(); }, 160);
+    if (e.target.closest?.('#btn-back-to-panel2,#btn-back-to-panel2-top')) setTimeout(() => { document.getElementById('eom-overall-rating')?.focus({ preventScroll: true }); adjustPanelScroll(); }, 160);
+    if (e.target.closest?.('#v85-tools .v85-tools-button')) setTimeout(fixToolsMenu, 0);
+    if (e.target.closest?.('#btn-nav-history')) { setTimeout(fixHistoryModal, 90); setTimeout(fixHistoryModal, 250); }
+    if (e.target.closest?.('#btn-show-comparison-top,#btn-view-document-side-by-side-page2,#btn-view-document-side-by-side-page3,.side-by-side-launch-row-v52446 button,.comparison-side-pane-v52446')) {
+      setTimeout(syncComparisonPaneOffset, 60); setTimeout(syncComparisonPaneOffset, 250); setTimeout(syncComparisonPaneOffset, 600); setTimeout(syncComparisonPaneOffset, 1000);
+    }
+  }, true);
+
+  let ticks = 0;
+  function maintenance() {
+    ticks += 1;
+    fixHistoryModal();
+    if (invalidKpiInput && invalidKpiInput.isConnected) {
+      const box = document.getElementById('kpi-value-error-v528');
+      if (box && !box.hidden) invalidKpiInput.setAttribute('aria-invalid', 'true');
+    }
+    if (invalidRatingInput && invalidRatingInput.isConnected) {
+      if (String(invalidRatingInput.value || '').trim()) {
+        invalidRatingInput.removeAttribute('aria-invalid');
+        invalidRatingInput = null;
+      } else {
+        invalidRatingInput.setAttribute('aria-invalid', 'true');
+      }
+    }
+    const panel2 = document.getElementById('panel-2');
+    if (panel2 && panel2.getClientRects().length) {
+      syncReviewTypePanels();
+      applyReviewTypeWording();
+      addOptionalHints();
+      normalizeComparisonExtras();
+      if (ticks % 2 === 0) fixRowLabels();
+    }
+    if (ticks % 8 === 0) window.syncPage3Completion?.();
+  }
+  const ready = () => {
+    installWrappers();
+    fixAria();
+    fixToolsMenu();
+    watchHistoryModal();
+    if ('ResizeObserver' in window) {
+      const headerEl = document.querySelector('header.flat-header-v5');
+      if (headerEl) new ResizeObserver(queueComparisonPaneSync).observe(headerEl);
+    }
+    syncComparisonPaneOffset();
+    addOptionalHints();
+    normalizeComparisonExtras();
+    applyReviewTypeWording();
+    syncReviewTypePanels();
+    document.getElementById('btn-next-panel1')?.removeAttribute('disabled');
+    maintenance();
+    setInterval(maintenance, 900);
+    setTimeout(fixToolsMenu, 300);
+    setTimeout(fixToolsMenu, 1200);
+    setTimeout(() => { normalizeComparisonExtras(); syncComparisonPaneOffset(); }, 300);
+    setTimeout(() => { normalizeComparisonExtras(); syncComparisonPaneOffset(); }, 900);
+    setTimeout(syncComparisonPaneOffset, 1600);
+    window.__productionFixesReadyV530 = true;
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready, { once: true });
+  else ready();
+})();
+

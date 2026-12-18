@@ -1189,6 +1189,16 @@ function installDefaults() {
   const start = window.startFreshReviewV52479;
   if (typeof start === 'function' && !start.__v525Defaults) {
     const wrapped = function () {
+      // v530: Start Over clears this employee's drafts before the fresh review opens.
+      window.__prFreshStartV530 = true;
+      try {
+        const emp = document.getElementById('employee-name')?.value || '';
+        const drafts = window.ReviewDraftsV525?.list?.() || {};
+        Object.entries(drafts).forEach(([key, d]) => {
+          if (!emp || d.employee === emp) { try { window.ReviewDraftsV525.remove(key); } catch (_) {} }
+        });
+        try { sessionStorage.removeItem('performanceReview.resumePrompt.v525'); } catch (_) {}
+      } catch (_) {}
       const result = start.apply(this, arguments);
       defaultReportChoices();
       window.__v525SubmissionMarked = false;

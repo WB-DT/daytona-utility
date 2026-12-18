@@ -102,6 +102,7 @@ def kpi_table(period):
             f'<span class="metric-foot"><span class="trend trend-{esc(value["trend"])}">{arrow(value["trend"])}</span>{chip(value["rating"])}</span></td>'
         )
     return (
+        '<p class="table-scroll-hint">Swipe sideways to see every measure.</p>'
         '<div class="table-scroll" role="region" tabindex="0" aria-label="KPI scorecard, scroll to see every measure">'
         f'<table class="kpi-table" data-period="{esc(period["period"])}">'
         f'<caption>{esc(period["label"])} — {esc(period["period"])}</caption>'
@@ -135,6 +136,7 @@ def login_table(rows):
         for r in rows
     )
     return (
+        '<p class="table-scroll-hint">Swipe sideways to see every column.</p>'
         '<div class="table-scroll report-scroll" role="region" tabindex="0" aria-label="Login and Logout report, scroll to see every column">'
         '<table class="report-table" id="login-report-table">'
         '<caption>Login / Logout Report — October 2026</caption>'
@@ -160,6 +162,7 @@ def avaya_table(rows):
         for r in rows
     )
     return (
+        '<p class="table-scroll-hint">Swipe sideways to see every column.</p>'
         '<div class="table-scroll report-scroll" role="region" tabindex="0" aria-label="Avaya report, scroll to see every column">'
         '<table class="report-table" id="avaya-report-table">'
         '<caption>Avaya Report — October 2026</caption>'
@@ -221,6 +224,7 @@ h1,.sheet-title{font:700 27px/1.15 Georgia,"Times New Roman",serif;color:var(--n
 .period-top .label{font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:800;color:var(--muted)}
 .period-top strong{font:700 13px Georgia,serif;color:var(--navy)}
 .table-scroll{width:100%;overflow:auto}
+.table-scroll-hint{display:none}
 .kpi-table{border-collapse:collapse;width:100%;min-width:760px;table-layout:fixed}
 .kpi-table caption{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .kpi-table th{background:var(--navy);color:#fff;font-size:9px;letter-spacing:.03em;line-height:1.25;text-transform:uppercase;text-align:left;padding:9px 8px;border-right:1px solid #34577d;vertical-align:bottom;height:44px}
@@ -296,7 +300,18 @@ h1,.sheet-title{font:700 27px/1.15 Georgia,"Times New Roman",serif;color:var(--n
  .summary-strip{grid-template-columns:1fr 1fr}.report-kpis{grid-template-columns:1fr 1fr}
  .section-head{display:block}.section-head p{text-align:left;margin-top:5px}
  .reports-head{display:block}.reports-head p{text-align:left;margin-top:5px}
- .report-table{font-size:9px;min-width:900px}
+ .table-scroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:#8aa2bd #eef3f9;border:1px solid #d5deea;background:#fff}
+ .table-scroll-hint{display:block;margin:0 0 7px;padding:6px 9px;border:1px dashed #b8c7da;background:#f3f6fa;color:#45566c;font:700 9px/1.35 "Segoe UI",sans-serif;letter-spacing:.03em;text-transform:uppercase}
+ .kpi-table{min-width:680px;table-layout:fixed;font-size:9.5px}
+ .kpi-table th,.kpi-table td{padding:7px 6px;overflow-wrap:normal}
+ .kpi-table th{height:auto;font-size:8px}
+ .metric-value{font-size:13px}
+ .report-table{font-size:9.5px;min-width:820px;table-layout:fixed}
+ .report-table th,.report-table td{padding:5px 4px;overflow-wrap:normal}
+ .report-table th{font-size:7.5px;padding:5px 4px}
+ .report-table th[scope="row"]{font-size:9.5px}
+ .report-table .num{white-space:nowrap}
+ .report-table tr{break-inside:avoid}
  .toolbar{margin:12px 12px 0;flex-wrap:wrap}
 }
 @media print{
@@ -790,7 +805,7 @@ def build_docx():
     r.font.color.rgb = RGBColor.from_string(MUTED)
     r.font.name = "Aptos"
 
-    doc.add_page_break()
+    add_spacer(doc, 3)
     add_heading(doc, "Coaching, commitments and sign-off", "Performance conversation")
     p = doc.add_paragraph()
     p.paragraph_format.space_after = Pt(4)
