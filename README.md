@@ -109,7 +109,7 @@ Each app ships as a zip archive in `release/packages/` and as the same files in 
 |---|---|---:|---:|---|
 | ACT Prerelease | `release/packages/ACTPrerelease.zip` | 2 | 6,487,621 bytes | `75eb1d13c8bf67728bd50d9de8ded128d1dea2f0fba91a90080b6507496a96ef` |
 | Manager Console | `release/packages/ManagersConsole.zip` | 19 | 27,534 bytes | `1b89f2c70daae247639c2b16d6bf829996a0ae86465f5424eef475cc4838b1bf` |
-| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,116,570 bytes | `427d71523d389e5e62bc72bf9740be28fed8e90869a89bc0d75af0beecfa9fed` |
+| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,128,571 bytes | `cb54a1c9e0b808806205026f1ea7726a6e3b779348fbeb0a59891fae810e32bd` |
 
 - `ACTPrerelease.zip`: `ACTPrerelease.html` and `ACT101_Email_Assets.payload.txt`.
 - `ManagersConsole.zip`: `Managers Console.html`, five CSS files under `assets/css/`, ten JS files under `assets/js/`, and three supporting files under `modules/`.
@@ -129,7 +129,15 @@ Verify all three zips and their extracted dependencies:
 python tools/check_package_zips.py --report test-results/zip-smoke/report.json
 ```
 
-The check confirms each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass (ACT 2 files, Manager 19 files, Portal 13 files). Extracted-zip smoke from the current packages: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the Portal/Reporting package loads `PerformanceReviewPortal.html` and `PerformanceReviewReporting.html` with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
+The check confirms each archive is valid, has the exact package files at the root with safe paths, matches the manifest and live source hashes, and has complete local HTML and loader dependencies. Last result: 12 of 12 checks pass (ACT 2 files, Manager 19 files, Portal 13 files). Extracted-zip smoke from the current packages: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the rebuilt Portal/Reporting package loads all four packaged HTML pages (`index.html`, `PerformanceReviewPortal.html`, `PerformanceReviewReporting.html`, and the sample October 2026 review HTML) with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed). Logs and reports are in `test-results/zip-smoke/`.
+
+Run the extracted PerformanceReviewPortal zip browser smoke check:
+
+```
+node tools/check_portal_package_smoke.mjs
+```
+
+This extracts the Portal zip to a temp folder, loads every packaged HTML page in headless Chromium with external scripts (including MSAL) stubbed, and writes `test-results/zip-smoke/portal-load.json`. It fails on any non-200 page, local error response or failed local request, uncaught page error, hash mismatch, or evaluation error.
 
 Verify that the zip sizes and SHA-256 hashes in the release docs match the manifest (read-only):
 

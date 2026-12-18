@@ -681,6 +681,7 @@ function pruneKpiRowsToBaseline() {
   document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
     if (row.classList.contains('sbs-loading-row')) return;
     if (!row.isConnected) return;
+    if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
     if (!allowed.has(kpiRowKey(row))) {
       row.remove();
       removed++;
@@ -695,7 +696,7 @@ async function runSync() {
   const button = document.getElementById('sbs-restore-rows');
   if (button) button.disabled = true;
   try {
-    if (kpiDirty() && !window.confirm('Reset will restore the original parsed KPI values, remove manual KPI rows, and discard the changes saved for this review. Continue?')) return;
+    if (kpiDirty() && !window.confirm('Reset will restore the original parsed KPI values, restore removed rows, and discard the changes saved for this review. Continue?')) return;
     window.__sbsUserRemovedAllRowsV529 = false;
     window.__removedSideBySideKeys?.clear?.();
     try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
@@ -732,7 +733,7 @@ function installSync() {
   const button = document.getElementById('sbs-restore-rows');
   if (button) {
     button.innerHTML = '<i aria-hidden="true" class="fas fa-rotate"></i> Reset KPI rows';
-    button.title = 'Reset the KPI table to the original parsed values and remove manual KPI rows.';
+    button.title = 'Reset the KPI table to the original parsed values. Removed rows are restored.';
     button.removeAttribute('aria-label');
     button.dataset.v525Sync = 'true';
   }

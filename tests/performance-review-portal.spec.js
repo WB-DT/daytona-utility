@@ -72,6 +72,28 @@ async function revealAll(page) {
     ["login-overlay", "login-screen", "signin-overlay", "panel1-lock-overlay"].forEach((id) => document.getElementById(id)?.remove());
     const app = document.getElementById("main-app");
     if (app) app.style.setProperty("display", "block", "important");
+    if (window.__specGateGuard) return;
+    window.__specGateGuard = true;
+    // The portal's async sign-in check can finish after this reveal and put the
+    // auth gate back. Keep it off so a late timer cannot hide the app or tools.
+    window.setAuthGateActive = () => {};
+    const keepRevealed = () => {
+      if (document.body.classList.contains("auth-gate-active")) document.body.classList.remove("auth-gate-active");
+      const main = document.getElementById("main-app");
+      if (main && getComputedStyle(main).display === "none") main.style.setProperty("display", "block", "important");
+      const tools = document.getElementById("v85-tools");
+      if (tools && (tools.hasAttribute("inert") || tools.getAttribute("aria-hidden") === "true")) {
+        tools.removeAttribute("inert");
+        tools.removeAttribute("aria-hidden");
+      }
+    };
+    keepRevealed();
+    window.__specGateGuardTimer = setInterval(keepRevealed, 100);
+    new MutationObserver(keepRevealed).observe(document.body, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ["style", "class", "inert", "aria-hidden"],
+    });
   });
 }
 
@@ -436,11 +458,20 @@ test.describe("Performance Review Portal", () => {
     expect(info.itemCount).toBeGreaterThan(2);
 
     // Open with the trigger, then move with ArrowDown, End and Escape.
+    await page.waitForFunction(() => {
+      const trigger = document.querySelector("#v85-tools .v85-tools-button");
+      return Boolean(trigger && trigger.getClientRects().length > 0);
+    }, null, { timeout: 10000 });
     let opened = false;
     for (let attempt = 0; attempt < 5 && !opened; attempt += 1) {
       await clickControl(page, "#v85-tools .v85-tools-button");
       await page.waitForTimeout(150);
-      opened = await page.evaluate(() => document.getElementById("v85-tools").classList.contains("open"));
+      opened = await page.evaluate(() => {
+        const tools = document.getElementById("v85-tools");
+        if (!tools?.classList.contains("open")) return false;
+        return [...tools.querySelectorAll(".v85-tools-menu button,.v85-tools-menu a[href],.v85-tools-menu select,.v85-tools-menu input")]
+          .some((el) => !el.disabled && el.getClientRects().length > 0);
+      });
     }
     expect(opened).toBe(true);
     const firstFocus = await page.evaluate(() => {

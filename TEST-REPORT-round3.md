@@ -14,7 +14,7 @@
 - Round-table probes: 44 of 44 checks pass across the six seats (a11y 7, mobile 8, newbie 8, power 6, chaos 9, debug 6); the saved `probe.json` files confirm these counts.
 - Axe-core (WCAG 2.2 AA tags): 0 violations on ACT desktop, 0 violations on ACT with the action toast visible, and 0 violations on Manager Console desktop with the fixture.
 - Package smoke: 9 of 9 checks pass on the rebuilt `ACTPrerelease` package, including image hydration and diagnostics export. All 34 files in the three packages match the live source hashes.
-- GitHub zip packages: `ACTPrerelease.zip` (2 files, 6,487,621 bytes, SHA-256 `75eb1d13c8bf67728bd50d9de8ded128d1dea2f0fba91a90080b6507496a96ef`), `ManagersConsole.zip` (19 files, 27,534 bytes), and `PerformanceReviewPortal.zip` (13 files, 1,116,570 bytes, SHA-256 `427d71523d389e5e62bc72bf9740be28fed8e90869a89bc0d75af0beecfa9fed`). All 12 zip integrity, safety, hash, and dependency checks pass; every package file matches its live source.
+- GitHub zip packages: `ACTPrerelease.zip` (2 files, 6,487,621 bytes, SHA-256 `75eb1d13c8bf67728bd50d9de8ded128d1dea2f0fba91a90080b6507496a96ef`), `ManagersConsole.zip` (19 files, 27,534 bytes), and `PerformanceReviewPortal.zip` (13 files, 1,128,571 bytes, SHA-256 `cb54a1c9e0b808806205026f1ea7726a6e3b779348fbeb0a59891fae810e32bd`). All 12 zip integrity, safety, hash, and dependency checks pass; every package file matches its live source.
 - Package doc check: `python tools/check_package_docs.py` passes 8 of 8; zip sizes and SHA-256 hashes in `README.md`, `TEST-REPORT-round3.md`, `FINAL-10-REPORT.md`, and `AGENT-BRIEF.md` match `release/packages/MANIFEST.json`.
 - Extracted zip smoke: ACT package 9 of 9, ACT Playwright 19 of 19, Manager Playwright 6 of 6, and the Portal/Reporting package loads `PerformanceReviewPortal.html` and `PerformanceReviewReporting.html` with HTTP 200, zero local 404s, zero page errors, and the packaged reporting file matches the tested SHA-256 (external scripts, including MSAL, stubbed).
 - Guides rebuilt from the live pair: ACT 29 slides (10 steps, 17 sections); Manager Console 23 slides (11 steps, 10 sections). WebM and MP4 videos captured again.
@@ -28,7 +28,7 @@ Each archive holds only runtime files at the archive root, with no outer folder.
 |---|---|---:|---:|---|
 | ACT Prerelease | `release/packages/ACTPrerelease.zip` | 2 | 6,487,621 | `75eb1d13c8bf67728bd50d9de8ded128d1dea2f0fba91a90080b6507496a96ef` |
 | Manager Console | `release/packages/ManagersConsole.zip` | 19 | 27,534 | `1b89f2c70daae247639c2b16d6bf829996a0ae86465f5424eef475cc4838b1bf` |
-| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,116,570 | `427d71523d389e5e62bc72bf9740be28fed8e90869a89bc0d75af0beecfa9fed` |
+| Performance Review Portal | `release/packages/PerformanceReviewPortal.zip` | 13 | 1,128,571 | `cb54a1c9e0b808806205026f1ea7726a6e3b779348fbeb0a59891fae810e32bd` |
 
 Checks on the zips:
 
@@ -40,7 +40,7 @@ Checks on the zips:
 | Extracted ACT zip package smoke | 9 of 9 pass (`test-results/zip-smoke/act-package/report.json`) |
 | Extracted ACT zip Playwright | 19 of 19 pass (`act-playwright.log`) |
 | Extracted Manager zip Playwright | 6 of 6 pass (`manager-playwright.log`) |
-| Extracted Portal local load | HTTP 200, 216 body text chars, 0 local 404s, 0 page errors; external scripts including MSAL stubbed (`portal-load.json`) |
+| Extracted Portal browser smoke (`node tools/check_portal_package_smoke.mjs`) | All 4 packaged HTML pages load with HTTP 200: `index.html` and `PerformanceReviewPortal.html` 216 body text chars, `PerformanceReviewReporting.html` 5,635, sample review 8,532; 0 local 404s, 0 failed local requests, 0 page errors; archive hash and reporting hash match the manifest; external scripts including MSAL stubbed (`portal-load.json`) |
 
 ## Completion score: 10/10 (tested scope)
 
@@ -51,7 +51,7 @@ This score covers the evidence in this report. The Limits section lists items th
 | Live pair fixes | Complete: ACT mobile list, search escaping, accessibility, diagnostics, payload hydration, deep links, Masonville flow, Manager-style toast; Manager notifications, account-switch race, activity-cache failures and stale prefetch, queue layout, labels, dead controls removed. |
 | Live checks | Pass: static, 26 staged assertions, 22 Manager smoke checks, 44 probe checks on two runs, 27 Playwright tests, 129 Performance Review Reporting checks. |
 | Guides | Current: ACT 29 slides, Manager 23 slides, fresh WebM/MP4 videos, previews, match the live UI. |
-| Packages and zips | Current: 34 files match live hashes; 3 zips rebuilt and verified; 12 of 12 zip checks pass; package doc check 8 of 8; ACT package smoke 9 of 9, extracted ACT Playwright 25 of 25, Manager Playwright 6 of 6, and Portal/Reporting extracted load pass. |
+| Packages and zips | Current: 34 files match live hashes; 3 zips rebuilt and verified; 12 of 12 zip checks pass; package doc check 8 of 8; ACT package smoke 9 of 9, extracted ACT Playwright 25 of 25, Manager Playwright 6 of 6, and Portal extracted browser smoke passes on all 4 pages. |
 | Round table | Current and live: All projects default scope monitoring all 3 project folders, full horde roster (18 seats across 3 projects, 6 in one project), 6 seat reports per project, six ACT seat reports with 44/44 probe checks and 15 fixed/0 open, Performance Review Portal final seat reports with 32 fixed/0 open after the 2026-12-16 closure of C-07, C-08 and P-06, live-test findings noted without counting as open, new PerformanceReviewReporting role reports with 28 unique locally checkable findings fixed and 0 open, merged feed with full history (48 ACT, 17 Workforce, 42 Performance Review Portal feed notes plus live-log updates), day dividers and reply labels, day detail filter, full-history Stats by app table with total row, combined tracker totals 46 work/134 fixes/1 AI/1,088 checks/37 h/$1,850 across 8 project-days (Dec 10–16), all-project or individual XLSX exports, markup plus CSS and eleven modules using one shared tracker-rules source, server-supplied history summaries and combined totals, stable idle polls, retained keyboard focus across polls, live updates, archive loads, scope switches, removed-item fallbacks, and empty-state focus to the Live toggle, immediate offline-banner recovery, full-width stacked storyboard frames, larger full-size screenshot dialog, fresh-request failed-image retry on reopen, and one shared screenshot-rule definition (`tools/roundtable-media.mjs`) used by the server, log CLI, and Director skill, Team Hub cross-chat notes/presence and live combined totals, and a repeatable 134-check harness (`tools/check-roundtable.mjs`). |
 | Limits | Real Microsoft sign-in, Dataverse writes, Graph mail, and Power Automate delivery are not tested; checks use fixtures. |
 
