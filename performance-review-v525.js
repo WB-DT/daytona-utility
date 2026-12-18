@@ -124,7 +124,8 @@ function rowValue(row, index) {
   const cell = row?.cells?.[index];
   if (!cell) return '';
   const control = cell.querySelector('input,textarea,select');
-  return clean(control ? control.value : cell.textContent);
+  const displayed = clean(control ? control.value : '');
+  return displayed || clean(cell.textContent).replace(/^[—–-]$/, '');
 }
 function captureKpis() {
   return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row => ({
@@ -346,7 +347,17 @@ function saveDraft(silent) {
     if (!silent) toast('This browser could not save the review. Local storage may be full or blocked.', true);
     return null;
   }
-  if (!silent) toast('Review saved in this browser until ' + monthEndLabel() + '.');
+  window.__prLocalSaveAt = Date.now();
+  try {
+    document.body.classList.remove('behavior-has-unsaved');
+    const saveState = document.getElementById('ux-save-state');
+    if (saveState) {
+      saveState.classList.add('saved');
+      const label = saveState.querySelector('span:last-child');
+      if (label) label.textContent = 'Changes held for this browser session';
+    }
+  } catch (_) {}
+  if (!silent && !(window.__demoReviewActive === true && window.__demoSavingDraft !== true)) toast('Review saved in this browser until ' + monthEndLabel() + '.');
   renderDraftList();
   return { ...store.drafts[key], overwrote: !!previous };
 }
@@ -433,7 +444,8 @@ function signedName(file) {
 }
 async function storeSignedFile(file) {
   const key = draftKey(employeeName(), reviewType()) + '|' + reviewPeriod();
-  if (!/\.docx$/i.test(String(file?.name || ''))) throw new Error('Signed upload must be a .docx file.');
+  if (!/\.(docx|pdf)$/i.test(String(file?.name || ''))) throw new Error('Signed upload must be a .docx or .pdf file.');
+  if (Number(file?.size || 0) > 32 * 1024 * 1024) throw new Error('Signed upload must be 32 MB or smaller.');
   const base64 = await readFileBase64(file);
   const db = await signedDb();
   await new Promise((resolve, reject) => {
@@ -623,6 +635,11 @@ function restoreBaseline() {
       if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
       const original = baseline.get(kpiRowKey(row));
       if (!original) return;
+      const labelInput = row.querySelector('.sbs-kpi-label-input');
+      if (labelInput && original.label && labelInput.value !== original.label) {
+        labelInput.value = original.label;
+        labelInput.dataset.kpiNameChanged = 'false';
+      }
       for (const [index, value] of [[1, original.previous], [3, original.current]]) {
         const cell = row.cells?.[index];
         if (!cell) continue;
@@ -656,45 +673,75 @@ function restoreBaseline() {
     applyingBaseline = false;
   }
 }
+let syncBusy = false;
+function pruneKpiRowsToBaseline() {
+  const allowed = new Set(baseline.keys());
+  if (!allowed.size) return 0;
+  let removed = 0;
+  document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
+    if (row.classList.contains('sbs-loading-row')) return;
+    if (!row.isConnected) return;
+    if (row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true') return;
+    if (!allowed.has(kpiRowKey(row))) {
+      row.remove();
+      removed++;
+    }
+  });
+  if (removed) normalizeRatingColors();
+  return removed;
+}
 async function runSync() {
-  if (kpiDirty() && !window.confirm('Sync will restore the original parsed KPI values and discard the changes saved for this review. Continue?')) return;
-  window.__removedSideBySideKeys?.clear?.();
-  try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
-  try { sessionStorage.removeItem('performanceReview.manualKpiRatings.v139'); } catch (_) {}
-  window.__kpiTrackedEditsV224 = [];
-  window.__sbsUserEditingV99 = false;
-  const renderer = window.__v415KpiRenderer;
+  if (syncBusy) return;
+  syncBusy = true;
+  const button = document.getElementById('sbs-restore-rows');
+  if (button) button.disabled = true;
   try {
-    if (typeof renderer?.refresh === 'function') await renderer.refresh();
-    else if (typeof window.KpiRuntimeAuthorityV52422?.refresh === 'function') await window.KpiRuntimeAuthorityV52422.refresh();
-    else if (typeof window.__v416Aggregation?.refresh === 'function') await window.__v416Aggregation.refresh();
-  } catch (error) { console.warn('[v525 sync]', error); }
-  // refresh can still leave user-typed cells in place while it re-renders. Put every captured
-  // baseline value back explicitly, including ratings and aggregation datasets.
-  await new Promise(resolve => setTimeout(resolve, 250));
-  restoreBaseline();
-  const store = readStore();
-  const key = draftKey(employeeName(), reviewType());
-  if (key && store.drafts[key]) {
-    store.drafts[key].state.kpis = [];
-    store.drafts[key].state.fields = captureFields();
-    writeStore(store);
-    renderDraftList();
+    if (kpiDirty() && !window.confirm('Reset will restore the original parsed KPI values, restore removed rows, and discard the changes saved for this review. Continue?')) return;
+    window.__sbsUserRemovedAllRowsV529 = false;
+    window.__removedSideBySideKeys?.clear?.();
+    try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
+    try { sessionStorage.removeItem('performanceReview.manualKpiRatings.v139'); } catch (_) {}
+    window.__kpiTrackedEditsV224 = [];
+    window.__sbsUserEditingV99 = false;
+    const renderer = window.__v415KpiRenderer;
+    try {
+      if (typeof renderer?.refresh === 'function') await renderer.refresh();
+      else if (typeof window.KpiRuntimeAuthorityV52422?.refresh === 'function') await window.KpiRuntimeAuthorityV52422.refresh();
+      else if (typeof window.__v416Aggregation?.refresh === 'function') await window.__v416Aggregation.refresh();
+    } catch (error) { console.warn('[v525 sync]', error); }
+    await new Promise(resolve => setTimeout(resolve, 250));
+    restoreBaseline();
+    pruneKpiRowsToBaseline();
+    [120, 500, 1200, 2400, 3400].forEach(delay => setTimeout(pruneKpiRowsToBaseline, delay));
+    const store = readStore();
+    const key = draftKey(employeeName(), reviewType());
+    if (key && store.drafts[key]) {
+      store.drafts[key].state.kpis = [];
+      store.drafts[key].state.fields = captureFields();
+      writeStore(store);
+      renderDraftList();
+    }
+    toast('KPI rows reset to the original parsed values.');
+  } finally {
+    setTimeout(() => {
+      syncBusy = false;
+      if (button?.isConnected) button.disabled = false;
+    }, 900);
   }
-  toast('KPI rows reset to the original parsed values.');
 }
 function installSync() {
   const button = document.getElementById('sbs-restore-rows');
   if (button) {
-    button.innerHTML = '<i aria-hidden="true" class="fas fa-rotate"></i> Sync';
-    button.title = 'Reset the KPI table to the original parsed values. You are warned before saved changes are removed.';
-    button.setAttribute('aria-label', 'Sync KPI rows back to the original parsed values');
+    button.innerHTML = '<i aria-hidden="true" class="fas fa-rotate"></i> Reset KPI rows';
+    button.title = 'Reset the KPI table to the original parsed values. Removed rows are restored.';
+    button.removeAttribute('aria-label');
     button.dataset.v525Sync = 'true';
   }
   window.addEventListener('click', event => {
     if (!event.target?.closest?.('#sbs-restore-rows')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (syncBusy) return;
     void runSync();
   }, true);
 }
@@ -722,11 +769,41 @@ function ensureModal() {
   modal.addEventListener('click', event => { if (event.target === modal) closeDrafts(); });
   modal.querySelector('#drafts-close-v525').addEventListener('click', closeDrafts);
   modal.querySelector('#drafts-start-next-v525').addEventListener('click', () => {
+    window.__startNextV526 = (window.__startNextV526 || 0) + 1;
+    const previousPeriod = selectedReviewPeriod();
+    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    let nextPeriod = '';
+    const match = previousPeriod.match(/^([A-Za-z]+)\s+(\d{4})$/);
+    if (match && months.includes(match[1])) {
+      const date = new Date(Number(match[2]), months.indexOf(match[1]) + 1, 1);
+      nextPeriod = months[date.getMonth()] + ' ' + date.getFullYear();
+    }
     closeDrafts();
+    window.__prSuppressAuthToastUntil = Date.now() + 5000;
     try {
       if (typeof window.startFreshReviewV52479 === 'function') window.startFreshReviewV52479();
       else window.location.reload();
     } catch (_) { window.location.reload(); }
+    if (nextPeriod) {
+      let attempts = 0;
+      const apply = () => {
+        const field = document.getElementById('review-period');
+        if (field) {
+          if (field.tagName === 'SELECT') {
+            const option = [...field.options].find(item => item.textContent.trim() === nextPeriod || item.value === nextPeriod);
+            if (option) field.value = option.value;
+          } else {
+            field.value = nextPeriod;
+          }
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        attempts += 1;
+        if (attempts > 50) clearInterval(timer);
+      };
+      const timer = setInterval(apply, 200);
+      apply();
+      window.showToast?.('Started the ' + nextPeriod + ' review.', 'success');
+    }
   });
   modal.querySelector('#drafts-list-v525').addEventListener('click', event => {
     const resume = event.target.closest('[data-resume-draft]');
@@ -777,10 +854,15 @@ function openDrafts(promptMode) {
   modal.querySelector('[data-resume-draft],#drafts-close-v525')?.focus?.();
 }
 function closeDrafts() {
+  window.__closeDraftsV526 = (window.__closeDraftsV526 || 0) + 1;
   const modal = document.getElementById('drafts-modal-v525');
   if (!modal) return;
   modal.classList.remove('open');
   document.body.style.overflow = '';
+  setTimeout(() => {
+    const trigger = document.querySelector('#btn-saved-reviews:not([hidden])') || document.getElementById('btn-saved-reviews');
+    try { trigger?.focus?.(); } catch (_) {}
+  }, 90);
 }
 
 /* ---------- completed reviews (Dataverse) ---------- */
@@ -874,10 +956,12 @@ function completedReviewRowHtml(row) {
     '<span data-completed-status="' + escapeHtml(row.id) + '" role="status"></span></div>' +
     '<div class="review-draft-buttons-v525">' +
     (row.hasFile ? '<button class="btn btn-secondary" type="button" data-completed-open="' + escapeHtml(row.id) + '">Open file</button>' : '') +
-    '<label class="btn btn-primary" style="cursor:pointer">' + (row.hasFile ? 'Replace file' : 'Upload completed review') +
-    '<input type="file" accept=".docx,.pdf" data-completed-upload="' + escapeHtml(row.id) + '" style="position:absolute;width:0;height:0;opacity:0"></label>' +
+    '<button class="btn btn-primary review-upload-button-v525" type="button" data-completed-upload-button="' + escapeHtml(row.id) + '">' + (row.hasFile ? 'Replace file' : 'Upload completed review') + '</button>' +
+    '<input type="file" accept=".docx,.pdf" data-completed-upload="' + escapeHtml(row.id) + '" hidden tabindex="-1">' +
     '</div></div>';
 }
+const completedUploadBusy = new Set();
+
 function ensureCompletedReviewsModal() {
   let modal = document.getElementById('completed-reviews-modal-v525');
   if (modal) return modal;
@@ -901,6 +985,13 @@ function ensureCompletedReviewsModal() {
   modal.querySelector('#completed-reviews-refresh-v525').addEventListener('click', () => { refreshCompletedReviews(); });
   const list = modal.querySelector('#completed-reviews-list-v525');
   list.addEventListener('click', async event => {
+    const choose = event.target.closest?.('[data-completed-upload-button]');
+    if (choose) {
+      if (choose.disabled) return;
+      const input = [...list.querySelectorAll('[data-completed-upload]')].find(node => node.dataset.completedUpload === choose.dataset.completedUploadButton);
+      if (input) input.click();
+      return;
+    }
     const open = event.target.closest?.('[data-completed-open]');
     if (!open) return;
     const row = completedReviews.rows.find(item => item.id === open.dataset.completedOpen);
@@ -914,8 +1005,20 @@ function ensureCompletedReviewsModal() {
     const file = input.files && input.files[0];
     input.value = '';
     if (!row || !file) return;
-    if (row.hasFile && !window.confirm('Replace the completed review file already attached to this review?')) return;
     const status = list.querySelector('[data-completed-status="' + row.id + '"]');
+    if (completedUploadBusy.has(row.id)) {
+      if (status) status.textContent = 'An upload is already running for this review.';
+      return;
+    }
+    if (file.size > 32 * 1024 * 1024) {
+      if (status) status.textContent = 'Choose a completed review file 32 MB or smaller.';
+      toast('Choose a completed review file 32 MB or smaller.', true);
+      return;
+    }
+    if (row.hasFile && !window.confirm('Replace the completed review file already attached to this review?')) return;
+    completedUploadBusy.add(row.id);
+    const button = [...list.querySelectorAll('[data-completed-upload-button]')].find(node => node.dataset.completedUploadButton === row.id);
+    if (button) { button.disabled = true; button.textContent = 'Uploading…'; }
     if (status) status.textContent = 'Uploading ' + file.name + '…';
     try {
       await uploadCompletedReview(row, file);
@@ -924,6 +1027,12 @@ function ensureCompletedReviewsModal() {
     } catch (error) {
       if (status) status.textContent = 'Upload failed: ' + (error?.message || error);
       toast('Could not upload the completed review.', true);
+    } finally {
+      completedUploadBusy.delete(row.id);
+      if (button?.isConnected) {
+        button.disabled = false;
+        button.textContent = row.hasFile ? 'Replace file' : 'Upload completed review';
+      }
     }
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && modal.classList.contains('open')) closeCompletedReviews(); });
@@ -947,9 +1056,24 @@ async function refreshCompletedReviews() {
     list.innerHTML = completedReviews.rows.length
       ? completedReviews.rows.map(completedReviewRowHtml).join('')
       : '<div class="review-draft-empty-v525">No completed reviews recorded in Dataverse for ' + escapeHtml(employee) + '.</div>';
+    const successNote = modal.querySelector('.review-draft-note-v525');
+    if (successNote) successNote.textContent = 'Uploads attach the completed .docx or .pdf to the review record in Dataverse.';
   } catch (error) {
     completedReviews.rows = [];
-    list.innerHTML = '<div class="review-draft-empty-v525">Could not load completed reviews: ' + escapeHtml(error?.message || error) + '</div>';
+    const reason = String(error?.message || error);
+    const signedOut = /signed-in|sign in|account|token/i.test(reason);
+    const unreachable = !signedOut && /failed to fetch|networkerror|load failed|network request failed|fetch/i.test(reason);
+    list.innerHTML = '<div class="review-draft-empty-v525">' + (signedOut
+      ? 'Completed reviews need a Microsoft sign-in. Sign in, then choose Refresh.'
+      : unreachable
+        ? 'Could not reach Dataverse. Check your connection, then choose Refresh.'
+        : 'Could not load completed reviews. Choose Refresh to try again.') + '</div>';
+    const note = modal.querySelector('.review-draft-note-v525');
+    if (note) note.textContent = signedOut
+      ? 'Microsoft sign-in is needed to load and upload completed reviews in Dataverse.'
+      : unreachable
+        ? 'Completed reviews need a connection to Dataverse. Your sign-in and records are unchanged.'
+        : 'Uploads attach the completed .docx or .pdf to the review record in Dataverse.';
   }
 }
 function openCompletedReviews() {
@@ -1065,6 +1189,16 @@ function installDefaults() {
   const start = window.startFreshReviewV52479;
   if (typeof start === 'function' && !start.__v525Defaults) {
     const wrapped = function () {
+      // v530: Start Over clears this employee's drafts before the fresh review opens.
+      window.__prFreshStartV530 = true;
+      try {
+        const emp = document.getElementById('employee-name')?.value || '';
+        const drafts = window.ReviewDraftsV525?.list?.() || {};
+        Object.entries(drafts).forEach(([key, d]) => {
+          if (!emp || d.employee === emp) { try { window.ReviewDraftsV525.remove(key); } catch (_) {} }
+        });
+        try { sessionStorage.removeItem('performanceReview.resumePrompt.v525'); } catch (_) {}
+      } catch (_) {}
       const result = start.apply(this, arguments);
       defaultReportChoices();
       window.__v525SubmissionMarked = false;
@@ -1116,16 +1250,31 @@ function addSignedUpload() {
   const box = document.createElement('section');
   box.id = 'signed-review-upload-v525';
   box.style.cssText = 'margin-top:1.25rem;padding:1rem;border:1px solid var(--border,#cbd5e1);border-radius:12px;background:var(--bg-input,#fff);text-align:left';
-  box.innerHTML = '<h3 style="margin:0 0 .35rem;font-size:1rem"><i class="fas fa-signature"></i> Upload the signed review</h3>' +
-    '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is saved locally and uploaded to SharePoint.</p>' +
-    '<input id="signed-review-file-v525" type="file" accept=".docx" aria-label="Upload signed review file" />' +
+  box.innerHTML = '<h3 style="margin:0 0 .35rem;font-size:1rem"><i class="fas fa-signature" aria-hidden="true"></i> Upload the signed review</h3>' +
+    '<p style="margin:0 0 .6rem;font-size:.84rem;color:var(--text-muted,#52606d)">Attach the signed PDF or Word file. It is saved locally and uploaded to SharePoint. This does not replace the completed review attached to the Dataverse record; use Completed reviews → Upload completed review for that record.</p>' +
+    '<div class="signed-review-upload-actions-v528"><button id="signed-review-choose-v525" type="button" class="btn btn-primary" aria-describedby="signed-review-status-v525">Choose signed PDF or Word</button>' +
+    '<input id="signed-review-file-v525" type="file" accept=".docx,.pdf" hidden tabindex="-1" aria-label="Upload signed review file" /></div>' +
     '<p id="signed-review-status-v525" role="status" style="margin:.55rem 0 0;font-size:.82rem;color:var(--text-muted,#52606d)">Target SharePoint folder: ' +
     escapeHtml(reviewSharePointFolderV525()) + '</p>';
   card.appendChild(box);
-  box.querySelector('#signed-review-file-v525').addEventListener('change', async event => {
+  const input = box.querySelector('#signed-review-file-v525');
+  const button = box.querySelector('#signed-review-choose-v525');
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', async event => {
     const file = event.target.files?.[0];
     const status = box.querySelector('#signed-review-status-v525');
+    input.value = '';
     if (!file || !status) return;
+    if (!/\.(docx|pdf)$/i.test(String(file.name || ''))) {
+      status.textContent = 'Choose a signed PDF or Word file.';
+      return;
+    }
+    if (file.size > 32 * 1024 * 1024) {
+      status.textContent = 'Choose a signed review file 32 MB or smaller.';
+      return;
+    }
+    button.disabled = true;
+    button.textContent = 'Uploading…';
     try {
       const result = await storeSignedFile(file);
       if (result.uploaded) {
@@ -1139,6 +1288,9 @@ function addSignedUpload() {
     } catch (error) {
       status.textContent = 'Could not save the signed file: ' + (error.message || error);
       toast('Could not save the signed file.', true);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Choose signed PDF or Word';
     }
   });
 }
@@ -1189,6 +1341,54 @@ function waitForApp() {
     }
     if (tries > 600) clearInterval(timer);
   }, 100);
+}
+
+/* ---------- portal guards (history, date Tab stops, upload unload) ---------- */
+function installPortalGuards() {
+  // Browser Back stays in the portal: close an open review dialog, then keep a guard history entry.
+  const GUARD = '__portalHistoryGuard';
+  const markGuard = () => {
+    try {
+      if (history.state && typeof history.state === 'object' && history.state[GUARD] === true) return;
+      const base = history.state && typeof history.state === 'object' ? history.state : {};
+      history.pushState({ ...base, [GUARD]: true }, '', location.href);
+    } catch (error) {}
+  };
+  markGuard();
+  window.addEventListener('popstate', () => {
+    const openDialog = [...document.querySelectorAll('.review-draft-modal-v525.open')].find(node => node.getClientRects().length > 0);
+    if (openDialog) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    markGuard();
+  });
+
+  // Native date inputs take one Tab stop each. Arrow keys still move between and edit date parts.
+  const isTabbable = node => {
+    if (!node || node.disabled || node.tabIndex < 0) return false;
+    if (node.tagName === 'INPUT' && node.type === 'hidden') return false;
+    if (node.closest('[inert], [aria-hidden="true"]')) return false;
+    const style = getComputedStyle(node);
+    return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+  };
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement) || field.type !== 'date' || (field.id !== 'review-date' && field.id !== 'hire-date')) return;
+    if (!isTabbable(field)) return;
+    const stops = [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')].filter(isTabbable);
+    const index = stops.indexOf(field);
+    if (index < 0) return;
+    const next = stops[index + (event.shiftKey ? -1 : 1)];
+    if (!next && event.shiftKey) return;
+    event.preventDefault();
+    if (next) next.focus();
+  }, true);
+
+  // Warn before unload while a completed-review upload is still in flight.
+  window.addEventListener('beforeunload', event => {
+    if (!completedUploadBusy.size) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
 }
 
 /* ---------- boot ---------- */
@@ -1263,6 +1463,14 @@ function boot() {
     }, true);
   }
   window.addEventListener('beforeunload', () => {
+    if (window.__prFreshStartV530) {
+      try {
+        const store = readStore();
+        const key = draftKey(employeeName(), reviewType());
+        if (key && store.drafts[key]) { delete store.drafts[key]; writeStore(store); }
+      } catch (_) {}
+      return;
+    }
     if (employeeName() && !document.getElementById('main-app')?.classList.contains('docx-finalized')) saveDraft(true);
   });
   waitForApp();
@@ -1286,6 +1494,7 @@ window.ReviewDraftsV525 = Object.freeze({
     return { edited: kpiEdited, applying: applyingBaseline, dirty: kpiDirty(), baseline: [...baseline.entries()].slice(0, 6), baselineSize: baseline.size, captureError, rows: document.querySelectorAll(KPI_ROW_SELECTOR).length, firstRow };
   }
 });
+installPortalGuards();
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
 else boot();
 })();
