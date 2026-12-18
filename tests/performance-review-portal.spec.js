@@ -20,6 +20,30 @@ function staging() {
 }
 
 async function stubNetwork(page) {
+  await page.addInitScript(() => {
+    // Count the SavedReviewController startup restore timers and their async restore work.
+    const tracker = { scheduled: 0, pending: 0 };
+    window.__specRestoreTimers = tracker;
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = function (fn, delay, ...args) {
+      if (typeof fn === "function" && /restoreActive\(/.test(Function.prototype.toString.call(fn))) {
+        tracker.scheduled += 1;
+        tracker.pending += 1;
+        return nativeSetTimeout(function (...callbackArgs) {
+          let result;
+          try {
+            result = fn.apply(this, callbackArgs);
+          } catch (error) {
+            tracker.pending -= 1;
+            throw error;
+          }
+          Promise.resolve(result).catch(() => {}).finally(() => { tracker.pending -= 1; });
+          return result;
+        }, delay, ...args);
+      }
+      return nativeSetTimeout(fn, delay, ...args);
+    };
+  });
   await page.route("**/*", (route) => {
     const url = route.request().url();
     if (url.startsWith(BASE)) return route.continue();
@@ -36,14 +60,34 @@ function trackErrors(page, errors) {
   });
 }
 
-async function gotoPortal(page) {
-  await page.goto(`${BASE}/index.html?run=${Date.now()}`, { waitUntil: "commit", timeout: 60000 });
+async function waitDocumentLoaded(page) {
   await page.waitForFunction(
     () => !!document.querySelector("#review-type") && typeof window.goToPanel2 === "function",
     null,
     { timeout: 60000 }
   );
+  await page.waitForLoadState("load", { timeout: 60000 });
+  await page.waitForFunction(
+    () => document.readyState === "complete" && document.documentElement.dataset.startupState === "page1-ready-v156",
+    null,
+    { timeout: 30000 }
+  );
+  // Two page-1 startup handlers run on load timers. Let them finish before setup.
+  await page.waitForTimeout(150);
   await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+  // SavedReviewController runs restore passes 750 ms and 2500 ms after its IndexedDB setup, plus
+  // one 250 ms after load when that listener is attached in time. The IndexedDB setup can finish
+  // after load, so the load pass is optional. Wait until every scheduled pass has fired and its
+  // async restore work has settled, so a late restore cannot overwrite values the test sets later.
+  await page.waitForFunction(() => {
+    const tracker = window.__specRestoreTimers;
+    return Boolean(tracker && tracker.scheduled >= 2 && tracker.pending === 0);
+  }, null, { timeout: 30000 });
+}
+
+async function gotoPortal(page) {
+  await page.goto(`${BASE}/index.html?run=${Date.now()}`, { waitUntil: "commit", timeout: 60000 });
+  await waitDocumentLoaded(page);
 }
 
 async function ensurePeriodAndDate(page) {
@@ -66,34 +110,20 @@ async function ensurePeriodAndDate(page) {
 }
 
 async function revealAll(page) {
+  // The portal's async sign-in check runs after DOMContentLoaded. Wait until it settles in its
+  // signed-out state before opening the gate, so no late sign-in handler can hide the app again.
+  await page.waitForFunction(() => {
+    const state = window.connectionStatusState?.auth;
+    const label = document.querySelector("#conn-auth .label");
+    return state?.label === "Auth: Sign-in required" && /Sign-in required/.test(label?.textContent || "");
+  }, null, { timeout: 30000 });
   await page.evaluate(() => {
+    if (typeof window.setAuthGateActive === "function") window.setAuthGateActive(false);
     document.body.classList.remove("auth-gate-active", "archive-loader-active");
     document.querySelectorAll("[inert]").forEach((node) => node.removeAttribute("inert"));
     ["login-overlay", "login-screen", "signin-overlay", "panel1-lock-overlay"].forEach((id) => document.getElementById(id)?.remove());
     const app = document.getElementById("main-app");
     if (app) app.style.setProperty("display", "block", "important");
-    if (window.__specGateGuard) return;
-    window.__specGateGuard = true;
-    // The portal's async sign-in check can finish after this reveal and put the
-    // auth gate back. Keep it off so a late timer cannot hide the app or tools.
-    window.setAuthGateActive = () => {};
-    const keepRevealed = () => {
-      if (document.body.classList.contains("auth-gate-active")) document.body.classList.remove("auth-gate-active");
-      const main = document.getElementById("main-app");
-      if (main && getComputedStyle(main).display === "none") main.style.setProperty("display", "block", "important");
-      const tools = document.getElementById("v85-tools");
-      if (tools && (tools.hasAttribute("inert") || tools.getAttribute("aria-hidden") === "true")) {
-        tools.removeAttribute("inert");
-        tools.removeAttribute("aria-hidden");
-      }
-    };
-    keepRevealed();
-    window.__specGateGuardTimer = setInterval(keepRevealed, 100);
-    new MutationObserver(keepRevealed).observe(document.body, {
-      attributes: true,
-      subtree: true,
-      attributeFilter: ["style", "class", "inert", "aria-hidden"],
-    });
   });
 }
 
@@ -106,6 +136,8 @@ async function revealPanel2(page) {
       if (getComputedStyle(node).display === "none") node.style.setProperty("display", "block", "important");
     };
     const apply = () => {
+      const active = document.documentElement.dataset.activeWorkflowPage;
+      if (active && active !== "2") return;
       const panel = document.getElementById("panel-2");
       const grid = document.getElementById("page2-sbs-grid");
       if (!panel) return;
@@ -128,16 +160,48 @@ async function revealPanel2(page) {
   );
 }
 
+async function waitForPortalIdle(page, quietMs = 350, timeout = 10000) {
+  const settled = await page.evaluate(([quiet, limit]) => new Promise((resolve) => {
+    const started = performance.now();
+    let lastRetryClick = 0;
+    const onClick = (event) => {
+      if (event.target?.closest?.("#btn-refresh-opportunities-last-month")) lastRetryClick = performance.now();
+    };
+    document.addEventListener("click", onClick, true);
+    const finish = (ok) => {
+      clearInterval(timer);
+      document.removeEventListener("click", onClick, true);
+      resolve(ok);
+    };
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const button = document.getElementById("btn-refresh-opportunities-last-month");
+      const busy = !!button && (button.disabled || button.classList.contains("is-spinning") || button.getAttribute("aria-busy") === "true");
+      const sinceEntry = window.__specPanel2EntryAt ? now - window.__specPanel2EntryAt : Infinity;
+      const clickQuiet = !lastRetryClick || now - lastRetryClick >= quiet;
+      if (sinceEntry >= 500 + quiet && clickQuiet && !busy) return finish(true);
+      if (now - started >= limit) return finish(false);
+    }, 40);
+  }), [quietMs, timeout]);
+  if (!settled) throw new Error("Portal did not settle after Step 2 entry (Opportunities retry still running).");
+}
+
 async function openPanel2(page) {
   const s = await staging();
   await gotoPortal(page);
   await page.evaluate(s.SETUP);
   await revealAll(page);
   await ensurePeriodAndDate(page);
-  await page.evaluate(() => window.goToPanel2());
+  await page.evaluate(() => {
+    window.__specPanel2EntryAt = performance.now();
+    window.goToPanel2();
+  });
   await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
   await revealPanel2(page);
   await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+  // Entering Step 2 schedules silent Opportunities retry clicks at 0, 120 and 500 ms. Those
+  // clicks bubble to the Tools menu click-outside handler, so wait until the retries finish.
+  await waitForPortalIdle(page);
 }
 
 async function clickControl(page, selector) {
@@ -278,7 +342,7 @@ test.describe("Performance Review Portal", () => {
     expect(option).not.toBe("");
     await page.locator("#r-accountability").selectOption(option);
     await page.waitForTimeout(1200);
-    expect(await page.inputValue("#r-accountability")).toBe(option);
+    await expect.poll(() => page.inputValue("#r-accountability"), { timeout: 5000 }).toBe(option);
 
     // Valid KPI values stay, bad ones restore the last valid value with an error.
     const kpi = page.locator("#page2-sbs-grid .sbs-current-value:visible").first();
@@ -347,21 +411,28 @@ test.describe("Performance Review Portal", () => {
     });
     expect(rating).not.toBe("");
     await page.locator("#eom-overall-rating").selectOption(rating);
+    await expect.poll(() => page.evaluate(() => {
+      const el = document.getElementById("eom-overall-rating");
+      return { value: el?.value || "", invalid: el?.getAttribute("aria-invalid") || "" };
+    }), { timeout: 5000 }).toEqual({ value: rating, invalid: "" });
     await clickControl(page, "#btn-next-panel2");
-    await expect.poll(() => page.evaluate(() => document.getElementById("panel-3").getClientRects().length > 0), { timeout: 15000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+      const panel3 = document.getElementById("panel-3");
+      return Boolean(panel3 && panel3.getClientRects().length > 0);
+    }), { timeout: 15000 }).toBe(true);
 
     // Refresh preview gives visible feedback.
     await clickControl(page, "#btn-refresh-page3-preview");
     await expect.poll(() => page.evaluate(() => document.body.innerText.includes("Review preview refreshed.")), { timeout: 5000 }).toBe(true);
 
-    // Checkboxes toggle on and off.
+    // Checkboxes toggle on and off. Use an in-page click so the toast dock cannot cover the input.
     for (const id of ["#ack-checkbox", "#include-login-report", "#include-avaya-report"]) {
-      const box = page.locator(id);
-      const before = await box.isChecked();
-      await box.setChecked(!before);
-      expect(await box.isChecked()).toBe(!before);
-      await box.setChecked(before);
-      expect(await box.isChecked()).toBe(before);
+      const checked = () => page.locator(id).isChecked();
+      const before = await checked();
+      await clickControl(page, id);
+      await expect.poll(checked, { timeout: 5000 }).toBe(!before);
+      await clickControl(page, id);
+      await expect.poll(checked, { timeout: 5000 }).toBe(before);
     }
 
     // Export button exists and is enabled.
@@ -425,6 +496,60 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Reset KPI rows keeps a manual KPI row", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const baselineCount = () => page.evaluate(() =>
+      document.querySelectorAll('#page2-sbs-grid tr[data-column-key]:not([data-manual-kpi="true"]):not([data-custom-kpi="true"])').length
+    );
+    const manualRows = () => page.evaluate(() =>
+      [...document.querySelectorAll('#page2-sbs-grid tr[data-manual-kpi="true"]')].map((row) => ({
+        label: row.querySelector(".sbs-kpi-label-input")?.value || "",
+      }))
+    );
+    const startRows = await baselineCount();
+    const startManual = await manualRows();
+    expect(startRows).toBeGreaterThanOrEqual(5);
+
+    // Add a manual KPI row and name it.
+    await clickControl(page, "#sbs-add-manual-row");
+    await expect.poll(async () => (await manualRows()).length, { timeout: 8000 }).toBe(startManual.length + 1);
+    const manualLabel = page.locator('#page2-sbs-grid tr[data-manual-kpi="true"] .sbs-kpi-label-input:visible').first();
+    await manualLabel.fill("Quality Score");
+    await manualLabel.blur();
+    await expect.poll(async () => (await manualRows()).map((row) => row.label), { timeout: 5000 }).toEqual(["Quality Score"]);
+
+    // The grid is dirty, so Reset KPI rows asks for confirmation before it runs.
+    const dialogs = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      dialog.accept();
+    });
+    await clickControl(page, "#sbs-restore-rows");
+    await expect.poll(() => page.evaluate(() => {
+      const box = document.getElementById("review-draft-toast-v525");
+      return box ? { text: box.textContent, shown: box.classList.contains("show") } : null;
+    }), { timeout: 15000 }).toEqual({ text: "KPI rows reset to the original parsed values.", shown: true });
+    expect(dialogs.some((message) => /Reset will restore the original parsed KPI values/.test(message))).toBe(true);
+
+    const expectManualKept = async () => {
+      expect(await manualRows()).toEqual(startManual.concat([{ label: "Quality Score" }]));
+      expect(await baselineCount()).toBe(startRows);
+    };
+    await expectManualKept();
+
+    // The reset schedules late prune passes at 120, 500, 1200, 2400 and 3400 ms. Wait past the
+    // last one so a late prune cannot remove the manual row after the first check.
+    await page.waitForTimeout(3800);
+    await expectManualKept();
+    expect(await page.locator("#sbs-restore-rows").isEnabled()).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
   test("Tools menu has a group role, named items and arrow key navigation", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);
@@ -457,23 +582,19 @@ test.describe("Performance Review Portal", () => {
     expect(info.unnamed).toEqual([]);
     expect(info.itemCount).toBeGreaterThan(2);
 
-    // Open with the trigger, then move with ArrowDown, End and Escape.
+    // Open with the trigger, then move with ArrowDown and Escape.
     await page.waitForFunction(() => {
       const trigger = document.querySelector("#v85-tools .v85-tools-button");
       return Boolean(trigger && trigger.getClientRects().length > 0);
     }, null, { timeout: 10000 });
-    let opened = false;
-    for (let attempt = 0; attempt < 5 && !opened; attempt += 1) {
-      await clickControl(page, "#v85-tools .v85-tools-button");
-      await page.waitForTimeout(150);
-      opened = await page.evaluate(() => {
-        const tools = document.getElementById("v85-tools");
-        if (!tools?.classList.contains("open")) return false;
-        return [...tools.querySelectorAll(".v85-tools-menu button,.v85-tools-menu a[href],.v85-tools-menu select,.v85-tools-menu input")]
-          .some((el) => !el.disabled && el.getClientRects().length > 0);
-      });
-    }
-    expect(opened).toBe(true);
+    await clickControl(page, "#v85-tools .v85-tools-button");
+    await expect.poll(() => page.evaluate(() => {
+      const tools = document.getElementById("v85-tools");
+      const menu = tools?.querySelector(".v85-tools-menu");
+      if (!tools?.classList.contains("open") || !menu) return false;
+      return [...menu.querySelectorAll("button,a[href],select,input")]
+        .some((el) => !el.disabled && el.getClientRects().length > 0);
+    }), { timeout: 5000 }).toBe(true);
     const firstFocus = await page.evaluate(() => {
       const menu = document.querySelector("#v85-tools .v85-tools-menu");
       const first = [...menu.querySelectorAll("button,a[href],select,input")].find((el) => !el.disabled && el.getClientRects().length);
@@ -481,10 +602,19 @@ test.describe("Performance Review Portal", () => {
       return { id: first?.id || "", label: first?.getAttribute("aria-label") || first?.textContent.trim() || "" };
     });
     expect(firstFocus.id || firstFocus.label).not.toBe("");
+    await expect.poll(() => page.evaluate(() => {
+      const menu = document.querySelector("#v85-tools .v85-tools-menu");
+      return Boolean(menu && menu.contains(document.activeElement));
+    }), { timeout: 5000 }).toBe(true);
     const firstId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || "");
     await page.keyboard.press("ArrowDown");
     const secondId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || "");
     expect(secondId).not.toBe(firstId);
+    await expect.poll(() => page.evaluate(() => {
+      const tools = document.getElementById("v85-tools");
+      const menu = tools?.querySelector(".v85-tools-menu");
+      return Boolean(tools?.classList.contains("open") && menu && menu.contains(document.activeElement));
+    }), { timeout: 5000 }).toBe(true);
     await page.keyboard.press("Escape");
     await expect.poll(() => page.evaluate(() => ({
       open: document.getElementById("v85-tools").classList.contains("open"),
@@ -538,7 +668,7 @@ test.describe("Performance Review Portal", () => {
     await stubNetwork(page);
     const s = await staging();
     await page.goto(`${BASE}/PerformanceReviewPortal.html?run=${Date.now()}`, { waitUntil: "commit", timeout: 60000 });
-    await page.waitForFunction(() => !!document.querySelector("#review-type") && typeof window.goToPanel2 === "function", null, { timeout: 60000 });
+    await waitDocumentLoaded(page);
     await page.evaluate(s.SETUP);
     await revealAll(page);
     await page.waitForFunction(() => typeof window.loadDemoReviewV527 === "function", null, { timeout: 30000 });

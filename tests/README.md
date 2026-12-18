@@ -4,17 +4,27 @@ This guide covers the Playwright browser tests in `tests/`. The tests use `@play
 
 ## Latest run
 
-Date: December 17, 2026
+Date: December 18, 2026
 
 Command:
 
 ```
-npx playwright test --reporter=line
+npx playwright test tests/act-auth.spec.js tests/act-cadence-visibility.spec.js tests/act-list.spec.js tests/act-masonville.spec.js tests/act-note-save.spec.js tests/act-smoke.spec.js tests/act-toast.spec.js tests/action-tracker-demo.spec.js tests/docx-parse.spec.js tests/manager-console.spec.js tests/performance-review-portal.spec.js tests/reporting-suite.spec.js tests/workforce.spec.js --workers=4 --reporter=line
 ```
 
-Result: **49 passed** in two full runs in a row (37.6 s and 28.0 s).
+Shelf checks:
 
-The Workforce email download test also passed 10 of 10 repeated runs:
+```
+node tools/check-local-apps.mjs
+```
+
+Result: **57 passed** (1.3 m). The Local App Shelf checks passed 65 of 65.
+
+The 57-test run leaves out `tests/roundtable-live.spec.js`. That spec currently fails on its `#bubble-name` check (it sees `Buffy` where it expects `Newbie`).
+
+`tests/performance-review-portal.spec.js` also passed 11 of 11 tests on its own (33 of 33 with `--repeat-each=3`).
+
+Earlier run: the Workforce email download test passed 10 of 10 repeated runs:
 
 ```
 npx playwright test tests/workforce.spec.js -g "Attendance Email Export" --repeat-each=10 --workers=4 --reporter=line
@@ -43,7 +53,8 @@ The specs load apps from local servers. Start only what you need.
 | --- | --- | --- |
 | ACT and Manager Console | `node release/daytona-utility-main/tests/server.mjs 4431` | `http://127.0.0.1:4431/ACTPrerelease.html` and `http://127.0.0.1:4431/Managers%20Console.html` |
 | docx reader | `python -m http.server 4413 --bind 127.0.0.1` | `http://127.0.0.1:4413/docx/index.html` |
-| Action Tracker demo | `node tools/local_apps_server.mjs` | `http://127.0.0.1:4440/action-tracker/index.html` |
+| Action Tracker demo and Reporting Suite | `node tools/local_apps_server.mjs` | `http://127.0.0.1:4440/action-tracker/index.html` |
+| Performance Review Portal | `node release/daytona-utility-main/tests/server.mjs 4414` | `http://127.0.0.1:4414/index.html` |
 
 Run the docx server from the repo root. Check a server before a full run:
 
@@ -51,7 +62,7 @@ Run the docx server from the repo root. Check a server before a full run:
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4413/docx/index.html
 ```
 
-The Workforce, round-table live, and ACT cadence visibility specs start their own servers. The Action Tracker and Reporting Suite specs use the local shelf on port 4440.
+The Workforce, round-table live, and ACT cadence visibility specs start their own servers. The Action Tracker and Reporting Suite specs use the local shelf on port 4440. The Performance Review Portal spec uses the static server on port 4414.
 
 ## Run the tests
 
@@ -61,10 +72,18 @@ Run the whole suite:
 npx playwright test --reporter=line
 ```
 
+On a busy machine, add `--workers=4`. With more workers, Chromium can crash or a worker process can exit.
+
 Run one spec:
 
 ```
 npx playwright test tests/workforce.spec.js --reporter=line
+```
+
+Run the Local App Shelf checks:
+
+```
+node tools/check-local-apps.mjs
 ```
 
 Run one test by title:
@@ -85,6 +104,7 @@ Override a server URL when a port differs:
 APP_URL=http://127.0.0.1:4431/ACTPrerelease.html npx playwright test --reporter=line
 MANAGER_URL=http://127.0.0.1:4431/Managers%20Console.html npx playwright test --reporter=line
 DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=line
+PR_BASE=http://127.0.0.1:4414 npx playwright test tests/performance-review-portal.spec.js --reporter=line
 ```
 
 ## What each spec covers
@@ -93,7 +113,6 @@ DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=li
 | --- | --- | --- | --- |
 | `tests/act-auth.spec.js` | 1 | 4431 | Newest cached tenant account wins over a stale saved account. |
 | `tests/act-cadence-visibility.spec.js` | 4 | Own | Cadence and Retention reps see assigned Cadence records; apostrophe escaping; missing `cr714_accountrep` column fallback. |
-| `tests/act-hide-logistics.spec.js` | 2 | 4431 | Hide logistics hides logistics notes, updates counts and empty state, resets counts on empty-history accounts, persists across account switch and reload, syncs Review Workspace Note History, and fits 390 px. |
 | `tests/act-list.spec.js` | 7 | 4431 | 41 fixture records load; Has Notes filter and reset; search; detail view; account links; keyboard open with no Masonville write; escaped search text. |
 | `tests/act-masonville.spec.js` | 5 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID. |
 | `tests/act-note-save.spec.js` | 1 | 4431 | Note saves to the stubbed Dataverse table. |
@@ -102,6 +121,7 @@ DOCX_URL=http://127.0.0.1:4413/docx/index.html npx playwright test --reporter=li
 | `tests/action-tracker-demo.spec.js` | 1 | 4440 | Guided tour of all 7 Action Tracker demo pages with KPI checks and screenshots. |
 | `tests/docx-parse.spec.js` | 2 | 4413 | Sample and generated `.docx` files show paragraphs, tables, comments, and tracked changes. |
 | `tests/manager-console.spec.js` | 6 | 4431 | Scoped queue, deep link, note save, 390 px layout, notification toast, error toast and reload, stale cache guards, account switch during slow or finished save. |
+| `tests/performance-review-portal.spec.js` | 11 | 4414 | Setup validation, focus and future hire date; review type panels and EOQ wording; rating labels and persistence; KPI validation, aggregation and manual rows; Reset KPI rows keeps a manual KPI row; tools menu; drafts; demo review; 390/320 px mobile; light theme contrast. |
 | `tests/reporting-suite.spec.js` | 1 | 4440 | Reporting Suite local app: 8 pages, filters, login view, 5-minute refresh label and clean field names. |
 | `tests/roundtable-live.spec.js` | 1 | Own | Six agents report live updates and tracker graphics refresh in an isolated temp copy. |
 | `tests/workforce.spec.js` | 13 | Own | Workforce app coverage; see the next section. |
@@ -139,9 +159,9 @@ The fixture keeps retired `scheduleRows` (Jordan Vale) as a trap. The stub answe
 ## Fixing failures
 
 - **`net::ERR_EMPTY_RESPONSE` on port 4413:** an old `python -m http.server` process is stale or two servers share the port. Stop the old server, start one fresh server from the repo root, then check with `curl`.
-- **`ERR_CONNECTION_REFUSED` on 4431 or 4440:** start the missing server with the commands above.
+- **`ERR_CONNECTION_REFUSED` on 4431, 4414 or 4440:** start the missing server with the commands above.
 - **Empty download read in Workforce test 8:** read the completed file with `await download.path()` and `fs.readFileSync`. Reading the stream too early can return an empty string.
-- **Port already in use:** serve the app on a free port and set `APP_URL`, `MANAGER_URL`, or `DOCX_URL` as shown above.
+- **Port already in use:** serve the app on a free port and set `APP_URL`, `MANAGER_URL`, `DOCX_URL`, or `PR_BASE` as shown above.
 - **Flaky result:** run the single test with `--repeat-each=10` before changing code. Fix the cause, then rerun the spec and the full suite twice.
 
 ## Adding or changing tests
