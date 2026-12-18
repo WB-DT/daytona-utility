@@ -11463,9 +11463,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var host = document.getElementById(HOST_ID);
     if (!host) return;
     var data = collect();
-    var reportPreview = pageThreeHtml(data, 3);
-    var total = reportPreview ? 3 : 2;
-    host.innerHTML = pageOneHtml(data, total) + pageTwoHtml(data, total) + (reportPreview ? pageThreeHtml(data, total) : '');
+    host.innerHTML = pageOneHtml(data, 2) + pageTwoHtml(data, 2);
     host.dataset.renderSource = 'actual-review-data';
     host.dataset.renderedAt = new Date().toISOString();
   }
@@ -11919,13 +11917,13 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
 
   function collectReports() {
-    var host = document.getElementById('page3-actual-review-document');
     var out = [];
-    if (!host) return out;
-    Array.prototype.forEach.call(host.querySelectorAll('.prd-report-section'), function (section) {
-      var heading = section.querySelector('.prd-section-head h2') || section.querySelector('h2');
-      var title = heading ? clean(heading.textContent) : '';
-      var tableEl = section.querySelector('table');
+    ['page3-login-report-v224', 'page3-avaya-report-v224'].forEach(function (id) {
+      var card = document.getElementById(id);
+      if (!card) return;
+      var badge = card.querySelector('.report-badge-v224 > span:first-child') || card.querySelector('.report-badge-v224');
+      var title = badge ? clean(badge.textContent) : '';
+      var tableEl = card.querySelector('table.report-table') || card.querySelector('table');
       if (!tableEl) return;
       var headers = Array.prototype.map.call(tableEl.querySelectorAll('thead tr th'), function (th) { return clean(th.textContent); });
       var bodyRows = Array.prototype.map.call(tableEl.querySelectorAll('tbody tr'), function (tr) {
