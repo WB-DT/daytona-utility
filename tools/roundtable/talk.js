@@ -4,7 +4,7 @@
 
   const {
     API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
-    dateKeyLocal, el, hubNotesInScope, hubProjectLabel, hubScopeHasMore, hubScopeTotalCount,
+    dateKeyLocal, el, hubNotesInScope, hubProjectForTag, hubProjectKey, hubProjectLabel, hubProjectTagMatches, hubScopeHasMore, hubScopeTotalCount,
     messageAuthor, messageInitial, reducedMotion, setAttr, setText, state
   } = RT;
   let storyId = '';
@@ -349,13 +349,12 @@
   function messageMatchesTalkProject(message, projectFilter) {
     if (!projectFilter || projectFilter === 'all') return true;
     const project = messageProject(message);
-    const filterId = String(projectFilter).trim().toLowerCase();
-    if (project.id && String(project.id).trim().toLowerCase() === filterId) return true;
-    const tag = String(message?.projectTag || '').trim().toLowerCase();
+    const filterId = hubProjectKey(projectFilter);
+    if (hubProjectTagMatches(project.id, filterId)) return true;
+    const tag = String(message?.projectTag || '').trim();
     if (!tag) return false;
-    if (tag === filterId) return true;
-    const label = hubProjectLabel(projectFilter).trim().toLowerCase();
-    return Boolean(label && tag === label);
+    const filterApp = hubProjectForTag(filterId);
+    return hubProjectTagMatches(tag, filterId, filterApp && filterApp.name ? filterApp.name : '');
   }
 
   function messageMatchesTalkFilters(message, filters) {
@@ -385,6 +384,17 @@
       const project = messageProject(message);
       if (project.id && !projects.has(project.id)) projects.set(project.id, project.name || project.id);
     });
+    const addCustomTag = tag => {
+      const clean = String(tag || '').trim();
+      const key = hubProjectKey(clean);
+      if (!key || key === 'all' || key === 'team-hub' || projects.has(key) || hubProjectForTag(key)) return;
+      projects.set(key, clean);
+    };
+    messages.forEach(message => { if (message?.projectTag) addCustomTag(message.projectTag); });
+    if (!state.appId || state.appId === 'all') {
+      const tagCounts = state.hubProjectCounts && Array.isArray(state.hubProjectCounts.tags) ? state.hubProjectCounts.tags : [];
+      tagCounts.forEach(item => { if (Number(item?.count) > 0) addCustomTag(item?.tag); });
+    }
     const order = new Map((state.apps || []).map((app, index) => [app.id, index]));
     order.set('team-hub', (state.apps || []).length + 1000);
     return [...projects.entries()]

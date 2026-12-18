@@ -577,18 +577,21 @@ function readTeamHubFeed() {
   let untagged = 0;
   const tagCounts = new Map();
   notes.forEach(note => {
-    const tag = note.project ? note.project.toLowerCase() : '';
-    if (!tag) {
+    const clean = note.project ? String(note.project).trim() : '';
+    if (!clean) {
       untagged += 1;
       return;
     }
-    tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    const key = clean.toLowerCase();
+    const current = tagCounts.get(key);
+    if (current) current.count += 1;
+    else tagCounts.set(key, { tag: clean, count: 1 });
   });
   const projectCounts = {
     untagged,
     tags: [...tagCounts.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([tag, count]) => ({ tag, count }))
+      .map(([, item]) => item)
   };
   return {
     notes: notes.map(({ _order, ...note }) => note),

@@ -300,13 +300,35 @@
     return { id: state.appId, name: String(app && app.name ? app.name : state.appId) };
   }
 
+  function hubProjectKey(value) {
+    return String(value || '').trim().toLowerCase();
+  }
+
+  function hubProjectTagMatches(tag, projectId, projectName = '') {
+    const key = hubProjectKey(tag);
+    if (!key) return false;
+    const id = hubProjectKey(projectId);
+    if (id && key === id) return true;
+    const name = hubProjectKey(projectName);
+    return Boolean(name && key === name);
+  }
+
+  function hubProjectForTag(tag, apps = state.apps) {
+    const key = hubProjectKey(tag);
+    if (!key) return null;
+    return (Array.isArray(apps) ? apps : []).find(item => {
+      const id = hubProjectKey(item && item.id);
+      const name = hubProjectKey(item && item.name);
+      return Boolean((id && id === key) || (name && name === key));
+    }) || null;
+  }
+
   function hubNoteInScope(note, scope = currentHubScope()) {
-    const tag = hubNoteTag(note).toLowerCase();
+    const tag = hubNoteTag(note);
     if (!tag || !scope) return true;
-    const id = String(scope.id || '').trim().toLowerCase();
+    const id = hubProjectKey(scope.id);
     if (!id || id === 'all' || id === 'team-hub') return true;
-    const name = String(scope.name || '').trim().toLowerCase();
-    return tag === id || Boolean(name && tag === name);
+    return hubProjectTagMatches(tag, id, scope.name);
   }
 
   function hubNotesInScope(notes, scope = currentHubScope()) {
@@ -316,8 +338,7 @@
   function hubProjectLabel(tag, apps = state.apps) {
     const clean = String(tag || '').trim();
     if (!clean) return '';
-    const low = clean.toLowerCase();
-    const app = (Array.isArray(apps) ? apps : []).find(item => String(item.id || '').toLowerCase() === low || String(item.name || '').toLowerCase() === low);
+    const app = hubProjectForTag(clean, apps);
     return app && app.name ? app.name : clean;
   }
 
@@ -369,7 +390,7 @@
     AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
     clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
-    hubNoteTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,
+    hubNoteTag, hubProjectKey, hubProjectTagMatches, hubProjectForTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,
     setText, setAttr, setClass
   });
 })(window.RoundTable = window.RoundTable || {});

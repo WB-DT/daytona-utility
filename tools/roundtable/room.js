@@ -353,7 +353,7 @@
     if (hub?.projectCounts && typeof hub.projectCounts === 'object') {
       const untagged = Math.max(0, Number(hub.projectCounts.untagged) || 0);
       const tags = (Array.isArray(hub.projectCounts.tags) ? hub.projectCounts.tags : [])
-        .map(item => ({ tag: String(item?.tag || '').trim().toLowerCase(), count: Math.max(0, Number(item?.count) || 0) }))
+        .map(item => ({ tag: String(item?.tag || '').trim(), count: Math.max(0, Number(item?.count) || 0) }))
         .filter(item => item.tag && item.count);
       state.hubProjectCounts = { untagged, tags };
     }
