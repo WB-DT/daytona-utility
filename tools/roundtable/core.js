@@ -39,6 +39,7 @@
     feedSignature: '',
     hubNotes: [],
     hubSenders: [],
+    hubProjectCounts: null,
     hubIncomingIds: [],
     hubNotesCursor: '',
     hubNotesTotal: 0,
@@ -288,6 +289,64 @@
     return app && app.tracker && typeof app.tracker === 'object' ? app.tracker : emptyTracker();
   }
 
+  function hubNoteTag(note) {
+    return String(note && note.project ? note.project : '').trim();
+  }
+
+  function currentHubScope() {
+    if (!state.appId || state.appId === 'all') return { id: 'all', name: 'All projects' };
+    const app = (Array.isArray(state.apps) ? state.apps : []).find(item => item.id === state.appId)
+      || (state.app && state.app.id === state.appId ? state.app : null);
+    return { id: state.appId, name: String(app && app.name ? app.name : state.appId) };
+  }
+
+  function hubNoteInScope(note, scope = currentHubScope()) {
+    const tag = hubNoteTag(note).toLowerCase();
+    if (!tag || !scope) return true;
+    const id = String(scope.id || '').trim().toLowerCase();
+    if (!id || id === 'all' || id === 'team-hub') return true;
+    const name = String(scope.name || '').trim().toLowerCase();
+    return tag === id || Boolean(name && tag === name);
+  }
+
+  function hubNotesInScope(notes, scope = currentHubScope()) {
+    return (Array.isArray(notes) ? notes : []).filter(note => note && hubNoteInScope(note, scope));
+  }
+
+  function hubProjectLabel(tag, apps = state.apps) {
+    const clean = String(tag || '').trim();
+    if (!clean) return '';
+    const low = clean.toLowerCase();
+    const app = (Array.isArray(apps) ? apps : []).find(item => String(item.id || '').toLowerCase() === low || String(item.name || '').toLowerCase() === low);
+    return app && app.name ? app.name : clean;
+  }
+
+  function hubScopeTotalCount() {
+    const scope = currentHubScope();
+    if (!scope.id || scope.id === 'all' || scope.id === 'team-hub') return state.hubNotesTotal;
+    const counts = state.hubProjectCounts;
+    if (!counts || typeof counts !== 'object') return null;
+    const id = String(scope.id).trim().toLowerCase();
+    const name = String(scope.name || '').trim().toLowerCase();
+    let total = Math.max(0, Number(counts.untagged) || 0);
+    (Array.isArray(counts.tags) ? counts.tags : []).forEach(item => {
+      const tag = String(item && item.tag ? item.tag : '').trim().toLowerCase();
+      if (tag && (tag === id || Boolean(name && tag === name))) total += Math.max(0, Number(item.count) || 0);
+    });
+    return total;
+  }
+
+  function hubScopeLoadedCount(scope = currentHubScope()) {
+    return hubNotesInScope(state.hubNotes, scope).length;
+  }
+
+  function hubScopeHasMore() {
+    if (!state.hubNotesHasMore) return false;
+    const total = hubScopeTotalCount();
+    if (total === null) return true;
+    return hubScopeLoadedCount() < total;
+  }
+
   // Guarded DOM setters keep idle polls from replacing identical text nodes
   // or attributes. They also keep keyboard focus stable.
   function setText(node, value) {
@@ -310,6 +369,7 @@
     AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, state, el,
     clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
+    hubNoteTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,
     setText, setAttr, setClass
   });
 })(window.RoundTable = window.RoundTable || {});

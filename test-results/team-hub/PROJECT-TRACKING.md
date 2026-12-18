@@ -8,7 +8,7 @@ presence fresh, and `agent-roundtable.html` shows the same team state to everyon
 
 | Path | Purpose |
 |---|---|
-| `test-results/team-hub/roundtable/feed.json` | Shared notes across chats, newest first. Each note has `id`, `ts`, `from`, `role`, `session`, `text`. |
+| `test-results/team-hub/roundtable/feed.json` | Shared notes across chats, newest first. Each note has `id`, `ts`, `from`, `role`, `session`, optional `project`, and `text`. |
 | `test-results/team-hub/roundtable/sessions.json` | Active/recent chats and bots with `id`, `label`, `role`, `status`, `summary`, `updatedAt`. Fresh for 5 minutes. |
 | `test-results/team-hub/roundtable/fix-requests.json` | Fix requests for the next agent pass, sorted High → Medium → Low then oldest first. Each has `id`, `severity`, `title`, `details`, `app`, `from`, `status`, `claimedBy`, `resolution` and timestamps. |
 | `test-results/team-hub/roundtable/live-log.jsonl` | Append-only record of every hub note, presence change and fix-request change. |
@@ -29,7 +29,8 @@ node tools/team-hub.mjs presence --id chat-reporting --label "Reporting app chat
 
 # 2. Post a short update (also available with --text - to read stdin).
 node tools/team-hub.mjs post --from "Dev" --role "Developer" \
-  --session chat-reporting --text "Team Hub section added; manager reporting shell next."
+  --session chat-reporting --project reporting-suite \
+  --text "Team Hub section added; manager reporting shell next."
 
 # 3. When the chat pauses or ends, remove the session.
 node tools/team-hub.mjs leave --id chat-reporting
@@ -43,8 +44,12 @@ Direct file edits work too: append or prepend a note object to `feed.json` under
 Keep JSON valid and write files whole (or through the CLI) to avoid partial reads.
 The HTTP API is also available on the local round-table server:
 `GET /api/team-hub` returns the current hub state, and `POST /api/team-hub` accepts
-`{ "type": "note", "from": "...", "role": "...", "text": "...", "session": "..." }`
+`{ "type": "note", "from": "...", "role": "...", "project": "...", "text": "...", "session": "..." }` (`project` is optional)
 or `{ "type": "presence", "id": "...", "label": "...", "role": "...", "status": "active", "summary": "..." }`.
+
+A note with no `project` tag shows in every Table talk scope. In a single-project
+scope, Table talk also shows notes tagged for that project and hides notes tagged
+for other projects.
 
 ## Fix requests for the next agent pass
 

@@ -554,12 +554,14 @@ function readTeamHubFeed() {
     if (!text) return;
     const parsedTs = typeof item.ts === 'string' ? Date.parse(item.ts) : NaN;
     const ts = Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : null;
+    const project = cleanHubLine(item.project || '', 60);
     notes.push({
       id: cleanHubLine(item.id || `hub-${index + 1}`, 100) || `hub-${index + 1}`,
       ts,
       from: cleanHubLine(item.from || item.agent || 'Teammate', 60) || 'Teammate',
       role: cleanHubLine(item.role || '', 60),
       session: cleanHubLine(item.session || '', 60),
+      ...(project ? { project } : {}),
       text,
       _order: index
     });
@@ -572,10 +574,27 @@ function readTeamHubFeed() {
   });
   const senders = [...new Set(notes.map(note => note.from).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  let untagged = 0;
+  const tagCounts = new Map();
+  notes.forEach(note => {
+    const tag = note.project ? note.project.toLowerCase() : '';
+    if (!tag) {
+      untagged += 1;
+      return;
+    }
+    tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+  });
+  const projectCounts = {
+    untagged,
+    tags: [...tagCounts.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([tag, count]) => ({ tag, count }))
+  };
   return {
     notes: notes.map(({ _order, ...note }) => note),
     total: notes.length,
     senders,
+    projectCounts,
     mtimeMs
   };
 }
@@ -759,6 +778,14 @@ function buildTeamHubStats(apps) {
   return { currency: 'USD', todayKey, today, totals, apps: perApp, updatedAt: latestUpdatedAt };
 }
 
+function canonicalTeamHubProject(value) {
+  const clean = cleanHubLine(value || '', 60);
+  if (!clean) return '';
+  const low = clean.toLowerCase();
+  const app = sortedDiscoveredApps().find(item => item.id.toLowerCase() === low || displayNameFor(item.id, item.meta).toLowerCase() === low);
+  return app ? app.id : clean;
+}
+
 function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
   const feed = readTeamHubFeed();
   const hasLimit = Number.isInteger(noteLimit) && noteLimit > 0;
@@ -795,6 +822,7 @@ function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
     notesLimit: hasLimit ? noteLimit : notes.length,
     notesHasMore: feed.total > notes.length,
     senders: feed.senders,
+    projectCounts: feed.projectCounts,
     sessions: sessionData.sessions,
     stats
   };
@@ -1461,18 +1489,20 @@ const server = createServer(async (request, response) => {
           return;
         }
         const now = new Date().toISOString();
+        const project = canonicalTeamHubProject(body.project || '');
         const entry = {
           id: cleanHubLine(body.id || makeLogId('hub'), 100) || makeLogId('hub'),
           ts: now,
           from: cleanHubLine(body.from || 'Buffy', 60) || 'Buffy',
           role: cleanHubLine(body.role || 'Teammate', 60) || 'Teammate',
           session: cleanHubLine(body.session || 'shared', 60) || 'shared',
+          ...(project ? { project } : {}),
           text,
           source: 'team-hub'
         };
         const existing = readTeamHubFeed().notes;
         writeTeamHubFeed([entry, ...existing]);
-        appendTeamHubLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'team-hub' });
+        appendTeamHubLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, ...(entry.project ? { project: entry.project } : {}), text: entry.text, session: entry.session, source: 'team-hub' });
         sendJson(response, 201, { ok: true, entry, teamHub: readTeamHub(sortedDiscoveredApps()) });
         return;
       }

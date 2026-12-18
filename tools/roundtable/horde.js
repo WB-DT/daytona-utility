@@ -2,7 +2,7 @@
 (function (RT) {
   'use strict';
 
-  const { AGENTS, avatarSvg, el, emptyTracker, reducedMotion, setText, state } = RT;
+  const { AGENTS, avatarSvg, el, emptyTracker, hubNoteInScope, hubNoteTag, reducedMotion, setText, state } = RT;
 
   function hordeStatus(agent) {
     const latestLive = agent?.latestLive || null;
@@ -176,25 +176,29 @@
     return values.filter(Boolean).sort().pop() || '';
   }
 
-  function hubTalkMessages(hubNotes) {
+  function hubTalkMessages(hubNotes, scope = null) {
     const clean = value => (typeof value === 'string' ? value.trim() : '');
     return (Array.isArray(hubNotes) ? hubNotes : [])
-      .filter(note => note && note.id && note.text)
-      .map(note => ({
-        id: `hub:${note.id}`,
-        ts: note.ts || null,
-        agent: 'team-hub',
-        author: clean(note.from) || 'Chat',
-        role: clean(note.role),
-        session: clean(note.session),
-        text: note.text,
-        projectId: 'team-hub',
-        projectName: 'Team Hub'
-      }));
+      .filter(note => note && note.id && note.text && hubNoteInScope(note, scope))
+      .map(note => {
+        const projectTag = hubNoteTag(note);
+        return {
+          id: `hub:${note.id}`,
+          ts: note.ts || null,
+          agent: 'team-hub',
+          author: clean(note.from) || 'Chat',
+          role: clean(note.role),
+          session: clean(note.session),
+          text: note.text,
+          ...(projectTag ? { projectTag } : {}),
+          projectId: 'team-hub',
+          projectName: 'Team Hub'
+        };
+      });
   }
 
   function withHubTalk(app, hubNotes) {
-    const hubMessages = hubTalkMessages(hubNotes);
+    const hubMessages = hubTalkMessages(hubNotes, { id: app.id, name: app.name });
     return {
       ...app,
       feed: [...(Array.isArray(app.feed) ? app.feed : []), ...hubMessages],

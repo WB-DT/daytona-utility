@@ -2,7 +2,7 @@
 (function (RT) {
   'use strict';
 
-  const { API_BASE, clockTime, formatCount, formatHours, formatMoney, relativeTime, setAttr, setClass, setText } = RT;
+  const { API_BASE, clockTime, formatCount, formatHours, formatMoney, hubProjectLabel, relativeTime, setAttr, setClass, setText, state } = RT;
   const sessionKey = 'roundtable.teamHub.sessionId';
   let initialized = false;
   let renderSignature = '';
@@ -160,7 +160,32 @@
     });
   }
 
-  function renderNotes(notes, total) {
+  function syncProjectOptions(apps) {
+    const select = els.project;
+    if (!select) return;
+    const options = (Array.isArray(apps) ? apps : [])
+      .map(app => ({ id: String(app?.id || '').trim(), name: String(app?.name || app?.id || '').trim() }))
+      .filter(item => item.id);
+    const key = options.map(item => `${item.id}\u0001${item.name}`).join('\u0002');
+    if (select.dataset.optionsKey === key) return;
+    select.dataset.optionsKey = key;
+    const current = select.value;
+    const fragment = document.createDocumentFragment();
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'No project tag';
+    fragment.appendChild(none);
+    options.forEach(item => {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = item.name;
+      fragment.appendChild(option);
+    });
+    select.replaceChildren(fragment);
+    select.value = options.some(item => item.id === current) ? current : '';
+  }
+
+  function renderNotes(notes, total, apps = null) {
     if (!els.notes) return;
     const items = Array.isArray(notes) ? notes : [];
     const count = Number.isFinite(total) ? total : items.length;
@@ -168,7 +193,7 @@
     setText(els.noteCount, `${count} note${count === 1 ? '' : 's'}${count > visible.length ? ` · latest ${visible.length}` : ''}`);
     if (els.notesWrap) els.notesWrap.hidden = visible.length === 0;
     if (els.notesEmpty) els.notesEmpty.hidden = visible.length > 0;
-    const sig = JSON.stringify(visible.map(note => [note.id, note.ts, note.from, note.role, note.session, note.text]));
+    const sig = JSON.stringify(visible.map(note => [note.id, note.ts, note.from, note.role, note.session, note.project || '', note.project ? hubProjectLabel(note.project, apps || state.apps) : '', note.text]));
     if (els.notes.dataset.sig === sig) return;
     const scrollTop = els.notesWrap ? els.notesWrap.scrollTop : 0;
     els.notes.dataset.sig = sig;
@@ -179,6 +204,7 @@
       const head = makeNode('div', 'team-hub-note-head');
       head.append(makeNode('strong', 'team-hub-note-from', note.from || 'Teammate'));
       if (note.role) head.append(makeNode('span', 'team-hub-role', note.role));
+      if (note.project) head.append(makeNode('span', 'team-hub-project-tag', hubProjectLabel(note.project, apps || state.apps)));
       if (note.session) head.append(makeNode('span', 'team-hub-session-tag', `#${note.session}`));
       const time = makeNode('time', 'team-hub-note-time', relativeTime(note.ts) || clockTime(note.ts) || 'just now');
       if (note.ts) setAttr(time, 'datetime', note.ts);
@@ -193,13 +219,15 @@
   function updateTeamHub(payload) {
     const hub = payload && payload.teamHub;
     if (!hub || typeof hub !== 'object') return;
+    const apps = Array.isArray(payload.apps) ? payload.apps : (Array.isArray(state.apps) && state.apps.length ? state.apps : (hub.stats?.apps || []));
+    syncProjectOptions(apps);
     const notes = Array.isArray(hub.notes) ? hub.notes : [];
     const nextSignature = JSON.stringify([
       hub.updatedAt || '',
       hub.noteCount || 0,
       hub.sessions || [],
       hub.stats || null,
-      notes.slice(0, 12).map(note => [note.id, note.ts, note.from, note.role, note.session, note.text])
+      notes.slice(0, 12).map(note => [note.id, note.ts, note.from, note.role, note.session, note.project || '', hubProjectLabel(note.project, apps), note.text])
     ]);
     if (nextSignature === renderSignature) return;
     renderSignature = nextSignature;
@@ -216,7 +244,7 @@
     renderStats(hub.stats);
     renderApps(hub.stats);
     renderSessions(sessions);
-    renderNotes(notes, noteCount);
+    renderNotes(notes, noteCount, apps);
   }
 
   function showError(message) {
@@ -240,6 +268,7 @@
     if (posting) return;
     const from = String(els.from?.value || '').trim();
     const role = String(els.role?.value || '').trim();
+    const project = String(els.project?.value || '').trim();
     const text = String(els.text?.value || '').trim();
     if (!from) {
       showError('Add a name in From so other chats know who posted.');
@@ -261,12 +290,13 @@
       const response = await fetch(`${API_BASE}/api/team-hub`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'note', from, role: role || 'Teammate', text, session: getTeamHubSessionId() })
+        body: JSON.stringify({ type: 'note', from, role: role || 'Teammate', ...(project ? { project } : {}), text, session: getTeamHubSessionId() })
       });
       let payload = null;
       try { payload = await response.json(); } catch { payload = null; }
       if (!response.ok) throw new Error(payload?.error || `Server returned ${response.status}`);
       if (els.text) els.text.value = '';
+      if (els.project) els.project.value = '';
       if (payload?.teamHub) updateTeamHub({ teamHub: payload.teamHub });
       else await refreshTeamHub();
     } catch (error) {
@@ -301,6 +331,7 @@
       form: document.getElementById('team-hub-form'),
       from: document.getElementById('team-hub-from'),
       role: document.getElementById('team-hub-role'),
+      project: document.getElementById('team-hub-project'),
       text: document.getElementById('team-hub-text'),
       post: document.getElementById('team-hub-post'),
       error: document.getElementById('team-hub-error')

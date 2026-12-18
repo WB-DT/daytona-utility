@@ -42,6 +42,7 @@ Commands:
       --role <role>      Short role label (default: Teammate)
       --text <text>      Note text, or "-" to read stdin (required)
       --session <id>     Chat/session id (default: shared)
+      --project <tag>    Optional project tag (for example workforce)
   presence  Register or refresh a chat/bot in the active list
       --id <id>          Session id (required; --session also works)
       --label <label>    Display label (default: existing label or id)
@@ -93,7 +94,7 @@ Files (safe to read directly, write carefully from other tools):
   HTTP API: GET/POST /api/team-hub, GET /api/team-hub/notes?before=<id>&limit=<n>, GET/POST /api/fix-requests
 
 Examples:
-  node tools/team-hub.mjs post --from "Buffy" --role "Coordinator" --text "Reporting app build started." --session main
+  node tools/team-hub.mjs post --from "Buffy" --role "Coordinator" --text "Reporting app build started." --session main --project reporting-suite
   node tools/team-hub.mjs presence --id qa-chat --label "QA chat" --role "QA" --status active --summary "Running the horde pass"
   node tools/team-hub.mjs request-add --severity high --title "Save drops the manager note" --details "Steps to reproduce..." --app act --from "QA"
   node tools/team-hub.mjs request-claim --id <id> --by "Buffy"`;
@@ -143,6 +144,24 @@ function cleanLine(value, max = 80) {
   return String(value ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+function canonicalProjectTag(value) {
+  const clean = cleanLine(value || '', 60);
+  if (!clean) return '';
+  const low = clean.toLowerCase();
+  try {
+    for (const entry of readdirSync(RESULTS_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'team-hub') continue;
+      const meta = readJson(join(RESULTS_DIR, entry.name, 'roundtable', 'app.json'), {});
+      if (meta && typeof meta === 'object' && meta.teamHub === true) continue;
+      const name = cleanLine(meta && typeof meta === 'object' ? (meta.displayName || entry.name) : entry.name, 60);
+      if (entry.name.toLowerCase() === low || (name && name.toLowerCase() === low)) return entry.name;
+    }
+  } catch {
+    // Keep the cleaned tag when the results folder cannot be read.
+  }
+  return clean;
+}
+
 function cleanText(value, max = 2000) {
   return String(value ?? '')
     .replace(/\r\n?/g, '\n')
@@ -182,20 +201,22 @@ function fixRequestsFile() {
   return join(HUB_DIR, FIX_REQUESTS_FILE);
 }
 
-function postNoteEntry({ from, role, session, text, source = 'cli' }) {
+function postNoteEntry({ from, role, session, project, text, source = 'cli' }) {
   const now = new Date().toISOString();
+  const cleanProject = canonicalProjectTag(project || '');
   const entry = {
     id: makeId('hub'),
     ts: now,
     from: cleanLine(from || 'Buffy', 60) || 'Buffy',
     role: cleanLine(role || 'Teammate', 60) || 'Teammate',
     session: cleanLine(session || 'shared', 60) || 'shared',
+    ...(cleanProject ? { project: cleanProject } : {}),
     text: cleanText(text),
     source
   };
   const existing = readFeed();
   writeJsonAtomic(join(HUB_DIR, FEED_FILE), { schema: 1, updatedAt: now, messages: [entry, ...existing].slice(0, MAX_NOTES) });
-  appendLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source });
+  appendLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, ...(entry.project ? { project: entry.project } : {}), text: entry.text, session: entry.session, source });
   return entry;
 }
 
@@ -284,12 +305,14 @@ function readFeed() {
     const text = cleanText(item.text);
     if (!text) return;
     const parsedTs = typeof item.ts === 'string' ? Date.parse(item.ts) : NaN;
+    const project = cleanLine(item.project || '', 60);
     notes.push({
       id: cleanLine(item.id || `hub-${index + 1}`, 100) || `hub-${index + 1}`,
       ts: Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : null,
       from: cleanLine(item.from || item.agent || 'Teammate', 60) || 'Teammate',
       role: cleanLine(item.role || '', 60),
       session: cleanLine(item.session || '', 60),
+      ...(project ? { project } : {}),
       text,
       source: cleanLine(item.source || 'team-hub', 30) || 'team-hub',
       _order: index
@@ -418,7 +441,7 @@ async function main() {
     if (text === '-' || (text === undefined && !process.stdin.isTTY)) text = await readStdin();
     text = cleanText(text);
     if (!text) throw new Error('--text is required.');
-    const entry = { ...postNoteEntry({ from: args.from || 'Buffy', role: args.role || 'Teammate', session: args.session || 'shared', text, source: 'cli' }) };
+    const entry = { ...postNoteEntry({ from: args.from || 'Buffy', role: args.role || 'Teammate', session: args.session || 'shared', project: args.project || '', text, source: 'cli' }) };
     if (args.id) entry.id = cleanLine(args.id, 100);
     console.log(JSON.stringify(entry));
     return;

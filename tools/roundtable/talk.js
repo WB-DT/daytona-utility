@@ -4,7 +4,8 @@
 
   const {
     API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
-    dateKeyLocal, el, messageAuthor, messageInitial, reducedMotion, setAttr, setText, state
+    dateKeyLocal, el, hubNotesInScope, hubProjectLabel, hubScopeHasMore, hubScopeTotalCount,
+    messageAuthor, messageInitial, reducedMotion, setAttr, setText, state
   } = RT;
   let storyId = '';
   let storyScope = '';
@@ -150,7 +151,7 @@
     if (el.talkBoardAvatar.dataset.agent !== message.agent) el.talkBoardAvatar.dataset.agent = message.agent;
     setText(el.talkBoardBy, messageAuthor(message));
     if (el.talkBoardBy) el.talkBoardBy.title = message.session ? `Session ${message.session}` : '';
-    const projectLabel = [message.projectName, message.role].filter(Boolean).join(' · ');
+    const projectLabel = [message.projectTag ? hubProjectLabel(message.projectTag) : '', message.projectName, message.role].filter(Boolean).join(' · ');
     setText(el.talkBoardProject, projectLabel);
     el.talkBoardProject.hidden = !projectLabel;
     setText(el.talkBoardTime, message.ts ? clockTime(message.ts) : '');
@@ -316,6 +317,8 @@
   }
 
   function hubNotesUnloaded() {
+    const scopeTotal = hubScopeTotalCount();
+    if (scopeTotal !== null) return Math.max(0, scopeTotal - hubNotesInScope(state.hubNotes).length);
     const loaded = Array.isArray(state.hubNotes) ? state.hubNotes.length : 0;
     const total = Number.isFinite(Number(state.hubNotesTotal)) ? Number(state.hubNotesTotal) : loaded;
     return Math.max(0, total - loaded);
@@ -327,9 +330,14 @@
   }
 
   function archiveNeedsOlderHubNotes() {
-    if (!state.hubNotesHasMore) return false;
-    const cursorId = state.hubNotesCursor ? `hub:${state.hubNotesCursor}` : '';
-    const boundary = cursorId ? state.messages.findIndex(message => message.id === cursorId) : -1;
+    if (!hubScopeHasMore()) return false;
+    let boundary = -1;
+    for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+      if (state.messages[index]?.agent === 'team-hub') {
+        boundary = index;
+        break;
+      }
+    }
     if (boundary < 0) return true;
     return state.visibleCount + ARCHIVE_PAGE > boundary;
   }
@@ -344,7 +352,8 @@
     const query = normalizedQuery(filters.query);
     if (query) {
       const project = messageProject(message);
-      const haystack = [message.text, senderLabel(message), project.name, message.role || ''].join('\n').toLowerCase();
+      const projectTag = message.projectTag || '';
+      const haystack = [message.text, senderLabel(message), project.name, message.role || '', projectTag, projectTag ? hubProjectLabel(projectTag) : ''].join('\n').toLowerCase();
       if (!query.split(' ').every(token => haystack.includes(token))) return false;
     }
     if (filters.project !== 'all' && messageProject(message).id !== filters.project) return false;
@@ -446,7 +455,7 @@
   function applyTalkFilterChange(skipHistoryLoad = false) {
     const filters = talkFilterState();
     const active = talkFiltersActive(filters);
-    if (active && !skipHistoryLoad && filterNeedsOlderHubNotes(filters) && state.hubNotesHasMore && !filterHistoryLoading && typeof RT.loadAllHubNotes === 'function') {
+    if (active && !skipHistoryLoad && filterNeedsOlderHubNotes(filters) && hubScopeHasMore() && !filterHistoryLoading && typeof RT.loadAllHubNotes === 'function') {
       filterHistoryLoading = true;
       const pending = RT.loadAllHubNotes();
       if (pending && typeof pending.then === 'function') {
@@ -581,7 +590,8 @@
       ? `Filtered conversation, newest first. ${matches} matching ${noteWord(matches)}.`
       : 'Conversation, newest first. Scroll down to open older updates.');
 
-    if (!allMessages.length) {
+    const unloadedOnly = !allMessages.length && !filterActive && totalNotes > 0;
+    if (!allMessages.length && !unloadedOnly) {
       el.talkList.replaceChildren();
       el.talkEmpty.hidden = false;
       el.talkEmpty.textContent = state.app
@@ -591,7 +601,7 @@
       if (focusedMessageId || focusedMore) el.liveToggle.focus({ preventScroll: true });
       return;
     }
-    if (!entries.length) {
+    if (!entries.length && !unloadedOnly) {
       el.talkList.replaceChildren();
       el.talkEmpty.hidden = false;
       el.talkEmpty.textContent = filterHistoryLoading
@@ -664,6 +674,12 @@
         project.className = 'talk-project';
         project.textContent = message.projectName;
         meta.append(project);
+      }
+      if (message.projectTag) {
+        const projectTag = document.createElement('span');
+        projectTag.className = 'talk-project-tag';
+        projectTag.textContent = hubProjectLabel(message.projectTag);
+        meta.append(projectTag);
       }
       meta.append(time);
       if (shotCount) {

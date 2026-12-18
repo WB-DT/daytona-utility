@@ -141,12 +141,14 @@ try {
   const seededMessages = Array.isArray(seedFeed.messages) ? seedFeed.messages : [];
   const archiveBase = Date.parse('2026-12-01T00:00:00.000Z');
   for (let index = 1; index <= 70; index += 1) {
+    const seededProject = index % 7 === 0 ? 'performance-review' : (index % 5 === 0 ? 'workforce' : '');
     seededMessages.push({
       id: `hub-archive-${String(index).padStart(3, '0')}`,
       ts: new Date(archiveBase + index * 60000).toISOString(),
       from: 'Archive chat',
       role: 'History',
       session: 'chat-archive',
+      ...(seededProject ? { project: seededProject } : {}),
       text: `Archived chat note ${index} for full Table talk history.`,
       source: 'team-hub'
     });
@@ -265,18 +267,18 @@ try {
     const leaveOld = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-old', status: 'left' }) });
     check('team hub API leave removes a session', leaveOld.status === 200 && leaveOld.body.left === true && !leaveOld.body.teamHub.sessions.some(item => item.id === 'chat-old'), JSON.stringify(leaveOld.body.session));
 
-    const cliPost = runCli('post', '--from', 'UI Agent', '--role', 'UX', '--text', 'CLI note live', '--session', 'chat-cli');
+    const cliPost = runCli('post', '--from', 'UI Agent', '--role', 'UX', '--text', 'CLI note live', '--session', 'chat-cli', '--project', 'workforce');
     let cliEntry = {};
     try { cliEntry = JSON.parse(cliPost.stdout); } catch { cliEntry = {}; }
     const cliNoteState = (await getJson(`${base}/api/team-hub`)).body;
-    check('team hub CLI posts a note that appears newest first in state', cliPost.status === 0 && cliEntry.from === 'UI Agent' && cliEntry.role === 'UX' && cliEntry.text === 'CLI note live' && cliEntry.session === 'chat-cli' && cliNoteState.notes[0]?.id === cliEntry.id && cliNoteState.notes[0]?.text === 'CLI note live', JSON.stringify({ status: cliPost.status, stderr: cliPost.stderr, cliEntry, first: cliNoteState.notes[0] }));
+    check('team hub CLI posts a note with an optional project tag that appears newest first in state', cliPost.status === 0 && cliEntry.from === 'UI Agent' && cliEntry.role === 'UX' && cliEntry.project === 'workforce' && cliEntry.text === 'CLI note live' && cliEntry.session === 'chat-cli' && cliNoteState.notes[0]?.id === cliEntry.id && cliNoteState.notes[0]?.project === 'workforce' && cliNoteState.notes[0]?.text === 'CLI note live', JSON.stringify({ status: cliPost.status, stderr: cliPost.stderr, cliEntry, first: cliNoteState.notes[0] }));
     const cliPresence = runCli('presence', '--id', 'chat-cli', '--label', 'CLI chat', '--role', 'UX', '--status', 'active', '--summary', 'CLI check');
     const cliHubSessions = (await getJson(`${base}/api/state`)).body.teamHub.sessions;
     check('team hub CLI registers an active session', cliPresence.status === 0 && cliHubSessions.some(item => item.id === 'chat-cli' && item.label === 'CLI chat' && item.role === 'UX' && item.summary === 'CLI check' && item.active === true), JSON.stringify({ status: cliPresence.status, stderr: cliPresence.stderr, sessions: cliHubSessions }));
     const cliStatus = runCli('status');
     let cliStatusJson = {};
     try { cliStatusJson = JSON.parse(cliStatus.stdout); } catch { cliStatusJson = {}; }
-    check('team hub CLI status reports notes, sessions and live totals', cliStatus.status === 0 && cliStatusJson.noteCount >= 3 && cliStatusJson.notes?.[0]?.text === 'CLI note live' && cliStatusJson.sessions?.some(item => item.id === 'chat-cli' && item.active) && cliStatusJson.sessions?.some(item => item.id === 'chat-check' && item.active) && metricKeys.every(key => cliStatusJson.stats?.totals?.[key] === expectedAllTotals[key]), JSON.stringify({ status: cliStatus.status, stderr: cliStatus.stderr, noteCount: cliStatusJson.noteCount, sessions: cliStatusJson.sessions, totals: cliStatusJson.stats?.totals }));
+    check('team hub CLI status reports notes, sessions and live totals', cliStatus.status === 0 && cliStatusJson.noteCount >= 3 && cliStatusJson.notes?.[0]?.text === 'CLI note live' && cliStatusJson.notes?.[0]?.project === 'workforce' && cliStatusJson.sessions?.some(item => item.id === 'chat-cli' && item.active) && cliStatusJson.sessions?.some(item => item.id === 'chat-check' && item.active) && metricKeys.every(key => cliStatusJson.stats?.totals?.[key] === expectedAllTotals[key]), JSON.stringify({ status: cliStatus.status, stderr: cliStatus.stderr, noteCount: cliStatusJson.noteCount, sessions: cliStatusJson.sessions, totals: cliStatusJson.stats?.totals }));
     const cliLeave = runCli('leave', '--id', 'chat-cli');
     const afterCliLeave = (await getJson(`${base}/api/team-hub`)).body.sessions;
     check('team hub CLI leave removes the session from state', cliLeave.status === 0 && !afterCliLeave.some(item => item.id === 'chat-cli') && afterCliLeave.some(item => item.id === 'chat-check'), JSON.stringify({ status: cliLeave.status, sessions: afterCliLeave.map(item => item.id) }));
@@ -839,13 +841,15 @@ try {
     check('team hub composer validates an empty update inline', validation.errorHidden === false && validation.error.includes('Write a short update') && validation.focus === 'team-hub-text', JSON.stringify(validation));
     await page.locator('#team-hub-from').fill('UX Tester');
     await page.locator('#team-hub-role').fill('QA');
+    await page.waitForFunction(() => [...document.querySelectorAll('#team-hub-project option')].some(option => option.value === 'workforce'), null, { timeout: 8000 });
+    await page.locator('#team-hub-project').selectOption('workforce');
     await page.locator('#team-hub-text').fill('Composer note from the team hub');
     await page.locator('#team-hub-post').click();
     await page.waitForFunction(() => document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent === 'Composer note from the team hub' && document.getElementById('team-hub-post')?.disabled === false && document.getElementById('team-hub-text')?.value === '', null, { timeout: 8000 });
-    const composer = await page.evaluate(() => ({ firstFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '', role: document.querySelector('#team-hub-notes .team-hub-note .team-hub-role')?.textContent || '', textarea: document.getElementById('team-hub-text')?.value || '', errorHidden: document.getElementById('team-hub-error')?.hidden, button: document.getElementById('team-hub-post')?.textContent || '', session: window.RoundTable.getTeamHubSessionId() }));
+    const composer = await page.evaluate(() => ({ firstFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '', role: document.querySelector('#team-hub-notes .team-hub-note .team-hub-role')?.textContent || '', projectTag: document.querySelector('#team-hub-notes .team-hub-note .team-hub-project-tag')?.textContent || '', projectValue: document.getElementById('team-hub-project')?.value || '', textarea: document.getElementById('team-hub-text')?.value || '', errorHidden: document.getElementById('team-hub-error')?.hidden, button: document.getElementById('team-hub-post')?.textContent || '', session: window.RoundTable.getTeamHubSessionId() }));
     const afterComposer = (await getJson(`${base}/api/team-hub`)).body;
     const composed = afterComposer.notes.find(note => note.text === 'Composer note from the team hub');
-    check('team hub composer posts a note with the local session id', composer.firstFrom === 'UX Tester' && composer.role === 'QA' && composer.textarea === '' && composer.errorHidden === true && composer.button === 'Post update' && composed?.from === 'UX Tester' && composed?.role === 'QA' && composed?.session === composer.session && composer.session.length > 4, JSON.stringify({ composer, composed }));
+    check('team hub composer posts a note with an optional project tag and the local session id', composer.firstFrom === 'UX Tester' && composer.role === 'QA' && composer.projectTag === 'Workforce Project' && composer.projectValue === '' && composer.textarea === '' && composer.errorHidden === true && composer.button === 'Post update' && composed?.from === 'UX Tester' && composed?.role === 'QA' && composed?.project === 'workforce' && composed?.session === composer.session && composer.session.length > 4, JSON.stringify({ composer, composed }));
 
     const joinCli = runCli('presence', '--id', 'browser-cli-chat', '--label', 'Other chat', '--role', 'UX', '--status', 'active', '--summary', 'Live presence check');
     await page.waitForFunction(() => document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="browser-cli-chat"] .team-hub-session-summary')?.textContent === 'Live presence check', null, { timeout: 8000 });
@@ -1885,6 +1889,122 @@ try {
     check('Show new updates clears filters and opens the newest note', newestAfterFilter.id.endsWith('filter-live-001') && newestAfterFilter.text === 'Filtered Table talk live update.' && newestAfterFilter.active === newestAfterFilter.id && newestAfterFilter.focus === newestAfterFilter.id && newestAfterFilter.search === '' && newestAfterFilter.project === 'all' && newestAfterFilter.sender === 'all' && newestAfterFilter.pressed.length === 1 && newestAfterFilter.pressed[0] === 'all' && newestAfterFilter.newHidden === true && newestAfterFilter.clearHidden === true && newestAfterFilter.summary.endsWith('notes'), JSON.stringify(newestAfterFilter));
     await page.unroute('**/api/state*');
     check('Table talk filter browser checks have no errors', errors.length === 0, JSON.stringify(errors));
+    await context.close();
+  }
+
+  // Team Hub project tags: storage, API, Table talk labels and single-project scopes.
+  {
+    const tagWorkPost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Tag Team', role: 'QA', text: 'Workforce tagged hub note', project: '  workforce  ', session: 'tag-chat' }) });
+    const tagPerfPost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Tag Team', role: 'QA', text: 'Performance tagged hub note', project: 'performance-review', session: 'tag-chat' }) });
+    const tagPlainPost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Tag Team', role: 'QA', text: 'Untagged hub note for every scope', session: 'tag-chat' }) });
+    const taggedHub = (await getJson(`${base}/api/team-hub`)).body;
+    const taggedCounts = taggedHub?.projectCounts || {};
+    const countsTotal = (Number(taggedCounts.untagged) || 0) + (Array.isArray(taggedCounts.tags) ? taggedCounts.tags.reduce((sum, item) => sum + (Number(item.count) || 0), 0) : 0);
+    const workTagCount = taggedHub.notes.filter(note => String(note.project || '').toLowerCase() === 'workforce').length;
+    const perfTagCount = taggedHub.notes.filter(note => String(note.project || '').toLowerCase() === 'performance-review').length;
+    check('Team Hub notes accept an optional project tag and count tags by project', tagWorkPost.status === 201 && tagWorkPost.body.entry?.project === 'workforce' && tagPerfPost.body.entry?.project === 'performance-review' && tagPlainPost.status === 201 && !Object.prototype.hasOwnProperty.call(tagPlainPost.body.entry || {}, 'project') && countsTotal === taggedHub.noteCount && taggedCounts.untagged === taggedHub.notes.filter(note => !note.project).length && taggedCounts.tags?.some(item => item.tag === 'workforce' && item.count === workTagCount) && taggedCounts.tags?.some(item => item.tag === 'performance-review' && item.count === perfTagCount) && workTagCount >= 2 && perfTagCount >= 1, JSON.stringify({ entry: tagWorkPost.body.entry, counts: taggedCounts, noteCount: taggedHub.noteCount }));
+    const taggedPage = await getJson(`${base}/api/team-hub/notes?limit=20`);
+    check('Team Hub notes endpoint returns optional project tags', taggedPage.status === 200 && taggedPage.body.notes?.find(note => note.id === tagWorkPost.body.entry.id)?.project === 'workforce' && taggedPage.body.notes?.find(note => note.id === tagPerfPost.body.entry.id)?.project === 'performance-review' && taggedPage.body.notes?.some(note => note.id === tagPlainPost.body.entry.id && !note.project), JSON.stringify({ status: taggedPage.status, count: taggedPage.body?.notes?.length }));
+
+    const stateBeforeScopes = (await getJson(`${base}/api/state`)).body;
+    const fullHubAfterTags = (await getJson(`${base}/api/team-hub`)).body;
+    const appFeedCount = appId => (stateBeforeScopes.apps.find(app => app.id === appId)?.feed?.length || 0);
+    const matchingTagHubCount = app => fullHubAfterTags.notes.filter(note => !note.project || [app.id, app.name].some(value => String(value || '').toLowerCase() === String(note.project || '').toLowerCase())).length;
+    const workforceExpectedTotal = appFeedCount('workforce') + matchingTagHubCount({ id: 'workforce', name: 'Workforce Project' });
+    const perfExpectedTotal = appFeedCount('performance-review') + matchingTagHubCount({ id: 'performance-review', name: 'Performance Review Portal' });
+    const allExpectedTotal = stateBeforeScopes.apps.reduce((sum, app) => sum + (app.feed?.length || 0), 0) + fullHubAfterTags.noteCount;
+
+    const { context, page, errors } = await openPage();
+    await page.goto(`${base}/agent-roundtable.html?app=workforce`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.RoundTable?.state?.appId === 'workforce' && window.RoundTable.state.messages.length > 0 && document.querySelectorAll('#talk-list .talk-item').length >= 4, null, { timeout: 10000 });
+    const workforceView = await page.evaluate(ids => {
+      const state = window.RoundTable.state;
+      const message = id => state.messages.find(item => item.id === `hub:${id}`);
+      const items = [...document.querySelectorAll('#talk-list .talk-item')].map(node => ({
+        id: node.dataset.messageId,
+        tag: node.querySelector('.talk-project-tag')?.textContent || '',
+        project: node.querySelector('.talk-project')?.textContent || ''
+      }));
+      return {
+        appId: state.appId,
+        hasWork: Boolean(message(ids.work)),
+        hasPerf: Boolean(message(ids.perf)),
+        hasPlain: Boolean(message(ids.plain)),
+        workTag: message(ids.work)?.projectTag || '',
+        plainTag: message(ids.plain)?.projectTag || '',
+        items,
+        summary: document.getElementById('talk-filter-summary')?.textContent || '',
+        more: document.getElementById('talk-more')?.textContent || ''
+      };
+    }, { work: tagWorkPost.body.entry.id, perf: tagPerfPost.body.entry.id, plain: tagPlainPost.body.entry.id });
+    const workItem = workforceView.items.find(item => item.id === `hub:${tagWorkPost.body.entry.id}`);
+    const plainItem = workforceView.items.find(item => item.id === `hub:${tagPlainPost.body.entry.id}`);
+    const perfHiddenInWorkforce = !workforceView.items.some(item => item.id === `hub:${tagPerfPost.body.entry.id}`);
+    check('Single-project scope keeps untagged and matching Team Hub notes, hides other project tags, and shows the tag', workforceView.appId === 'workforce' && workforceView.hasWork && workforceView.hasPlain && !workforceView.hasPerf && workforceView.workTag === 'workforce' && workforceView.plainTag === '' && workItem?.tag === 'Workforce Project' && workItem?.project === 'Team Hub' && plainItem && plainItem.tag === '' && perfHiddenInWorkforce && workforceView.summary === `${workforceExpectedTotal} notes` && workforceView.more.startsWith('Load '), JSON.stringify({ workforceView, workforceExpectedTotal }));
+
+    let scopedArchiveClicks = 0;
+    while (scopedArchiveClicks < 30) {
+      const hasMoreButton = await page.evaluate(() => Boolean(document.getElementById('talk-more')));
+      if (!hasMoreButton) break;
+      const beforeItems = await page.evaluate(() => {
+        const count = document.querySelectorAll('#talk-list .talk-item').length;
+        document.getElementById('talk-more')?.click();
+        return count;
+      });
+      await page.waitForFunction(prev => {
+        const button = document.getElementById('talk-more');
+        return !button || document.querySelectorAll('#talk-list .talk-item').length > prev || (document.getElementById('talk-archive-note')?.textContent || '').includes('Could not load');
+      }, beforeItems, { timeout: 8000 });
+      scopedArchiveClicks += 1;
+    }
+    const scopedArchive = await page.evaluate(() => ({
+      hubLoaded: window.RoundTable.state.hubNotes.length,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore,
+      hasMoreButton: Boolean(document.getElementById('talk-more')),
+      items: document.querySelectorAll('#talk-list .talk-item').length,
+      messages: window.RoundTable.state.messages.length,
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || '',
+      hiddenOtherTag: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-028"]')),
+      matchingTag: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-025"]')),
+      untagged: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-001"]'))
+    }));
+    check('Single-project archive loads matching and untagged pages and skips hidden project tags', scopedArchive.hubLoaded === fullHubAfterTags.noteCount && !scopedArchive.hubHasMore && !scopedArchive.hasMoreButton && scopedArchive.archiveNote === 'Start of conversation' && scopedArchive.items === scopedArchive.messages && scopedArchive.messages === workforceExpectedTotal && !scopedArchive.hiddenOtherTag && scopedArchive.matchingTag && scopedArchive.untagged, JSON.stringify({ scopedArchive, workforceExpectedTotal, fullHubCount: fullHubAfterTags.noteCount }));
+
+    await page.locator('.app-switch[data-app="performance-review"]').click();
+    await page.waitForFunction(() => window.RoundTable?.state?.appId === 'performance-review' && document.querySelector('.talk-item[data-message-id^="hub:"]'), null, { timeout: 8000 });
+    const perfView = await page.evaluate(ids => {
+      const state = window.RoundTable.state;
+      const message = id => state.messages.find(item => item.id === `hub:${id}`);
+      const item = [...document.querySelectorAll('#talk-list .talk-item')].find(node => node.dataset.messageId === `hub:${ids.perf}`);
+      return {
+        hasWork: Boolean(message(ids.work)),
+        hasPerf: Boolean(message(ids.perf)),
+        hasPlain: Boolean(message(ids.plain)),
+        perfTag: message(ids.perf)?.projectTag || '',
+        itemTag: item?.querySelector('.talk-project-tag')?.textContent || '',
+        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+      };
+    }, { work: tagWorkPost.body.entry.id, perf: tagPerfPost.body.entry.id, plain: tagPlainPost.body.entry.id });
+    check('A second single-project scope keeps its tagged note and untagged notes only', perfView.hasPerf && perfView.hasPlain && !perfView.hasWork && perfView.perfTag === 'performance-review' && perfView.itemTag === 'Performance Review Portal' && perfView.summary === `${perfExpectedTotal} notes`, JSON.stringify({ perfView, perfExpectedTotal }));
+
+    await page.locator('.app-switch[data-app="all"]').click();
+    await page.waitForFunction(() => window.RoundTable?.state?.appId === 'all' && document.querySelector('.talk-item[data-message-id^="hub:"]'), null, { timeout: 8000 });
+    const allView = await page.evaluate(ids => {
+      const state = window.RoundTable.state;
+      const message = id => state.messages.find(item => item.id === `hub:${id}`);
+      const tagFor = id => [...document.querySelectorAll('#talk-list .talk-item')].find(node => node.dataset.messageId === `hub:${id}`)?.querySelector('.talk-project-tag')?.textContent || '';
+      return {
+        hasWork: Boolean(message(ids.work)),
+        hasPerf: Boolean(message(ids.perf)),
+        hasPlain: Boolean(message(ids.plain)),
+        workTag: tagFor(ids.work),
+        perfTag: tagFor(ids.perf),
+        plainHasTag: Boolean([...document.querySelectorAll('#talk-list .talk-item')].find(node => node.dataset.messageId === `hub:${ids.plain}`)?.querySelector('.talk-project-tag')),
+        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+      };
+    }, { work: tagWorkPost.body.entry.id, perf: tagPerfPost.body.entry.id, plain: tagPlainPost.body.entry.id });
+    check('All projects scope keeps every Team Hub project tag visible and labels tags', allView.hasWork && allView.hasPerf && allView.hasPlain && allView.workTag === 'Workforce Project' && allView.perfTag === 'Performance Review Portal' && allView.plainHasTag === false && allView.summary === `${allExpectedTotal} notes`, JSON.stringify({ allView, allExpectedTotal }));
+    check('Team Hub project tag browser checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
 

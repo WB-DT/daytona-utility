@@ -4,8 +4,8 @@
 
   const {
     AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime,
-    emptyTracker, formatCount, messageAuthor, monthKeyLocal, reducedMotion, relativeTime, renderHordeRoster, withHubTalk,
-    setAttr, setClass, setText, state, el, trackerFor
+    currentHubScope, emptyTracker, formatCount, hubNotesInScope, hubScopeHasMore, hubScopeTotalCount, messageAuthor, monthKeyLocal,
+    reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor
   } = RT;
 
   function buildSeats() {
@@ -321,7 +321,7 @@
 
   function feedSignature(messages) {
     return (Array.isArray(messages) ? messages : []).map(message => [
-      message.id, message.agent, message.author || '', message.role || '', message.session || '', message.ts || '', message.projectName || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
+      message.id, message.agent, message.author || '', message.role || '', message.session || '', message.ts || '', message.projectName || '', message.projectTag || '', message.replyTo || '', message.text, message.screenshots ? JSON.stringify(message.screenshots) : ''
     ].join(':')).join('|');
   }
 
@@ -350,6 +350,13 @@
     if (merged.length > total) merged.length = total;
     state.hubNotes = merged;
     if (Array.isArray(hub?.senders)) state.hubSenders = hub.senders.map(name => String(name || '').trim()).filter(Boolean);
+    if (hub?.projectCounts && typeof hub.projectCounts === 'object') {
+      const untagged = Math.max(0, Number(hub.projectCounts.untagged) || 0);
+      const tags = (Array.isArray(hub.projectCounts.tags) ? hub.projectCounts.tags : [])
+        .map(item => ({ tag: String(item?.tag || '').trim().toLowerCase(), count: Math.max(0, Number(item?.count) || 0) }))
+        .filter(item => item.tag && item.count);
+      state.hubProjectCounts = { untagged, tags };
+    }
     state.hubIncomingIds = [...incomingIds];
     state.hubNotesTotal = total;
     state.hubNotesHasMore = merged.length < total;
@@ -411,9 +418,32 @@
     return request;
   }
 
-  function loadOlderHubNotes(limit = ARCHIVE_PAGE) {
-    if (!state.hubNotesHasMore) return Promise.resolve({ loaded: 0, hasMore: false, noteCount: state.hubNotesTotal });
-    return fetchNextHubPage(limit);
+  async function loadOlderHubNotes(limit = ARCHIVE_PAGE) {
+    const scopeNoteCount = () => hubScopeTotalCount() ?? state.hubNotesTotal;
+    if (!hubScopeHasMore()) return { loaded: 0, hasMore: false, noteCount: scopeNoteCount() };
+    if (!state.appId || state.appId === 'all') return fetchNextHubPage(limit);
+    const scope = currentHubScope();
+    const visibleCount = () => hubNotesInScope(state.hubNotes, scope).length;
+    const initialVisible = visibleCount();
+    let error = '';
+    for (let guard = 0; guard < 30; guard += 1) {
+      const visibleAdded = visibleCount() - initialVisible;
+      if (visibleAdded >= limit || !hubScopeHasMore()) break;
+      const beforeCount = state.hubNotes.length;
+      const result = await fetchNextHubPage(limit);
+      if (result.error) {
+        error = result.error;
+        break;
+      }
+      if (!result.loaded && state.hubNotes.length === beforeCount) break;
+      if (!result.hasMore) break;
+    }
+    return {
+      loaded: visibleCount() - initialVisible,
+      hasMore: hubScopeHasMore(),
+      noteCount: scopeNoteCount(),
+      ...(error ? { error } : {})
+    };
   }
 
   function loadAllHubNotes() {
@@ -714,7 +744,7 @@
     el.talkList.addEventListener('scroll', () => {
       if (typeof RT.talkFiltersActive === 'function' && RT.talkFiltersActive()) return;
       if (state.hubNotesLoading) return;
-      if (state.visibleCount >= state.messages.length && !state.hubNotesHasMore) return;
+      if (state.visibleCount >= state.messages.length && !hubScopeHasMore()) return;
       const remaining = el.talkList.scrollHeight - (el.talkList.scrollTop + el.talkList.clientHeight);
       if (remaining <= 48) RT.revealOlder();
     }, { passive: true });
