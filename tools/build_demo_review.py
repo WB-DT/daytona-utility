@@ -7,7 +7,8 @@ import re
 from docx import Document
 from docx.enum.section import WD_SECTION, WD_ORIENT
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT, WD_BREAK
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
@@ -93,13 +94,25 @@ def arrow(trend):
     return {"up": "↑", "down": "↓", "flat": "→"}.get(trend, "→")
 
 
+def display_trend(value, previous=False):
+    if previous:
+        return {"EE": "up", "BE": "down", "ME": "flat"}.get(str(value.get("rating", "")).upper(), "flat")
+    return value.get("trend", "flat")
+
+
+def is_previous_period(period):
+    return str(period.get("label", "")).strip().lower().startswith("last")
+
+
 def kpi_table(period):
     head = "".join(f"<th scope=\"col\">{esc(v['name'])}</th>" for v in period["values"])
     cells = []
+    previous = is_previous_period(period)
     for value in period["values"]:
+        trend = display_trend(value, previous)
         cells.append(
             f'<td><span class="metric-value">{esc(value["value"])}</span>'
-            f'<span class="metric-foot"><span class="trend trend-{esc(value["trend"])}">{arrow(value["trend"])}</span>{chip(value["rating"])}</span></td>'
+            f'<span class="metric-foot"><span class="trend trend-{esc(trend)}">{arrow(trend)}</span>{chip(value["rating"])}</span></td>'
         )
     return (
         '<p class="table-scroll-hint">Swipe sideways to see every measure.</p>'
@@ -512,7 +525,7 @@ def set_cell(cell, text, size=9, bold=False, color=INK, align=None, italic=False
     run.bold = bold
     run.italic = italic
     run.font.name = "Aptos"
-    run.font.color.rgb = RGBColor.from_string(color)
+    run.font.color.rgb = RGBColor.from_string(color.lstrip('#').upper())
 
 
 def table_borders(table, color=LINE, size=4):
@@ -708,70 +721,448 @@ def add_report_table(doc, title, rows, columns, keys, spacer=1.2):
     add_spacer(doc, spacer)
 
 
-def add_footer(doc):
-    section = doc.sections[0]
-    footer = section.footer
-    p = footer.paragraphs[0]
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = p.add_run(f"{DATA['employee']['name']} · {DATA['document']['reviewPeriod']} · Fictional demo record · Page ")
-    r.font.size = Pt(7)
-    r.font.color.rgb = RGBColor.from_string(MUTED)
+def set_table_widths(table, values_in):
+    table.autofit = False
+    tbl_pr = table._tbl.tblPr
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(layout)
+    tbl_w = tbl_pr.find(qn("w:tblW"))
+    if tbl_w is None:
+        tbl_w = OxmlElement("w:tblW")
+        tbl_pr.append(tbl_w)
+    tbl_w.set(qn("w:w"), str(int(round(sum(values_in) * 1440))))
+    tbl_w.set(qn("w:type"), "dxa")
+    for index, value in enumerate(values_in):
+        table.columns[index].width = Inches(value)
+        for row in table.rows:
+            row.cells[index].width = Inches(value)
+
+
+def no_borders(table):
+    tbl_pr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        edge = OxmlElement(f"w:{side}")
+        edge.set(qn("w:val"), "nil")
+        borders.append(edge)
+    tbl_pr.append(borders)
+
+
+def cell_borders(cell, **edges):
+    tc_pr = cell._tc.get_or_add_tcPr()
+    borders = tc_pr.find(qn("w:tcBorders"))
+    if borders is None:
+        borders = OxmlElement("w:tcBorders")
+        tc_pr.insert_element_before(borders, "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark")
+    for side in ("top", "left", "bottom", "right"):
+        if side not in edges:
+            continue
+        spec = edges[side]
+        el = borders.find(qn(f"w:{side}"))
+        if el is None:
+            el = OxmlElement(f"w:{side}")
+            borders.append(el)
+        if spec is None:
+            el.set(qn("w:val"), "nil")
+            el.set(qn("w:sz"), "0")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "auto")
+        else:
+            color, size = spec
+            el.set(qn("w:val"), "single")
+            el.set(qn("w:sz"), str(size))
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), color)
+
+
+def cell_para(cell):
+    cell.text = ""
+    return cell.paragraphs[0]
+
+
+def add_run(p, value, size=8, bold=False, color=INK, font="Aptos", shade_fill=None, italic=False, spacing=None):
+    run = p.add_run(str(value))
+    run.font.size = Pt(size)
+    run.bold = bold
+    run.italic = italic
+    run.font.name = font
+    run.font.color.rgb = RGBColor.from_string(color.lstrip('#').upper())
+    if shade_fill:
+        r_pr = run._r.get_or_add_rPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), shade_fill)
+        r_pr.append(shd)
+    if spacing is not None:
+        r_pr = run._r.get_or_add_rPr()
+        sp = OxmlElement("w:spacing")
+        sp.set(qn("w:val"), str(int(round(spacing * 20))))
+        r_pr.insert_element_before(sp, "w:w", "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect", "w:bdr", "w:shd")
+    return run
+
+
+
+def gap(doc, points=4):
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    run = p.add_run("")
+    run.font.size = Pt(points)
+    p.paragraph_format.line_spacing = Pt(points)
+    return p
+
+
+def page_break(doc):
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.line_spacing = Pt(1)
+    run = p.add_run("")
+    run.font.size = Pt(1)
+    run.add_break(WD_BREAK.PAGE)
+
+
+def add_field(p, instr, placeholder, size=7.2, color=MUTED):
     fld = OxmlElement("w:fldSimple")
-    fld.set(qn("w:instr"), "PAGE")
+    fld.set(qn("w:instr"), instr)
+    r = OxmlElement("w:r")
+    r_pr = OxmlElement("w:rPr")
+    r_fonts = OxmlElement("w:rFonts")
+    r_fonts.set(qn("w:ascii"), "Aptos")
+    r_fonts.set(qn("w:hAnsi"), "Aptos")
+    r_pr.append(r_fonts)
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(int(round(size * 2))))
+    r_pr.append(sz)
+    c = OxmlElement("w:color")
+    c.set(qn("w:val"), color.lstrip('#').upper())
+    r_pr.append(c)
+    r.append(r_pr)
+    t = OxmlElement("w:t")
+    t.text = placeholder
+    r.append(t)
+    fld.append(r)
     p._p.append(fld)
-    r2 = p.add_run(" of ")
-    r2.font.size = Pt(7)
-    r2.font.color.rgb = RGBColor.from_string(MUTED)
-    fld2 = OxmlElement("w:fldSimple")
-    fld2.set(qn("w:instr"), "NUMPAGES")
-    p._p.append(fld2)
+
+
+def add_footer(section, content_width_in):
+    footer = section.footer
+    footer.is_linked_to_previous = False
+    p = footer.paragraphs[0]
+    p.paragraph_format.space_before = Pt(3)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(3.25), WD_TAB_ALIGNMENT.CLEAR)
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(6.5), WD_TAB_ALIGNMENT.CLEAR)
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(content_width_in), WD_TAB_ALIGNMENT.RIGHT)
+    p_pr = p._p.get_or_add_pPr()
+    p_bdr = OxmlElement("w:pBdr")
+    top = OxmlElement("w:top")
+    top.set(qn("w:val"), "single")
+    top.set(qn("w:sz"), "4")
+    top.set(qn("w:space"), "4")
+    top.set(qn("w:color"), LINE)
+    p_bdr.append(top)
+    p_pr.insert_element_before(
+        p_bdr,
+        "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap", "w:overflowPunct",
+        "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi", "w:adjustRightInd", "w:snapToGrid",
+        "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents", "w:suppressOverlap", "w:jc",
+        "w:textDirection", "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle",
+        "w:rPr", "w:sectPr", "w:pPrChange"
+    )
+    add_run(p, DATA["employee"]["name"], size=7.2, bold=True, color=NAVY)
+    add_run(p, f" · {DATA['document']['reviewPeriod']}", size=7.2, color="#8390A2")
+    tab_run = p.add_run()
+    tab_run.font.size = Pt(7.2)
+    tab_run.add_tab()
+    add_run(p, "Page ", size=7.2, color="#8390A2")
+    add_field(p, "PAGE", "1", size=7.2, color="#8390A2")
+    add_run(p, " of ", size=7.2, color="#8390A2")
+    add_field(p, "NUMPAGES", "3", size=7.2, color="#8390A2")
+    add_run(p, " · Fictional demo record", size=7.2, color="#8390A2")
+
+
+def brandline(doc, right_title, right_sub, width_in):
+    table = doc.add_table(rows=1, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    no_borders(table)
+    cell_margins(table, 0, 0, 55, 0)
+    left, right = table.rows[0].cells
+    left.width = Inches(width_in * 0.58)
+    right.width = Inches(width_in * 0.42)
+    p = cell_para(left)
+    p.paragraph_format.space_after = Pt(1.5)
+    add_run(p, "SAMPLE COMPANY", size=7.5, bold=True, color=GOLD, spacing=1.6)
+    p2 = left.add_paragraph()
+    p2.paragraph_format.space_before = Pt(0)
+    p2.paragraph_format.space_after = Pt(0)
+    add_run(p2, "Fictional demo review document", size=7, color=MUTED)
+    pr = cell_para(right)
+    pr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pr.paragraph_format.space_after = Pt(1.5)
+    add_run(pr, right_title.upper(), size=7.5, bold=True, color=NAVY, spacing=0.8)
+    pr2 = right.add_paragraph()
+    pr2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pr2.paragraph_format.space_before = Pt(0)
+    pr2.paragraph_format.space_after = Pt(0)
+    add_run(pr2, right_sub.upper(), size=7, color=MUTED, spacing=0.5)
+    for c in (left, right):
+        cell_borders(c, bottom=(LINE, 4), top=None, left=None, right=None)
+    set_table_widths(table, [width_in * 0.58, width_in * 0.42])
+    return table
+
+
+def section_head(doc, title, note, width_in):
+    table = doc.add_table(rows=1, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    no_borders(table)
+    cell_margins(table, 0, 0, 45, 0)
+    left, right = table.rows[0].cells
+    p = cell_para(left)
+    p.paragraph_format.space_after = Pt(0)
+    add_run(p, title, size=12, bold=True, color=NAVY, font="Georgia")
+    pr = cell_para(right)
+    pr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pr.paragraph_format.space_after = Pt(1)
+    add_run(pr, note, size=7, color=MUTED)
+    for c in (left, right):
+        cell_borders(c, bottom=(NAVY, 12), top=None, left=None, right=None)
+    set_table_widths(table, [width_in * 0.55, width_in * 0.45])
+    return table
+
+
+def period_card(doc, period, width_in):
+    strip = doc.add_table(rows=1, cols=2)
+    strip.alignment = WD_TABLE_ALIGNMENT.CENTER
+    no_borders(strip)
+    cell_margins(strip, 35, 70, 35, 70)
+    left, right = strip.rows[0].cells
+    p = cell_para(left)
+    p.paragraph_format.space_after = Pt(0)
+    add_run(p, period["label"].upper(), size=6.8, bold=True, color="#52627A", spacing=0.9)
+    pr = cell_para(right)
+    pr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    pr.paragraph_format.space_after = Pt(0)
+    add_run(pr, period["period"], size=10, bold=True, color=NAVY, font="Georgia")
+    for c in (left, right):
+        shade(c, PALE_BLUE)
+        cell_borders(c, top=(LINE, 4), left=(LINE, 4), bottom=(LINE, 4), right=(LINE, 4))
+    set_table_widths(strip, [width_in * 0.6, width_in * 0.4])
+
+    table = doc.add_table(rows=2, cols=len(period["values"]))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(table, LINE, 4)
+    cell_margins(table, 32, 38, 32, 38)
+    for i, value in enumerate(period["values"]):
+        h = table.rows[0].cells[i]
+        shade(h, NAVY)
+        p = cell_para(h)
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = Pt(7.2)
+        add_run(p, value["name"].upper(), size=5.4, bold=True, color="FFFFFF")
+        c = table.rows[1].cells[i]
+        c.text = ""
+        p2 = c.paragraphs[0]
+        p2.paragraph_format.space_before = Pt(0)
+        p2.paragraph_format.space_after = Pt(1.5)
+        add_run(p2, value["value"], size=8.8, bold=True, color="#15283E")
+        p3 = c.add_paragraph()
+        p3.paragraph_format.space_before = Pt(0)
+        p3.paragraph_format.space_after = Pt(0)
+        trend = display_trend(value, is_previous_period(period))
+        arrow_color = {"up": GREEN_TX, "down": RED_TX, "flat": "98711E"}.get(trend, "98711E")
+        add_run(p3, arrow(trend) + " ", size=6.4, bold=True, color=arrow_color)
+        code = value["rating"]
+        chip_style = {"EE": ("176B3A", "E8F7EE"), "ME": ("F2C96B", "4A3500"), "BE": ("A83232", "FFFFFF")}.get(code, (PALE, INK))
+        add_run(p3, f" {code} ", size=6.2, bold=True, color=chip_style[1], shade_fill=chip_style[0])
+    for row in table.rows:
+        cant_split(row)
+    repeat_header(table.rows[0])
+    set_table_widths(table, [width_in / len(period["values"])] * len(period["values"]))
+
+
+def legend(doc):
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(5)
+    p.paragraph_format.space_after = Pt(0)
+    for code, label, fill, color in (
+        ("EE", "Exceeds expectations", "176B3A", "E8F7EE"),
+        ("ME", "Meets expectations", "F2C96B", "4A3500"),
+        ("BE", "Below expectations", "A83232", "FFFFFF"),
+    ):
+        add_run(p, f" {code} ", size=6.2, bold=True, color=color, shade_fill=fill)
+        add_run(p, f" {label}     ", size=7, color=MUTED)
+    add_run(p, "Trend: ↑ improving · → steady · ↓ needs attention", size=7, color=MUTED)
+
+
+def summary_strip(doc, values, width_in):
+    table = doc.add_table(rows=1, cols=len(values))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(table, LINE, 4)
+    cell_margins(table, 45, 70, 45, 70)
+    for i, (count, label) in enumerate(values):
+        c = table.rows[0].cells[i]
+        shade(c, PALE)
+        p = cell_para(c)
+        p.paragraph_format.space_after = Pt(1)
+        add_run(p, str(count), size=12.5, bold=True, color=NAVY)
+        p2 = c.add_paragraph()
+        p2.paragraph_format.space_before = Pt(0)
+        p2.paragraph_format.space_after = Pt(0)
+        add_run(p2, label.upper(), size=5.8, bold=True, color=MUTED, spacing=0.7)
+    cant_split(table.rows[0])
+    set_table_widths(table, [width_in / len(values)] * len(values))
+    return table
+
+
+def rating_chip(p, code, size=7.2):
+    if code in ("EE", "ME", "BE"):
+        fill, color = {"EE": ("176B3A", "E8F7EE"), "ME": ("F2C96B", "4A3500"), "BE": ("A83232", "FFFFFF")}[code]
+        add_run(p, f" {code} ", size=size, bold=True, color=color, shade_fill=fill)
+    else:
+        add_run(p, "— ", size=size + 2.5, bold=True, color="#8A98AA", font="Georgia")
+
+
+
+def rating_box(cell, label, code):
+    shade(cell, PALE)
+    cell_borders(cell, top=(LINE, 4), left=(LINE, 4), bottom=(LINE, 4), right=(LINE, 4))
+    p = cell_para(cell)
+    p.paragraph_format.space_after = Pt(2)
+    add_run(p, label.upper(), size=6.5, bold=True, color=MUTED, spacing=0.7)
+    p2 = cell.add_paragraph()
+    p2.paragraph_format.space_before = Pt(0)
+    p2.paragraph_format.space_after = Pt(0)
+    rating_chip(p2, code)
+    add_run(p2, " " + rating_sentence(code), size=9.8, bold=True, color=NAVY, font="Georgia")
+
+
+def report_kpis(doc, items, width_in):
+    table = doc.add_table(rows=1, cols=len(items))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(table, LINE, 4)
+    cell_margins(table, 26, 60, 26, 60)
+    for i, (value, label) in enumerate(items):
+        c = table.rows[0].cells[i]
+        shade(c, PALE)
+        p = cell_para(c)
+        p.paragraph_format.space_after = Pt(0.5)
+        add_run(p, str(value), size=8.6, bold=True, color=NAVY)
+        p2 = c.add_paragraph()
+        p2.paragraph_format.space_before = Pt(0)
+        p2.paragraph_format.space_after = Pt(0)
+        add_run(p2, label.upper(), size=5.2, bold=True, color=MUTED, spacing=0.5)
+    cant_split(table.rows[0])
+    set_table_widths(table, [width_in / len(items)] * len(items))
+    return table
+
+
+def report_heading(doc, title, count, caption, width_in):
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(2)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.keep_with_next = True
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(width_in), WD_TAB_ALIGNMENT.RIGHT)
+    add_run(p, title, size=7.8, bold=True, color=NAVY, font="Georgia")
+    add_run(p, "\t", size=7.8)
+    add_run(p, f"{count} ROWS", size=5.6, bold=True, color=MUTED, spacing=0.6)
+    cap = doc.add_paragraph()
+    cap.paragraph_format.space_before = Pt(0.5)
+    cap.paragraph_format.space_after = Pt(1)
+    cap.paragraph_format.keep_with_next = True
+    add_run(cap, caption, size=5.6, bold=True, color=MUTED)
+
+
+def add_report_table(doc, title, caption, rows, columns, keys, width_in, numeric_from, strong_index=None, shift_index=None):
+    report_heading(doc, title, len(rows), caption, width_in)
+    table = doc.add_table(rows=len(rows) + 1, cols=len(columns))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(table, "34577D", 4)
+    cell_margins(table, 3, 28, 3, 28)
+    for i, name in enumerate(columns):
+        h = table.rows[0].cells[i]
+        shade(h, NAVY)
+        p = cell_para(h)
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = Pt(6.6)
+        add_run(p, name.upper(), size=5.4, bold=True, color="FFFFFF")
+    repeat_header(table.rows[0])
+    cant_split(table.rows[0])
+    for r_index, row in enumerate(rows, start=1):
+        tr = table.rows[r_index]
+        cant_split(tr)
+        for c_index, key in enumerate(keys):
+            c = tr.cells[c_index]
+            value = row.get(key, "")
+            if key == "agent":
+                value = display_agent(value)
+            even = r_index % 2 == 0
+            p = cell_para(c)
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(0)
+            p.paragraph_format.line_spacing = Pt(6.5)
+            if c_index == 0:
+                shade(c, "EAF0F7" if even else PALE)
+                add_run(p, value, size=5.5, color="#263B52")
+            elif shift_index is not None and c_index == shift_index:
+                extended = str(value).strip().lower() == "extended"
+                shade(c, "FFF1D8" if extended else "EEF3F9")
+                add_run(p, str(value).upper(), size=5.2, bold=True, color="#71500A" if extended else "#36526F")
+            else:
+                shade(c, PALE if even else "FFFFFF")
+                if c_index >= numeric_from:
+                    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                strong = strong_index is not None and c_index == strong_index
+                add_run(p, str(value), size=5.5, bold=strong, color=NAVY if strong else "#33465B")
+    col_fractions = [0.09, 0.12, 0.09] + [0.70 / (len(columns) - 3)] * (len(columns) - 3)
+    set_table_widths(table, [width_in * f for f in col_fractions])
+    return table
 
 
 def build_docx():
     d = DATA
     e = d["employee"]
+    login_rows = d["reports"]["login"]
+    avaya_rows = d["reports"]["avaya"]
+    total_worked = sum(seconds(r["hours"]) for r in login_rows)
+    extended = sum(1 for r in login_rows if r["shiftType"] == "Extended")
+    acd_total = sum(int(r["acdCalls"]) for r in avaya_rows)
+    acd_time = sum(seconds(r["acdTime"]) for r in avaya_rows)
+    avg_acd = duration(acd_time / len(avaya_rows)) if avaya_rows else "—"
+    aux_total = sum(seconds(r["auxTime"]) for r in avaya_rows)
+    staffed = sum(seconds(r["staffedTime"]) for r in avaya_rows)
+    ext_total = sum(int(r["extOut"]) for r in avaya_rows)
+    ee_count = sum(1 for v in d["kpis"]["thisMonth"]["values"] if v["rating"] == "EE")
+    me_count = sum(1 for v in d["kpis"]["thisMonth"]["values"] if v["rating"] == "ME")
+    be_count = sum(1 for v in d["kpis"]["thisMonth"]["values"] if v["rating"] == "BE")
+
     doc = Document()
     section = doc.sections[0]
-    section.top_margin = Inches(0.35)
-    section.bottom_margin = Inches(0.35)
+    section.top_margin = Inches(0.45)
+    section.bottom_margin = Inches(0.45)
     section.left_margin = Inches(0.45)
     section.right_margin = Inches(0.45)
-    add_footer(doc)
+    width = 7.6
+    add_footer(section, width)
 
-    # Document header
+    # Page 1: overview, identity, band, expectations, scorecard, summary.
+    brandline(doc, d["document"]["reviewType"], f"{d['document']['reviewPeriod']} · Performance record", width)
+    gap(doc, 6)
     p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(0)
-    r = p.add_run("SAMPLE COMPANY")
-    r.font.size = Pt(7)
-    r.bold = True
-    r.font.name = "Aptos"
-    r.font.color.rgb = RGBColor.from_string(GOLD)
-    p2 = doc.add_paragraph()
-    p2.paragraph_format.space_after = Pt(0)
-    r2 = p2.add_run("Fictional demo review document")
-    r2.font.size = Pt(7)
-    r2.font.color.rgb = RGBColor.from_string(MUTED)
-    r2.font.name = "Aptos"
-    p3 = doc.add_paragraph()
-    p3.paragraph_format.space_before = Pt(4)
-    p3.paragraph_format.space_after = Pt(3)
-    r3 = p3.add_run(d["document"]["title"])
-    r3.font.size = Pt(15)
-    r3.bold = True
-    r3.font.name = "Georgia"
-    r3.font.color.rgb = RGBColor.from_string(NAVY)
-    p4 = doc.add_paragraph()
-    p4.paragraph_format.space_after = Pt(3)
-    r4 = p4.add_run(f"{e['name']} · {d['document']['reviewType']} · {d['document']['reviewPeriod']}")
-    r4.font.size = Pt(7)
-    r4.font.color.rgb = RGBColor.from_string(MUTED)
-    r4.font.name = "Aptos"
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(1)
+    add_run(p, d["document"]["title"].replace("PERFORMANCE ACTION", "PERFORMANCE\nACTION"), size=15, bold=True, color=NAVY, font="Georgia")
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(8)
+    add_run(p, f"A concise record of performance, coaching and agreed next steps for {e['name']}.", size=8.5, color=MUTED)
 
-    # Identity table
     identity = doc.add_table(rows=4, cols=4)
     identity.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table_borders(identity)
-    cell_margins(identity, 25, 50, 25, 50)
+    table_borders(identity, LINE, 4)
+    cell_margins(identity, 42, 55, 42, 55)
     pairs = [
         ("AGENT NAME", e["name"], "JOB TITLE", e["jobTitle"]),
         ("DEPARTMENT", e["department"], "MANAGER / SUPERVISOR", e["manager"]),
@@ -779,127 +1170,202 @@ def build_docx():
         ("REVIEW DATE", pretty_date(d["document"]["prepared"]), "REVIEW PERIOD", d["document"]["reviewPeriod"]),
     ]
     for row, values in zip(identity.rows, pairs):
+        cant_split(row)
         for i, value in enumerate(values):
             c = row.cells[i]
+            p = cell_para(c)
+            p.paragraph_format.space_after = Pt(0)
             if i in (0, 2):
-                shade(c, "F3F6FA")
-                set_cell(c, value, size=6, bold=True, color="4B5E76")
+                shade(c, PALE)
+                add_run(p, value, size=6.1, bold=True, color="#4B5E76", spacing=0.5)
             else:
-                set_cell(c, value, size=7.5, bold=True, color="202F41")
-        cant_split(row)
-    widths(identity, [1.05, 2.2, 1.05, 2.2])
+                add_run(p, value, size=8.5, bold=True, color="#202F41")
+    set_table_widths(identity, [width * 0.15, width * 0.35, width * 0.15, width * 0.35])
 
-    add_spacer(doc, 2)
-    add_band(doc, "01", f"Subject / driving factor: {d['subject']}")
-    table = doc.add_table(rows=1, cols=1)
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table_borders(table)
-    cell_margins(table, 30, 50, 30, 50)
-    c = table.rows[0].cells[0]
-    shade(c, PALE)
-    set_cell(c, f"Summary of expectations.  {d['expectations']}", size=7.2, color="3E5066")
-    add_spacer(doc, 2)
-
-    add_heading(doc, "Performance scorecard")
-    add_kpi_table(doc, d["kpis"]["lastMonth"])
-    add_kpi_table(doc, d["kpis"]["thisMonth"])
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(3)
+    gap(doc, 5)
+    band = doc.add_table(rows=1, cols=1)
+    band.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(band, NAVY, 4)
+    cell_margins(band, 55, 85, 55, 85)
+    c = band.rows[0].cells[0]
+    shade(c, NAVY)
+    p = cell_para(c)
     p.paragraph_format.space_after = Pt(0)
-    r = p.add_run("Ratings: EE exceeds expectations · ME meets expectations · BE below expectations. Trend: ↑ improving · → steady · ↓ needs attention.")
-    r.font.size = Pt(7)
-    r.font.color.rgb = RGBColor.from_string(MUTED)
-    r.font.name = "Aptos"
+    add_run(p, "01", size=7.5, bold=True, color="#F0D9A6", spacing=0.7)
+    add_run(p, "   SUBJECT / DRIVING FACTOR: " + d["subject"].upper(), size=7.5, bold=True, color="FFFFFF", spacing=0.5)
+    set_table_widths(band, [width])
 
-    add_spacer(doc, 3)
-    add_heading(doc, "Coaching, commitments and sign-off", "Performance conversation")
+    expect = doc.add_table(rows=1, cols=1)
+    expect.alignment = WD_TABLE_ALIGNMENT.CENTER
+    no_borders(expect)
+    cell_margins(expect, 55, 85, 55, 85)
+    c = expect.rows[0].cells[0]
+    shade(c, PALE)
+    cell_borders(c, top=None, left=(LINE, 4), bottom=(LINE, 4), right=(LINE, 4))
+    p = cell_para(c)
+    p.paragraph_format.space_after = Pt(0)
+    add_run(p, "Summary of expectations.  ", size=8.4, bold=True, color=NAVY)
+    add_run(p, d["expectations"], size=8.4, color="#3E5066")
+    set_table_widths(expect, [width])
+
+    gap(doc, 7)
+    section_head(doc, "Performance scorecard", "Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.", width)
+    gap(doc, 4)
+    period_card(doc, d["kpis"]["lastMonth"], width)
+    gap(doc, 3)
+    period_card(doc, d["kpis"]["thisMonth"], width)
+    legend(doc)
+    gap(doc, 3)
+    summary_strip(doc, [(ee_count, "Exceeds"), (me_count, "Meets"), (be_count, "Below")], width)
+
+    # Page 2: coaching, ratings, statement and signatures.
+    page_break(doc)
+    brandline(doc, "Coaching record", f"{e['name']} · {d['document']['reviewPeriod']}", width)
+    gap(doc, 6)
     p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(4)
-    r = p.add_run("The actions below are the agreed focus for the next review cycle.")
-    r.font.size = Pt(7)
-    r.font.color.rgb = RGBColor.from_string(MUTED)
-    r.font.name = "Aptos"
-    add_qual_table(doc, "Opportunities last month", d["opportunitiesLastMonth"])
-    add_qual_table(doc, "Opportunities this month", d["opportunitiesThisMonth"])
-    add_qual_table(doc, "Ongoing opportunities", d["ongoingOpportunities"])
-    add_qual_table(doc, "SMART action plan", d["smartActionPlan"])
-    add_qual_table(doc, "Best practices & tips", d["bestPractices"])
-    add_qual_table(doc, "EOM employee voice / commitment", [d["employeeVoice"]])
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(1)
+    add_run(p, "Coaching, commitments and sign-off", size=15, bold=True, color=NAVY, font="Georgia")
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(7)
+    add_run(p, "The actions below are the agreed focus for the next review cycle.", size=8.5, color=MUTED)
+    section_head(doc, "Performance conversation", "Observed opportunities and the agreed action plan.", width)
+    gap(doc, 4)
+    qual_items = [
+        ("Opportunities last month", d["opportunitiesLastMonth"]),
+        ("Opportunities this month", d["opportunitiesThisMonth"]),
+        ("Ongoing opportunities", d["ongoingOpportunities"]),
+        ("SMART action plan", d["smartActionPlan"]),
+        ("Best practices & tips", d["bestPractices"]),
+        ("EOM employee voice / commitment", [d["employeeVoice"]]),
+    ]
+    # Two cards per row with a gap column between them.
+    outer = doc.add_table(rows=3, cols=3)
+    outer.alignment = WD_TABLE_ALIGNMENT.CENTER
+    no_borders(outer)
+    col_w = (width - 0.16) / 2
+    for row_index in range(3):
+        row = outer.rows[row_index]
+        cant_split(row)
+        for card_index, side in enumerate((0, 2)):
+            title, values = qual_items[row_index * 2 + card_index]
+            cell = row.cells[side]
+            shade(cell, "FFFFFF")
+            cell_borders(cell, top=(LINE, 4), left=(GOLD, 18), bottom=(LINE, 4), right=(LINE, 4))
+            p = cell_para(cell)
+            p.paragraph_format.space_after = Pt(2)
+            add_run(p, title.upper(), size=7.2, bold=True, color=NAVY, spacing=0.7)
+            for item in values:
+                pi = cell.add_paragraph()
+                pi.paragraph_format.space_before = Pt(0)
+                pi.paragraph_format.space_after = Pt(1)
+                pi.paragraph_format.line_spacing = Pt(9.8)
+                add_run(pi, "•  " + str(item), size=7.5, color="#3F5064")
+    cell_margins(outer, 58, 105, 58, 105)
+    set_table_widths(outer, [col_w, 0.16, col_w])
 
-    # ratings
-    rating_table = doc.add_table(rows=1, cols=2)
+    gap(doc, 7)
+    rating_table = doc.add_table(rows=1, cols=3)
     rating_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table_borders(rating_table)
-    cell_margins(rating_table)
-    for i, (label, code) in enumerate([("OVERALL RATING", d["ratings"]["overall"]), ("ATTENDANCE RATING", d["ratings"]["attendance"])]):
-        c = rating_table.rows[0].cells[i]
-        shade(c, PALE)
-        c.text = ""
-        p = c.paragraphs[0]
-        p.paragraph_format.space_after = Pt(2)
-        r = p.add_run(label)
-        r.font.size = Pt(6)
-        r.bold = True
-        r.font.color.rgb = RGBColor.from_string(MUTED)
-        p2 = c.add_paragraph()
-        p2.paragraph_format.space_after = Pt(0)
-        r2 = p2.add_run(f"{code} — {rating(code)} expectations" if code else "—  Not rated in this demo")
-        r2.font.size = Pt(9)
-        r2.bold = True
-        r2.font.name = "Georgia"
-        r2.font.color.rgb = RGBColor.from_string(NAVY)
-    add_spacer(doc, 4)
+    no_borders(rating_table)
+    cant_split(rating_table.rows[0])
+    cell_margins(rating_table, 60, 85, 60, 85)
+    rating_box(rating_table.rows[0].cells[0], "Overall rating", d["ratings"]["overall"])
+    rating_box(rating_table.rows[0].cells[2], "Attendance rating", d["ratings"]["attendance"])
+    set_table_widths(rating_table, [col_w, 0.16, col_w])
 
+    gap(doc, 6)
     statement = doc.add_table(rows=1, cols=1)
     statement.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table_borders(statement)
-    cell_margins(statement)
+    no_borders(statement)
+    cell_margins(statement, 70, 105, 70, 105)
     c = statement.rows[0].cells[0]
-    shade(c, "FBFCFE")
-    set_cell(c, f"Statement of understanding.  {d['statement']}", size=7.2, color="3F5064")
+    shade(c, "FFFFFF")
+    cell_borders(c, top=(LINE, 4), left=(NAVY, 18), bottom=(LINE, 4), right=(LINE, 4))
+    p = cell_para(c)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.line_spacing = Pt(11.5)
+    add_run(p, "Statement of understanding.  ", size=8.3, bold=True, color=NAVY)
+    add_run(p, d["statement"], size=8.3, color="#3F5064")
+    set_table_widths(statement, [width])
 
-    add_spacer(doc, 1.5)
+    gap(doc, 6)
     sig = doc.add_table(rows=3, cols=4)
     sig.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table_borders(sig)
-    cell_margins(sig)
+    table_borders(sig, LINE, 4)
+    cell_margins(sig, 70, 85, 70, 85)
     for row, label in zip(sig.rows, ["Employee signature", "Manager signature", "Witness signature"]):
-        set_cell(row.cells[0], label.upper(), size=6, bold=True, color="4B5E76")
-        shade(row.cells[0], PALE)
-        set_cell(row.cells[1], "", size=7)
-        set_cell(row.cells[2], "DATE", size=6, bold=True, color="4B5E76")
-        shade(row.cells[2], PALE)
-        set_cell(row.cells[3], "", size=7)
         cant_split(row)
-    widths(sig, [1.45, 3.1, 0.7, 1.2])
+        row.height = Pt(32)
+        row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+        for cell, text_value, shaded in ((row.cells[0], label, True), (row.cells[1], "", False), (row.cells[2], "Date", True), (row.cells[3], "", False)):
+            p = cell_para(cell)
+            p.paragraph_format.space_after = Pt(0)
+            if shaded:
+                shade(cell, PALE)
+                add_run(p, text_value.upper(), size=6.1, bold=True, color="#4B5E76", spacing=0.5)
+            else:
+                shade(cell, "FBFCFE")
+    set_table_widths(sig, [width * 0.22, width * 0.28, width * 0.22, width * 0.28])
 
+    # Page 3: supporting reports in a landscape section.
     report_section = doc.add_section(WD_SECTION.NEW_PAGE)
     report_section.orientation = WD_ORIENT.LANDSCAPE
     report_section.page_width = Inches(11)
     report_section.page_height = Inches(8.5)
-    report_section.top_margin = Inches(0.35)
-    report_section.bottom_margin = Inches(0.35)
+    report_section.top_margin = Inches(0.3)
+    report_section.bottom_margin = Inches(0.3)
     report_section.left_margin = Inches(0.35)
     report_section.right_margin = Inches(0.35)
-    add_heading(doc, "Supporting sample reports", "Page 3 · Reference data")
+    wide = 10.3
+    add_footer(report_section, wide)
+
+    brandline(doc, "Page 3", "Dataverse reporting tables", wide)
+    gap(doc, 2)
     p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(5)
-    r = p.add_run(f"{e['name']} · {e['department']} · October 2026. These tables are the reporting data for the review period, not review narrative.")
-    r.font.size = Pt(8)
-    r.font.color.rgb = RGBColor.from_string(MUTED)
-    r.font.name = "Aptos"
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(1)
+    add_run(p, "Supporting sample reports", size=13.5, bold=True, color=NAVY, font="Georgia")
+    p = doc.add_paragraph()
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(3)
+    add_run(p, "The two source tables below sit at the bottom of the review. They are reference data for the review period, not review narrative.", size=7.4, color=MUTED)
+    section_head(doc, "October 2026 activity", f"{e['name']} · {e['department']} · Reports to {login_rows[0]['reportsTo']}", wide)
+    gap(doc, 2)
+    report_kpis(doc, [
+        (len(login_rows), "Days recorded"),
+        (duration(total_worked), "Total worked"),
+        (duration(total_worked / len(login_rows)), "Average day"),
+        (extended, "Extended shifts"),
+    ], wide)
+    gap(doc, 3)
     login_columns = ["Date", "Agent", "Login", "Logout", "Hours", "Scheduled shift", "Shift", "Break selection", "Reports to"]
     login_keys = ["date", "agent", "login", "logout", "hours", "scheduled", "shiftType", "break", "reportsTo"]
-    add_report_table(doc, f"Login / Logout report ({len(d['reports']['login'])} rows)", d["reports"]["login"], login_columns, login_keys)
+    add_report_table(doc, "Login / Logout report", "Login / Logout Report — October 2026", login_rows, login_columns, login_keys, wide, numeric_from=2, strong_index=4, shift_index=6)
+    gap(doc, 3)
     avaya_columns = ["Date", "Agent", "ACD calls", "ACD time", "AUX time", "Available", "Staffed", "Ext in", "Ext out"]
     avaya_keys = ["date", "agent", "acdCalls", "acdTime", "auxTime", "availableTime", "staffedTime", "extIn", "extOut"]
-    add_report_table(doc, f"Avaya report ({len(d['reports']['avaya'])} rows)", d["reports"]["avaya"], avaya_columns, avaya_keys, spacer=0.2)
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(1)
-    r = p.add_run("Source: fictional sample tables for a made-up employee and review month. These tables are included in the review printout and do not change the performance rating.")
-    r.font.size = Pt(6.5)
-    r.font.color.rgb = RGBColor.from_string(MUTED)
-    r.font.name = "Aptos"
+    add_report_table(doc, "Avaya report", "Avaya Report — October 2026", avaya_rows, avaya_columns, avaya_keys, wide, numeric_from=2, strong_index=2)
+    gap(doc, 3)
+    report_kpis(doc, [
+        (money(acd_total), "ACD calls"),
+        (avg_acd, "Average ACD time"),
+        (duration(aux_total), "AUX time"),
+        (money(ext_total), "External out calls"),
+    ], wide)
+    gap(doc, 2)
+    source = doc.add_table(rows=1, cols=1)
+    source.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table_borders(source, LINE, 4)
+    cell_margins(source, 24, 70, 24, 70)
+    c = source.rows[0].cells[0]
+    shade(c, PALE)
+    p = cell_para(c)
+    p.paragraph_format.space_after = Pt(0)
+    add_run(p, "Source: ", size=5.8, bold=True, color=NAVY)
+    add_run(p, f"Dataverse reporting tables for the selected employee and review month. This page is part of the review printout; it does not change the performance rating. Staffed time total: {duration(staffed)}.", size=5.8, color=MUTED)
+    set_table_widths(source, [wide])
 
     doc.core_properties.title = f"{e['name']} — {d['document']['reviewPeriod']} Performance Review"
     doc.core_properties.author = "Performance Review Portal"
