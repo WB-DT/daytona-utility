@@ -6539,12 +6539,18 @@ function comparableNumber(label,value){
  // For compound availability values, compare the final measurable component.
  return Number(nums[nums.length-1]);
 }
+function lowerIsBetterKpi(label){
+ const text=String(label||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+ if(!text)return false;
+ return /\b(?:acw|after call work|talk time|handle time|wrap up time|break adherence|lunch adherence)\b/.test(text)||(/\b(?:avg|average)\b/.test(text)&&/\b(?:break|lunch|personal)\b/.test(text));
+}
 function comparisonRating(label,parsedValue,currentValue){
  const prior=comparableNumber(label,parsedValue),current=comparableNumber(label,currentValue);
  if(!Number.isFinite(prior)||!Number.isFinite(current))return '';
  const tolerance=Math.max(Math.abs(prior),Math.abs(current),1)*0.0001;
  if(Math.abs(current-prior)<=tolerance)return 'ME';
- return current>prior?'EE':'BE';
+ const lowerBetter=lowerIsBetterKpi(label);
+ return (lowerBetter?current<prior:current>prior)?'EE':'BE';
 }
 
 function currentRatingFor(label){
@@ -6762,9 +6768,23 @@ function renderAvailabilityFromSharedSnapshot(){
  requestAnimationFrame(()=>{availabilityRenderPending=false;if(window.__sbsUserEditingV99!==true){lastRenderedSignature='';render(true,'availability');}validate()});
 }
 ['pbi-flow-data-loaded','attendance-averages-ready','availability-kpi-ready'].forEach(n=>window.addEventListener(n,event=>{if(n==='pbi-flow-data-loaded'&&event.detail?.metrics){window.currentMonthMetrics=event.detail.metrics;window.__latestPbiMetrics=event.detail.metrics;}renderAvailabilityFromSharedSnapshot()}));const table=$('page2-sbs-grid');if(table)table.hidden=false;render();validate()}
-document.addEventListener('input',event=>{
+window.addEventListener('input',event=>{
  const el=event.target;if(!el?.matches?.('#page2-sbs-grid .sbs-current-value'))return;
  const value=clean(el.value);if(value&&value!=='—')window.__sideBySideValueEdits?.set(el.dataset.valueKey,value);
+ if(!event.isTrusted)return;
+ const row=el.closest('tr[data-column-key]');if(!row)return;
+ const rating=row.querySelector('.sbs-current-rating');if(!rating)return;
+ const key=el.dataset.valueKey||row.dataset.columnKey;
+ const ratings=window.__sideBySideRatingEdits||(window.__sideBySideRatingEdits=new Map());
+ ratings.delete('current:'+key);
+ const auto=comparisonRating(row.querySelector('.sbs-kpi-label-input')?.value,clean(row.querySelector('.sbs-parsed-value-input')?.value),clean(el.value));
+ if(!auto)return;
+ el.dataset.demoUserEdited='1';rating.dataset.demoUserEdited='1';
+ rating.value=auto;
+ if(window.SBSRatingController?.commit){
+  window.__sbsRatingCommitInProgress=true;
+  try{rating.dispatchEvent(new Event('change',{bubbles:true}))}finally{queueMicrotask(()=>{window.__sbsRatingCommitInProgress=false})}
+ }else{ratings.set('current:'+key,auto);syncSideBySideRatingStyle(rating)}
 },true);
 function syncSideBySideRatingStyle(select){window.SBSRatingController?.paint(select)}
 function syncAllSideBySideRatings(root){(root||document).querySelectorAll('#page2-sbs-grid .sbs-parsed-rating,#page2-sbs-grid .sbs-current-rating').forEach(syncSideBySideRatingStyle);}
