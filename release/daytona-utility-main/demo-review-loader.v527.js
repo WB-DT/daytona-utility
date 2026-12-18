@@ -676,7 +676,6 @@
     window.__demoReviewActive = true;
     window.__demoReviewState = state;
     launcher();
-    if (state.ready) goToPage(state.page);
   }
 
   function close() {

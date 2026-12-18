@@ -10282,9 +10282,6 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
     const pixels = `${Math.round(capped)}px`;
     viewer.style.removeProperty('--comparison-matched-height');
     viewer.style.setProperty('--comparison-half-height', pixels);
-    viewer.style.setProperty('height', pixels, 'important');
-    viewer.style.setProperty('min-height', '0', 'important');
-    viewer.style.setProperty('max-height', pixels, 'important');
     return true;
   }
 
@@ -10953,16 +10950,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     const top = card.getBoundingClientRect().top;
     if (top < headerBottom + 8) window.scrollBy(0, top - headerBottom - 14);
   }
-  function fitOpenComparisonPanes(top, height) {
-    $$('.comparison-side-pane-v52446').forEach((pane) => {
-      if (!pane.closest('.is-viewer-open')) return;
-      pane.style.setProperty('top', top + 'px', 'important');
-      pane.style.setProperty('height', height + 'px', 'important');
-      pane.style.setProperty('max-height', height + 'px', 'important');
-      pane.style.setProperty('min-height', '0', 'important');
-      pane.style.setProperty('--comparison-half-height', height + 'px');
-    });
-  }
   function syncComparisonPaneOffset() {
     const header = document.querySelector('header.flat-header-v5');
     const visibleHeader = header && header.getClientRects().length ? header.getBoundingClientRect() : null;
@@ -10971,7 +10958,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     const height = Math.max(240, Math.floor(window.innerHeight - top - 10));
     document.documentElement.style.setProperty('--pr-pane-top', top + 'px');
     document.documentElement.style.setProperty('--pr-pane-height', height + 'px');
-    fitOpenComparisonPanes(top, height);
   }
   let paneSyncQueued = false;
   function queueComparisonPaneSync() {
@@ -11124,7 +11110,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   let ticks = 0;
   function maintenance() {
     ticks += 1;
-    fixHistoryModal();
     if (invalidKpiInput && invalidKpiInput.isConnected) {
       const box = document.getElementById('kpi-value-error-v528');
       if (box && !box.hidden) invalidKpiInput.setAttribute('aria-invalid', 'true');
