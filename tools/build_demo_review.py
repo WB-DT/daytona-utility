@@ -633,8 +633,14 @@ def add_kpi_table(doc, period):
         p3.paragraph_format.space_before = Pt(2)
         p3.paragraph_format.space_after = Pt(0)
         code = value["rating"]
-        arrow_char = arrow(value["trend"])
-        run2 = p3.add_run(f"{arrow_char}  {code}")
+        trend = value.get("trend", "flat")
+        arrow_run = p3.add_run(arrow(trend))
+        arrow_run.font.size = Pt(6.2)
+        arrow_run.bold = True
+        arrow_run.font.name = "Aptos"
+        arrow_color = {"up": GREEN_TX, "down": RED_TX, "flat": "98711E"}.get(trend, "98711E")
+        arrow_run.font.color.rgb = RGBColor.from_string(arrow_color)
+        run2 = p3.add_run(f"  {code}")
         run2.font.size = Pt(6.2)
         run2.bold = True
         run2.font.name = "Aptos"
