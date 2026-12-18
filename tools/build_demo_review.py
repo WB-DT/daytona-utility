@@ -221,7 +221,7 @@ h1,.sheet-title{font:700 27px/1.15 Georgia,"Times New Roman",serif;color:var(--n
 .period-card,.table-scroll,.period-grid>*{min-width:0;max-width:100%}
 .period-card{border:1px solid var(--line);background:#fff}
 .period-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 12px;background:var(--blue);border-bottom:1px solid var(--line)}
-.period-top .label{font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:800;color:var(--muted)}
+.period-top .label{font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:800;color:#52627a}
 .period-top strong{font:700 13px Georgia,serif;color:var(--navy)}
 .table-scroll{width:100%;overflow:auto}
 .table-scroll-hint{display:none}
