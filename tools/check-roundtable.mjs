@@ -247,6 +247,24 @@ try {
     const olderPage = await getJson(`${base}/api/team-hub/notes?before=${encodeURIComponent(hubStateNotes[hubStateNotes.length - 1].id)}&limit=20`);
     const olderPageNotes = olderPage.body?.notes || [];
     check('team hub notes endpoint pages older notes from a cursor', olderPage.status === 200 && olderPageNotes.length === 20 && olderPage.body.noteCount === hub.noteCount && olderPage.body.notesHasMore === true && olderPage.body.nextBefore === olderPageNotes[19]?.id && olderPageNotes.every(note => !hubStateNotes.some(item => item.id === note.id)) && olderPageNotes.every((note, index, list) => index === 0 || Date.parse(list[index - 1].ts) >= Date.parse(note.ts)) && (await getJson(`${base}/api/team-hub/notes?limit=bad`)).status === 400 && (await getJson(`${base}/api/team-hub/notes?limit=61`)).status === 400, JSON.stringify({ status: olderPage.status, count: olderPageNotes.length, hasMore: olderPage.body?.notesHasMore, nextBefore: olderPage.body?.nextBefore }));
+    const tagFilterPage = await getJson(`${base}/api/team-hub/notes?tag=${encodeURIComponent('special projects lab')}`);
+    const searchFilterPage = await getJson(`${base}/api/team-hub/notes?q=${encodeURIComponent('archived chat note 70')}`);
+    const combinedFilterPage = await getJson(`${base}/api/team-hub/notes?tag=${encodeURIComponent('special projects lab')}&sender=${encodeURIComponent('archive chat')}&type=chat&q=${encodeURIComponent('archive chat note 12')}`);
+    const tagFilterNotes = tagFilterPage.body?.notes || [];
+    const searchFilterNotes = searchFilterPage.body?.notes || [];
+    const combinedFilterNotes = combinedFilterPage.body?.notes || [];
+    check('Team Hub notes endpoint filters by custom tag, search and combined filters', tagFilterPage.status === 200 && tagFilterNotes.length === 1 && tagFilterNotes[0]?.id === 'hub-archive-012' && tagFilterPage.body.noteCount === hub.noteCount && tagFilterPage.body.notesHasMore === false && searchFilterPage.status === 200 && searchFilterNotes.length === 1 && searchFilterNotes[0]?.id === 'hub-archive-070' && searchFilterPage.body.notesHasMore === false && combinedFilterPage.status === 200 && combinedFilterNotes.length === 1 && combinedFilterNotes[0]?.id === 'hub-archive-012' && combinedFilterPage.body.notesHasMore === false, JSON.stringify({ tag: tagFilterNotes.map(note => note.id), search: searchFilterNotes.map(note => note.id), combined: combinedFilterNotes.map(note => note.id) }));
+    const senderPageOne = await getJson(`${base}/api/team-hub/notes?sender=${encodeURIComponent('archive chat')}&limit=20`);
+    const senderPageTwo = await getJson(`${base}/api/team-hub/notes?sender=${encodeURIComponent('archive chat')}&limit=20&before=${encodeURIComponent(senderPageOne.body?.nextBefore || '')}`);
+    const senderOne = senderPageOne.body?.notes || [];
+    const senderTwo = senderPageTwo.body?.notes || [];
+    const senderAll = (fullHub.notes || []).filter(note => String(note.from || '').trim().toLowerCase() === 'archive chat');
+    const scopePage = await getJson(`${base}/api/team-hub/notes?scope=workforce&sender=${encodeURIComponent('archive chat')}&limit=60`);
+    const scopeNotes = scopePage.body?.notes || [];
+    const scopeAll = senderAll.filter(note => !note.project || ['workforce', 'workforce project'].includes(String(note.project).trim().toLowerCase()));
+    const scopeExpected = Math.min(60, scopeAll.length);
+    const badTypePage = await getJson(`${base}/api/team-hub/notes?type=bad`);
+    check('Team Hub notes endpoint pages filtered sender and scope results and rejects bad types', senderPageOne.status === 200 && senderOne.length === 20 && senderPageOne.body.noteCount === hub.noteCount && senderPageOne.body.notesHasMore === true && senderOne.every(note => note.from === 'Archive chat') && senderPageTwo.status === 200 && senderTwo.length === 20 && senderTwo.every(note => note.from === 'Archive chat') && senderTwo.every(note => !senderOne.some(first => first.id === note.id)) && senderPageTwo.body.nextBefore === senderTwo[19]?.id && scopePage.status === 200 && scopeNotes.length === scopeExpected && scopeExpected > 0 && scopeNotes.every(note => !note.project || ['workforce', 'workforce project'].includes(String(note.project).trim().toLowerCase())) && badTypePage.status === 400, JSON.stringify({ senderPageOne: senderOne.length, senderPageTwo: senderTwo.length, scope: scopeNotes.length, scopeExpected, badType: badTypePage.status }));
 
     const notePost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Horde', role: 'QA', text: 'Team Hub API check <b>live</b> <script>window.__hubApiXss=1</script>', session: 'check-chat' }) });
     check('team hub API posts and sanitizes a shared note', notePost.status === 201 && notePost.body.ok === true && notePost.body.entry?.from === 'Horde' && notePost.body.entry?.role === 'QA' && notePost.body.entry?.session === 'check-chat' && notePost.body.entry?.text === 'Team Hub API check live' && notePost.body.teamHub?.notes?.[0]?.id === notePost.body.entry.id, JSON.stringify({ status: notePost.status, entry: notePost.body.entry }));
@@ -1636,6 +1654,10 @@ try {
       const tag = String(note.project || '').trim().toLowerCase();
       return Boolean(tag) && (tag === workforceApp.id.toLowerCase() || tag === workforceApp.name.toLowerCase());
     }).length;
+    const workforceScopeTotal = workforceFeedCount + fullHubNotes.filter(note => {
+      const tag = String(note.project || '').trim().toLowerCase();
+      return !tag || tag === workforceApp.id.toLowerCase() || tag === workforceApp.name.toLowerCase();
+    }).length;
     const knownProjectKeys = new Set(filterState.apps.flatMap(app => [String(app.id || '').toLowerCase(), String(app.name || '').toLowerCase()]));
     const expectedCustomTags = [...new Set((filterState.teamHub.projectCounts?.tags || [])
       .filter(item => Number(item.count) > 0)
@@ -1684,10 +1706,16 @@ try {
       archiveNote: document.getElementById('talk-archive-note')?.textContent || '',
       focus: document.activeElement?.id || '',
       index: document.querySelector('.talk-item')?.dataset.index || '',
-      expectedIndex: String(window.RoundTable.state.messages.findIndex(message => message.id === 'hub:hub-archive-070'))
+      expectedIndex: String(window.RoundTable.state.messages.findIndex(message => message.id === 'hub:hub-archive-070')),
+      hubLoaded: window.RoundTable.state.hubNotes.length,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      filteredHub: window.RoundTable.state.filterHubNotes.length,
+      filterView: window.RoundTable.state.filterViewActive === true,
+      hubMessages: window.RoundTable.state.messages.filter(message => message.agent === 'team-hub').length
     }));
-    check('Table talk search finds one archived chat note with its full-list index', searchOne.id === 'hub:hub-archive-070' && searchOne.text.includes('Archived chat note 70 for full Table talk history.') && searchOne.summary === `Showing 1 of ${filterTotal} notes` && searchOne.clearHidden === false && !searchOne.more && searchOne.archiveNote === 'End of matching notes' && searchOne.focus === 'talk-search' && searchOne.index === searchOne.expectedIndex, JSON.stringify(searchOne));
-    check('Table talk filters fetch older Team Hub notes on demand', filterRequests.length > 0 && filterRequests.every(url => url.includes('before=')), JSON.stringify(filterRequests.slice(0, 4)));
+    check('Table talk search finds one archived chat note with its full-list index', searchOne.id === 'hub:hub-archive-070' && searchOne.text.includes('Archived chat note 70 for full Table talk history.') && searchOne.summary === `Showing 1 of ${filterTotal} notes` && searchOne.clearHidden === false && !searchOne.more && searchOne.archiveNote === 'End of matching notes' && searchOne.focus === 'talk-search' && searchOne.index === searchOne.expectedIndex && searchOne.hubLoaded === 60 && searchOne.hubHasMore && searchOne.filteredHub === 1 && searchOne.filterView && searchOne.hubMessages === 1, JSON.stringify(searchOne));
+    const lastFilterRequest = filterRequests[filterRequests.length - 1] || '';
+    check('Table talk filters ask the server for only matching Team Hub notes', filterRequests.length > 0 && lastFilterRequest.includes('q=archived+chat+note+70') && !lastFilterRequest.includes('before=') && filterRequests.every(url => /[?&](q|project|tag|sender|type|scope)=/.test(url)), JSON.stringify(filterRequests.slice(0, 4)));
 
     await page.locator('#talk-search').fill('full Table talk history');
     await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 70);
@@ -1696,9 +1724,10 @@ try {
       oldest: document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"] .talk-text')?.textContent || '',
       newest: document.querySelector('.talk-item')?.dataset.messageId || '',
       summary: document.getElementById('talk-filter-summary')?.textContent || '',
-      archiveNote: document.getElementById('talk-archive-note')?.textContent || ''
+      archiveNote: document.getElementById('talk-archive-note')?.textContent || '',
+      hubLoaded: window.RoundTable.state.hubNotes.length
     }));
-    check('Table talk search finds archived chat notes beyond the newest 60', searchArchive.items === 70 && searchArchive.items > 60 && searchArchive.oldest.includes('Archived chat note 1 for full Table talk history.') && searchArchive.newest === 'hub:hub-archive-070' && searchArchive.summary === `Showing 70 of ${filterTotal} notes` && searchArchive.archiveNote === 'End of matching notes', JSON.stringify(searchArchive));
+    check('Table talk search finds archived chat notes beyond the newest 60', searchArchive.items === 70 && searchArchive.items > 60 && searchArchive.oldest.includes('Archived chat note 1 for full Table talk history.') && searchArchive.newest === 'hub:hub-archive-070' && searchArchive.summary === `Showing 70 of ${filterTotal} notes` && searchArchive.archiveNote === 'End of matching notes' && searchArchive.hubLoaded === 60, JSON.stringify(searchArchive));
 
     await page.locator('#talk-search').fill('Archive chat');
     await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 70);
@@ -1718,9 +1747,13 @@ try {
       pressed: [...document.querySelectorAll('.talk-type')].filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.talkType),
       more: document.getElementById('talk-more')?.textContent || '',
       summary: document.getElementById('talk-filter-summary')?.textContent || '',
-      focus: document.activeElement?.id || ''
+      focus: document.activeElement?.id || '',
+      hubLoaded: window.RoundTable.state.hubNotes.length,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      filterView: window.RoundTable.state.filterViewActive === true,
+      messages: window.RoundTable.state.messages.length
     }));
-    check('Clear filters restores the Table talk list and moves focus to search', cleared.search === '' && cleared.project === 'all' && cleared.sender === 'all' && cleared.pressed.length === 1 && cleared.pressed[0] === 'all' && cleared.more === 'Load 20 older updates' && cleared.summary === `${filterTotal} notes` && cleared.focus === 'talk-search', JSON.stringify(cleared));
+    check('Clear filters restores the Table talk list and moves focus to search', cleared.search === '' && cleared.project === 'all' && cleared.sender === 'all' && cleared.pressed.length === 1 && cleared.pressed[0] === 'all' && cleared.more === 'Load 20 older updates' && cleared.summary === `${filterTotal} notes` && cleared.focus === 'talk-search' && cleared.hubLoaded === 60 && cleared.hubHasMore && !cleared.filterView && cleared.messages === initialLoadedTotal, JSON.stringify(cleared));
 
     const workforceProjectCount = workforceFeedCount + workforceTaggedHubCount;
     await page.locator('#talk-filter-project').selectOption('workforce');
@@ -1842,7 +1875,7 @@ try {
     check('Storyboard back returns to the filtered Table talk note', backFiltered.items === 1 && backFiltered.id === 'hub:hub-archive-042' && backFiltered.focus === 'hub:hub-archive-042' && !backFiltered.boardOpen, JSON.stringify(backFiltered));
 
     await page.locator('#talk-search').fill('no-such-note-xyz');
-    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 0 && document.getElementById('talk-empty')?.hidden === false);
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length === 0 && document.getElementById('talk-empty')?.hidden === false && (document.getElementById('talk-empty')?.textContent || '').includes('No notes match these filters'));
     const noMatch = await page.evaluate(() => ({
       items: document.querySelectorAll('.talk-item').length,
       empty: document.getElementById('talk-empty')?.textContent || '',
@@ -1875,7 +1908,7 @@ try {
       items: document.querySelectorAll('.talk-item').length,
       projects: [...document.getElementById('talk-filter-project').options].map(option => option.value)
     }));
-    check('Changing the project scope resets Table talk filters', scoped.app === 'workforce' && scoped.search === '' && scoped.project === 'all' && scoped.sender === 'all' && scoped.pressed.length === 1 && scoped.pressed[0] === 'all' && scoped.items === 4 && scoped.summary === `${scoped.total} notes` && scoped.projects.includes('workforce') && scoped.projects.includes('team-hub') && !scoped.projects.includes('act-managers') && !scoped.projects.includes('custom:special projects lab') && !scoped.projects.includes('custom:case test tag') && !scoped.projects.includes('custom:all') && !scoped.projects.includes('custom:team-hub'), JSON.stringify(scoped));
+    check('Changing the project scope resets Table talk filters', scoped.app === 'workforce' && scoped.search === '' && scoped.project === 'all' && scoped.sender === 'all' && scoped.pressed.length === 1 && scoped.pressed[0] === 'all' && scoped.items === 4 && scoped.summary === `${workforceScopeTotal} notes` && scoped.total < workforceScopeTotal && scoped.projects.includes('workforce') && scoped.projects.includes('team-hub') && !scoped.projects.includes('act-managers') && !scoped.projects.includes('custom:special projects lab') && !scoped.projects.includes('custom:case test tag') && !scoped.projects.includes('custom:all') && !scoped.projects.includes('custom:team-hub'), JSON.stringify({ scoped, workforceScopeTotal }));
 
     await page.locator('.app-switch[data-app="all"]').click();
     await page.waitForFunction(() => window.RoundTable.state.appId === 'all' && document.querySelectorAll('.talk-item').length === 4 && document.getElementById('talk-filter-clear')?.hidden === true);
@@ -1943,10 +1976,11 @@ try {
         tag: item?.querySelector('.talk-project-tag')?.textContent || '',
         project: select?.value || '',
         label: [...(select?.options || [])].find(option => option.value === select?.value)?.textContent || '',
-        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+        summary: document.getElementById('talk-filter-summary')?.textContent || '',
+        filterView: window.RoundTable.state.filterViewActive === true
       };
     });
-    check('Live poll adds a new custom Team Hub tag to the project filter', liveTagFilter.id === `hub:${liveTagId}` && liveTagFilter.tag === 'Live Poll Tag' && liveTagFilter.project === 'custom:live poll tag' && liveTagFilter.label === 'Live Poll Tag' && liveTagFilter.summary === `Showing 1 of ${filterTotal + 1} notes`, JSON.stringify(liveTagFilter));
+    check('Live poll adds a new custom Team Hub tag to the project filter', liveTagFilter.id === `hub:${liveTagId}` && liveTagFilter.tag === 'Live Poll Tag' && liveTagFilter.project === 'custom:live poll tag' && liveTagFilter.label === 'Live Poll Tag' && liveTagFilter.summary === `Showing 1 of ${filterTotal + 1} notes` && liveTagFilter.filterView && filterRequests.some(url => url.includes('tag=live+poll+tag')), JSON.stringify({ liveTagFilter, liveTagRequests: filterRequests.filter(url => url.includes('tag=live')) }));
     await page.unroute('**/api/state*');
     check('Table talk filter browser checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
@@ -1973,6 +2007,8 @@ try {
       return {
         hubLoaded: window.RoundTable.state.hubNotes.length,
         hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+        filteredHub: window.RoundTable.state.filterHubNotes.length,
+        filterView: window.RoundTable.state.filterViewActive === true,
         id: item?.dataset.messageId || '',
         tag: item?.querySelector('.talk-project-tag')?.textContent || '',
         summary: document.getElementById('talk-filter-summary')?.textContent || '',
@@ -1982,7 +2018,7 @@ try {
         otherTagVisible: [...document.querySelectorAll('#talk-list .talk-item .talk-project-tag')].some(node => node.textContent !== 'Special Projects Lab')
       };
     });
-    check('Project filter lists and loads an archived custom Team Hub tag with its label', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshBefore.customLabel === 'Special Projects Lab' && freshRequests.length > 0 && freshCustom.hubLoaded === hubNotesCount && !freshCustom.hubHasMore && freshCustom.id === 'hub:hub-archive-012' && freshCustom.tag === 'Special Projects Lab' && freshCustom.summary === `Showing 1 of ${filterTotal} notes` && freshCustom.project === 'custom:special projects lab' && freshCustom.label === 'Special Projects Lab' && !freshCustom.untaggedVisible && !freshCustom.otherTagVisible && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshCustom, hubNotesCount, filterTotal, freshErrors }));
+    check('Project filter lists and loads an archived custom Team Hub tag with its label', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshBefore.customLabel === 'Special Projects Lab' && freshRequests.some(url => url.includes('tag=special+projects+lab')) && freshRequests.every(url => /[?&](tag|project|scope|q|sender|type)=/.test(url)) && freshCustom.hubLoaded === 60 && freshCustom.hubHasMore && freshCustom.filteredHub === 1 && freshCustom.filterView && freshCustom.id === 'hub:hub-archive-012' && freshCustom.tag === 'Special Projects Lab' && freshCustom.summary === `Showing 1 of ${filterTotal} notes` && freshCustom.project === 'custom:special projects lab' && freshCustom.label === 'Special Projects Lab' && !freshCustom.untaggedVisible && !freshCustom.otherTagVisible && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests, freshCustom, hubNotesCount, filterTotal, freshErrors }));
 
     await freshPage.locator('#talk-filter-project').selectOption('custom:case test tag');
     await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === 2 && Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-011"]')) && Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-013"]')) && document.getElementById('talk-filter-summary')?.textContent === `Showing 2 of ${expected} notes`, filterTotal, { timeout: 10000 });
@@ -2034,6 +2070,7 @@ try {
     const freshFilter = await freshPage.evaluate(() => ({
       hubLoaded: window.RoundTable.state.hubNotes.length,
       hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      filteredHub: window.RoundTable.state.filterHubNotes.length,
       summary: document.getElementById('talk-filter-summary')?.textContent || '',
       taggedOlder: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-005"]')),
       displayNameOlder: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-010"]')),
@@ -2041,7 +2078,80 @@ try {
       otherTagOlder: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-007"]')),
       tags: [...new Set([...document.querySelectorAll('#talk-list .talk-project-tag')].map(node => node.textContent))]
     }));
-    check('Project filter shows archived Team Hub notes tagged by project id and display name', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshRequests.length > 0 && freshFilter.hubLoaded === hubNotesCount && !freshFilter.hubHasMore && freshFilter.taggedOlder && freshFilter.displayNameOlder && !freshFilter.untaggedOlder && !freshFilter.otherTagOlder && freshFilter.tags.length === 1 && freshFilter.tags[0] === 'Workforce Project' && freshFilter.summary === `Showing ${freshProjectCount} of ${filterTotal} notes` && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshFilter, freshProjectCount, freshErrors }));
+    check('Project filter shows archived Team Hub notes tagged by project id and display name', freshBefore.hubLoaded === 60 && freshBefore.hubHasMore && freshBefore.projects.includes('custom:special projects lab') && freshRequests.some(url => url.includes('project=workforce')) && freshFilter.hubLoaded === 60 && freshFilter.hubHasMore && freshFilter.filteredHub === workforceTaggedHubCount && freshFilter.taggedOlder && freshFilter.displayNameOlder && !freshFilter.untaggedOlder && !freshFilter.otherTagOlder && freshFilter.tags.length === 1 && freshFilter.tags[0] === 'Workforce Project' && freshFilter.summary === `Showing ${freshProjectCount} of ${filterTotal} notes` && freshErrors.length === 0, JSON.stringify({ freshBefore, freshRequests: freshRequests.length, freshFilter, freshProjectCount, freshErrors }));
+    const freshLivePayload = await freshPage.evaluate(() => JSON.parse(JSON.stringify(window.RoundTable.state.lastPayload)));
+    const freshLiveId = 'hub-fresh-live-other';
+    const freshLiveEntry = {
+      id: freshLiveId,
+      ts: new Date(Date.now() + 3000).toISOString(),
+      from: 'Live Other',
+      role: 'QA',
+      session: 'fresh-live',
+      project: 'Other Live Project',
+      text: 'Hidden live Team Hub note.',
+      source: 'team-hub'
+    };
+    freshLivePayload.teamHub.notes = [freshLiveEntry, ...(freshLivePayload.teamHub.notes || [])];
+    freshLivePayload.teamHub.noteCount = (Number(freshLivePayload.teamHub.noteCount) || 0) + 1;
+    freshLivePayload.teamHub.updatedAt = freshLiveEntry.ts;
+    freshLivePayload.teamHub.projectCounts = freshLivePayload.teamHub.projectCounts || { untagged: 0, tags: [] };
+    freshLivePayload.teamHub.projectCounts.tags = [...(freshLivePayload.teamHub.projectCounts.tags || []), { tag: 'Other Live Project', count: 1 }];
+    await freshPage.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(freshLivePayload) }));
+    await freshPage.waitForFunction(() => document.getElementById('talk-new')?.hidden === false && document.getElementById('talk-new')?.textContent === 'Show 1 new update', null, { timeout: 8000 });
+    const freshHiddenLive = await freshPage.evaluate(id => ({
+      items: document.querySelectorAll('#talk-list .talk-item').length,
+      hiddenNote: Boolean(document.querySelector(`#talk-list .talk-item[data-message-id="hub:${id}"]`)),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      newHidden: document.getElementById('talk-new')?.hidden,
+      newText: document.getElementById('talk-new')?.textContent || '',
+      project: document.getElementById('talk-filter-project')?.value || ''
+    }), freshLiveId);
+    await freshPage.locator('#talk-new').click();
+    await freshPage.waitForFunction(expected => document.querySelector('#talk-list .talk-item')?.dataset.messageId === `hub:${expected.id}` && document.getElementById('talk-filter-clear')?.hidden === true, { id: freshLiveId }, { timeout: 8000 });
+    const freshHiddenOpened = await freshPage.evaluate(id => ({
+      id: document.querySelector('#talk-list .talk-item')?.dataset.messageId || '',
+      text: document.querySelector('#talk-list .talk-item .talk-text')?.textContent || '',
+      active: document.querySelector('#talk-list .talk-item.is-active')?.dataset.messageId || '',
+      focus: document.activeElement?.dataset?.messageId || '',
+      project: document.getElementById('talk-filter-project')?.value || '',
+      summary: document.getElementById('talk-filter-summary')?.textContent || ''
+    }), freshLiveId);
+    check('Live Team Hub notes that do not match a filter still raise new updates and open unfiltered', freshHiddenLive.items === freshProjectCount && !freshHiddenLive.hiddenNote && freshHiddenLive.summary === `Showing ${freshProjectCount} of ${filterTotal + 1} notes` && freshHiddenLive.newHidden === false && freshHiddenLive.newText === 'Show 1 new update' && freshHiddenLive.project === 'workforce' && freshHiddenOpened.id === `hub:${freshLiveId}` && freshHiddenOpened.text === 'Hidden live Team Hub note.' && freshHiddenOpened.active === `hub:${freshLiveId}` && freshHiddenOpened.focus === `hub:${freshLiveId}` && freshHiddenOpened.project === 'all' && freshHiddenOpened.summary === `${filterTotal + 1} notes` && freshErrors.length === 0, JSON.stringify({ freshHiddenLive, freshHiddenOpened, freshProjectCount, filterTotal }));
+    await freshPage.unroute('**/api/state*');
+    await freshPage.waitForFunction(expected => !document.querySelector(`#talk-list .talk-item[data-message-id="hub:${expected.id}"]`) && document.getElementById('talk-filter-summary')?.textContent === expected.summary, { id: freshLiveId, summary: `${filterTotal} notes` }, { timeout: 8000 });
+    await freshPage.locator('#talk-filter-project').selectOption('workforce');
+    await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === expected.count && document.getElementById('talk-filter-summary')?.textContent === `Showing ${expected.count} of ${expected.total} notes`, { count: freshProjectCount, total: filterTotal }, { timeout: 10000 });
+    const freshShrinkPayload = await freshPage.evaluate(() => JSON.parse(JSON.stringify(window.RoundTable.state.lastPayload)));
+    freshShrinkPayload.teamHub.noteCount = Math.max(0, (Number(freshShrinkPayload.teamHub.noteCount) || 0) - 1);
+    if (freshShrinkPayload.teamHub.projectCounts) {
+      if (Number(freshShrinkPayload.teamHub.projectCounts.untagged) > 0) freshShrinkPayload.teamHub.projectCounts.untagged -= 1;
+      else {
+        const tagItem = (freshShrinkPayload.teamHub.projectCounts.tags || []).find(item => Number(item.count) > 0);
+        if (tagItem) tagItem.count -= 1;
+      }
+    }
+    const freshShrinkNotes = fullHubNotes
+      .filter(note => ['workforce', 'workforce project'].includes(String(note.project || '').trim().toLowerCase()))
+      .filter(note => note.id !== 'hub-archive-005');
+    const freshShrinkRequests = [];
+    await freshPage.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(freshShrinkPayload) }));
+    await freshPage.route('**/api/team-hub/notes*', route => {
+      freshShrinkRequests.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ notes: freshShrinkNotes, noteCount: freshShrinkPayload.teamHub.noteCount, notesHasMore: false, nextBefore: '' }) });
+    });
+    await freshPage.waitForFunction(expected => document.querySelectorAll('#talk-list .talk-item').length === expected.count && !document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-005"]') && Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-010"]')) && document.getElementById('talk-filter-summary')?.textContent === `Showing ${expected.count} of ${expected.total} notes`, { count: freshProjectCount - 1, total: filterTotal - 1 }, { timeout: 8000 });
+    const freshShrink = await freshPage.evaluate(() => ({
+      items: document.querySelectorAll('#talk-list .talk-item').length,
+      stale: Boolean(document.querySelector('#talk-list .talk-item[data-message-id="hub:hub-archive-005"]')),
+      summary: document.getElementById('talk-filter-summary')?.textContent || '',
+      hubLoaded: window.RoundTable.state.hubNotes.length,
+      hubHasMore: window.RoundTable.state.hubNotesHasMore === true,
+      filteredHub: window.RoundTable.state.filterHubNotes.length,
+      filterView: window.RoundTable.state.filterViewActive === true
+    }));
+    check('Filtered Table talk drops removed Team Hub notes and refreshes matches after history shrinks', freshShrinkNotes.length === workforceTaggedHubCount - 1 && freshShrink.items === freshProjectCount - 1 && !freshShrink.stale && freshShrink.summary === `Showing ${freshProjectCount - 1} of ${filterTotal - 1} notes` && freshShrink.hubLoaded === 60 && freshShrink.hubHasMore && freshShrink.filteredHub === freshShrinkNotes.length && freshShrink.filterView && freshShrinkRequests.length > 0 && freshShrinkRequests.every(url => url.includes('project=workforce')) && freshErrors.length === 0, JSON.stringify({ freshShrink, freshShrinkRequests, freshShrinkNotes: freshShrinkNotes.length, workforceTaggedHubCount, freshProjectCount, filterTotal }));
+    await freshPage.unroute('**/api/state*');
+    await freshPage.unroute('**/api/team-hub/notes*');
     await freshContext.close();
   }
 
@@ -2066,6 +2176,13 @@ try {
     const workforceExpectedTotal = appFeedCount('workforce') + matchingTagHubCount({ id: 'workforce', name: 'Workforce Project' });
     const perfExpectedTotal = appFeedCount('performance-review') + matchingTagHubCount({ id: 'performance-review', name: 'Performance Review Portal' });
     const allExpectedTotal = stateBeforeScopes.apps.reduce((sum, app) => sum + (app.feed?.length || 0), 0) + fullHubAfterTags.noteCount;
+    const taggedFilterPage = await getJson(`${base}/api/team-hub/notes?tag=${encodeURIComponent('workforce')}&sender=${encodeURIComponent('tag team')}&type=chat&q=${encodeURIComponent('workforce tagged')}`);
+    const taggedFilterNotes = taggedFilterPage.body?.notes || [];
+    const scopedFilterPage = await getJson(`${base}/api/team-hub/notes?scope=performance-review&q=${encodeURIComponent('workforce tagged hub note')}`);
+    const projectFilterPage = await getJson(`${base}/api/team-hub/notes?project=workforce&limit=60`);
+    const projectFilterNotes = projectFilterPage.body?.notes || [];
+    const projectExpected = fullHubAfterTags.notes.filter(note => ['workforce', 'workforce project'].includes(String(note.project || '').trim().toLowerCase()));
+    check('Team Hub notes endpoint combines project, tag, sender, type, search and scope filters', taggedFilterPage.status === 200 && taggedFilterNotes.length === 1 && taggedFilterNotes[0]?.id === tagWorkPost.body.entry.id && taggedFilterPage.body.notesHasMore === false && scopedFilterPage.status === 200 && (scopedFilterPage.body?.notes || []).length === 0 && projectFilterPage.status === 200 && projectExpected.length <= 60 && projectFilterNotes.length === projectExpected.length && projectFilterNotes.every(note => ['workforce', 'workforce project'].includes(String(note.project || '').trim().toLowerCase())) && projectFilterNotes.some(note => note.id === tagWorkPost.body.entry.id), JSON.stringify({ tagged: taggedFilterNotes.map(note => note.id), scoped: (scopedFilterPage.body?.notes || []).length, project: projectFilterNotes.length, projectExpected: projectExpected.length }));
 
     const { context, page, errors } = await openPage();
     await page.goto(`${base}/agent-roundtable.html?app=workforce`, { waitUntil: 'domcontentloaded' });

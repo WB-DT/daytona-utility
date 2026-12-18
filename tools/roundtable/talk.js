@@ -18,6 +18,8 @@
   let senderOptionsKey = '';
   let lastFilterActive = false;
   let filterHistoryLoading = false;
+  let filterRequestSeq = 0;
+  let filterAbort = null;
   let customTagKeys = new Map();
 
   function sortNewestFirst(list) {
@@ -325,7 +327,21 @@
     return Math.max(0, total - loaded);
   }
 
+  function baseAppFeedCount() {
+    const apps = Array.isArray(state.apps) ? state.apps : [];
+    if (state.appId && state.appId !== 'all') {
+      const app = apps.find(item => item.id === state.appId);
+      return app && Array.isArray(app.feed) ? app.feed.length : 0;
+    }
+    return apps.reduce((sum, app) => sum + (Array.isArray(app.feed) ? app.feed.length : 0), 0);
+  }
+
   function totalTalkCount(messages = state.messages) {
+    if (state.filterViewActive) {
+      const scopeTotal = hubScopeTotalCount();
+      const hubTotal = scopeTotal === null || scopeTotal === undefined ? (Number(state.hubNotesTotal) || 0) : scopeTotal;
+      return baseAppFeedCount() + hubTotal;
+    }
     const list = Array.isArray(messages) ? messages : [];
     return list.length + hubNotesUnloaded();
   }
@@ -389,6 +405,9 @@
       const project = messageProject(message);
       if (project.id && !projects.has(project.id)) projects.set(project.id, project.name || project.id);
     });
+    if (!projects.has('team-hub') && (state.hubNotesTotal > 0 || (Array.isArray(state.hubNotes) && state.hubNotes.length > 0) || state.filterViewActive)) {
+      projects.set('team-hub', 'Team Hub');
+    }
     const addCustomTag = tag => {
       const clean = String(tag || '').trim();
       const key = hubProjectKey(clean);
@@ -454,7 +473,7 @@
   }
 
   function syncTalkFilters(messages) {
-    if (el.talkFilters) el.talkFilters.hidden = messages.length === 0;
+    if (el.talkFilters) el.talkFilters.hidden = messages.length === 0 && !talkFiltersActive();
     const filters = talkFilterState();
     const projects = buildProjectOptions(messages);
     const senders = buildSenderOptions(messages);
@@ -485,19 +504,105 @@
     return filters;
   }
 
+  function cancelFilterRequest() {
+    filterRequestSeq += 1;
+    if (filterAbort) {
+      try { filterAbort.abort(); } catch (error) {}
+      filterAbort = null;
+    }
+  }
+
+  function clearFilterViewState() {
+    state.filterHubNotes = [];
+    state.filterViewActive = false;
+    state.filterHubError = '';
+  }
+
+  function restoreFilterView() {
+    if (state.filterViewActive && typeof RT.restoreUnfilteredTalkView === 'function') {
+      RT.restoreUnfilteredTalkView('keep', false);
+    } else {
+      clearFilterViewState();
+    }
+  }
+
+  function talkServerFilterParams(filters = talkFilterState()) {
+    const params = new URLSearchParams();
+    const query = normalizedQuery(filters.query);
+    if (query) params.set('q', query);
+    if (filters.project && filters.project !== 'all') {
+      const filterId = hubProjectKey(filters.project);
+      const customKey = customTagKeys.get(filterId);
+      if (customKey) params.set('tag', customKey);
+      else params.set('project', filterId);
+    }
+    if (filters.sender && filters.sender !== 'all') params.set('sender', filters.sender);
+    if (filters.type && filters.type !== 'all') params.set('type', filters.type);
+    if (state.appId && state.appId !== 'all') params.set('scope', state.appId);
+    return params.toString();
+  }
+
+  function startFilterRequest(filters) {
+    cancelFilterRequest();
+    filterHistoryLoading = true;
+    restoreFilterView();
+    const seq = filterRequestSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    filterAbort = controller;
+    const request = typeof RT.loadFilteredHubNotes === 'function'
+      ? RT.loadFilteredHubNotes(talkServerFilterParams(filters), controller ? { signal: controller.signal } : {})
+      : Promise.resolve([]);
+    Promise.resolve(request).then(notes => {
+      if (seq !== filterRequestSeq) return;
+      filterAbort = null;
+      filterHistoryLoading = false;
+      if (!talkFiltersActive()) {
+        restoreFilterView();
+        renderFeed('top');
+        if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+        return;
+      }
+      if (typeof RT.applyFilteredTalkNotes === 'function') RT.applyFilteredTalkNotes(notes);
+      applyTalkFilterChange(true);
+    }).catch(error => {
+      if (seq !== filterRequestSeq) return;
+      filterAbort = null;
+      filterHistoryLoading = false;
+      if (error && error.name === 'AbortError') return;
+      restoreFilterView();
+      state.filterHubError = String(error?.message || error || 'Could not load matching notes.');
+      if (!talkFiltersActive()) {
+        renderFeed('top');
+        if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+        return;
+      }
+      applyTalkFilterChange(true);
+    });
+  }
+
+  function refreshTalkFilter() {
+    const filters = talkFilterState();
+    if (!talkFiltersActive(filters) || !filterNeedsOlderHubNotes(filters)) return false;
+    startFilterRequest(filters);
+    renderFeed('keep');
+    if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
+    return true;
+  }
+
   function applyTalkFilterChange(skipHistoryLoad = false) {
     const filters = talkFilterState();
     const active = talkFiltersActive(filters);
-    if (active && !skipHistoryLoad && filterNeedsOlderHubNotes(filters) && hubScopeHasMore() && !filterHistoryLoading && typeof RT.loadAllHubNotes === 'function') {
-      filterHistoryLoading = true;
-      const pending = RT.loadAllHubNotes();
-      if (pending && typeof pending.then === 'function') {
-        pending.then(() => {
-          filterHistoryLoading = false;
-          if (talkFiltersActive()) applyTalkFilterChange(true);
-        });
+    if (!active) {
+      cancelFilterRequest();
+      filterHistoryLoading = false;
+      restoreFilterView();
+    } else if (!skipHistoryLoad) {
+      if (filterNeedsOlderHubNotes(filters)) {
+        startFilterRequest(filters);
       } else {
+        cancelFilterRequest();
         filterHistoryLoading = false;
+        restoreFilterView();
       }
     }
     const indexes = filteredTalkIndexes(state.messages, filters);
@@ -515,6 +620,9 @@
   }
 
   function resetTalkFilters(render = false) {
+    cancelFilterRequest();
+    filterHistoryLoading = false;
+    clearFilterViewState();
     const filters = talkFilterState();
     filters.query = FILTER_DEFAULTS.query;
     filters.project = FILTER_DEFAULTS.project;
@@ -529,6 +637,7 @@
       });
     }
     if (!render) return;
+    if (typeof RT.restoreUnfilteredTalkView === 'function') RT.restoreUnfilteredTalkView('keep', false);
     if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
     renderFeed('top');
     if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
@@ -536,6 +645,7 @@
 
   function clearTalkFilters() {
     resetTalkFilters(false);
+    if (typeof RT.restoreUnfilteredTalkView === 'function') RT.restoreUnfilteredTalkView('keep', false);
     if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
     renderFeed('top');
     if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
@@ -573,7 +683,7 @@
   }
 
   function renderFeed(mode = 'top') {
-    const allMessages = Array.isArray(state.messages) ? state.messages : [];
+    let allMessages = Array.isArray(state.messages) ? state.messages : [];
     const active = document.activeElement;
     const focusedItem = active && active.closest ? active.closest('.talk-item') : null;
     const focusedMessageId = focusedItem ? focusedItem.dataset.messageId : '';
@@ -593,8 +703,14 @@
       }
     }
 
-    const filters = syncTalkFilters(allMessages);
-    const filterActive = talkFiltersActive(filters);
+    let filters = syncTalkFilters(allMessages);
+    let filterActive = talkFiltersActive(filters);
+    if (!filterActive && state.filterViewActive && typeof RT.restoreUnfilteredTalkView === 'function') {
+      RT.restoreUnfilteredTalkView('keep', false);
+      allMessages = Array.isArray(state.messages) ? state.messages : [];
+      filters = syncTalkFilters(allMessages);
+      filterActive = talkFiltersActive(filters);
+    }
     lastFilterActive = filterActive;
     const filteredIndexes = filterActive ? filteredTalkIndexes(allMessages, filters) : [];
     const totalNotes = totalTalkCount(allMessages);
@@ -608,11 +724,11 @@
       : allMessages.slice(0, visibleCount).map((message, index) => ({ message, index }));
     const matches = entries.length;
     const noteWord = count => count === 1 ? 'note' : 'notes';
-    const historyUnavailable = filterActive && hubNotesUnloaded() > 0 && !filterHistoryLoading && filterNeedsOlderHubNotes(filters) && Boolean(state.hubNotesError);
+    const historyUnavailable = filterActive && !state.filterViewActive && !filterHistoryLoading && filterNeedsOlderHubNotes(filters) && (Boolean(state.filterHubError) || (hubNotesUnloaded() > 0 && Boolean(state.hubNotesError)));
     let summary = `${totalNotes} ${noteWord(totalNotes)}`;
     if (filterActive) {
-      if (filterHistoryLoading) summary = `Loading older notes… ${totalNotes} ${noteWord(totalNotes)} total.`;
-      else if (historyUnavailable) summary = `Could not load older notes. Showing ${matches} of ${allMessages.length} loaded ${noteWord(allMessages.length)}.`;
+      if (filterHistoryLoading) summary = `Loading matching notes… ${totalNotes} ${noteWord(totalNotes)} total.`;
+      else if (historyUnavailable) summary = `Could not load matching notes. Showing ${matches} of ${allMessages.length} loaded ${noteWord(allMessages.length)}.`;
       else summary = matches
         ? `Showing ${matches} of ${totalNotes} ${noteWord(totalNotes)}`
         : `No notes match these filters. ${totalNotes} ${noteWord(totalNotes)} total.`;
@@ -624,7 +740,7 @@
       : 'Conversation, newest first. Scroll down to open older updates.');
 
     const unloadedOnly = !allMessages.length && !filterActive && totalNotes > 0;
-    if (!allMessages.length && !unloadedOnly) {
+    if (!allMessages.length && !unloadedOnly && !filterActive) {
       el.talkList.replaceChildren();
       el.talkEmpty.hidden = false;
       el.talkEmpty.textContent = state.app
@@ -638,9 +754,9 @@
       el.talkList.replaceChildren();
       el.talkEmpty.hidden = false;
       el.talkEmpty.textContent = filterHistoryLoading
-        ? 'Loading older notes to search the full archive…'
+        ? 'Loading matching notes from the server…'
         : historyUnavailable
-          ? 'Could not load older notes. Check the local server and try again.'
+          ? 'Could not load matching notes. Check the local server and try again.'
           : 'No notes match these filters. Change the search or choose Clear filters.';
       syncStoryboard();
       if (focusedMessageId || focusedMore) {
@@ -847,5 +963,5 @@
   }
 
 
-  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard, initTalkFilters, resetTalkFilters, talkFiltersActive });
+  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard, initTalkFilters, resetTalkFilters, talkFiltersActive, talkFilterState, messageMatchesTalkFilters, refreshTalkFilter });
 })(window.RoundTable);

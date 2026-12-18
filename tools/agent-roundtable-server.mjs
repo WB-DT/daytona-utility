@@ -48,6 +48,7 @@ const TEAM_HUB_MAX_NOTES = 500;
 const TEAM_HUB_STATE_NOTE_LIMIT = 60;
 const TEAM_HUB_ARCHIVE_PAGE = 20;
 const TEAM_HUB_NOTES_MAX_PAGE = 60;
+const TEAM_HUB_NOTE_TYPES = new Set(['all', 'fix', 'chat', 'screenshots']);
 // Same-text messages closer than this are one message stored in two places (feed.json and live log).
 // A repeated message after this window is a new update and stays in the feed.
 const DUPLICATE_TEXT_WINDOW_MS = 2 * 60 * 1000;
@@ -831,20 +832,86 @@ function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
   };
 }
 
-function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE } = {}) {
+function teamHubAppForTag(tag, apps = []) {
+  const key = String(tag || '').trim().toLowerCase();
+  if (!key) return null;
+  return (Array.isArray(apps) ? apps : []).find(item => {
+    if (!item || !item.id) return false;
+    return key === String(item.id).trim().toLowerCase()
+      || key === String(displayNameFor(item.id, item.meta) || item.id).trim().toLowerCase();
+  }) || null;
+}
+
+function teamHubAppName(app) {
+  return app ? String(displayNameFor(app.id, app.meta) || app.id) : '';
+}
+
+function teamHubNoteProjectLabel(tag, apps) {
+  const clean = String(tag || '').trim();
+  if (!clean) return '';
+  return teamHubAppName(teamHubAppForTag(clean, apps)) || clean;
+}
+
+function teamHubNoteMatchesFilters(note, filters = {}, apps = sortedDiscoveredApps()) {
+  if (!note || !filters) return true;
+  const type = String(filters.type || 'all').trim().toLowerCase();
+  if (type === 'screenshots') return false;
+  const role = String(note.role || '');
+  const text = String(note.text || '');
+  if (type === 'fix' && !(/fix\s*request/i.test(role) || /\bfix[\s-]?requests?\b/i.test(text))) return false;
+  if (type && type !== 'all' && type !== 'chat' && type !== 'fix') return false;
+  const tag = String(note.project || '').trim();
+  const tagKey = tag.toLowerCase();
+  const q = String(filters.q || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (q) {
+    const sender = String(note.from || '').trim() || 'Chat';
+    const haystack = [text, sender, 'Team Hub', role, tag, tag ? teamHubNoteProjectLabel(tag, apps) : ''].join('\n').toLowerCase();
+    if (!q.split(' ').every(token => haystack.includes(token))) return false;
+  }
+  const sender = String(filters.sender || '').trim().toLowerCase();
+  if (sender && sender !== 'all' && String(note.from || '').trim().toLowerCase() !== sender) return false;
+  const scope = String(filters.scope || '').trim().toLowerCase();
+  if (scope && scope !== 'all' && scope !== 'team-hub') {
+    const scopeName = String(teamHubAppName(teamHubAppForTag(scope, apps)) || scope).trim().toLowerCase();
+    if (tagKey && tagKey !== scope && tagKey !== scopeName) return false;
+  }
+  const tagFilter = String(filters.tag || '').trim().toLowerCase();
+  if (tagFilter && tagKey !== tagFilter) return false;
+  const project = String(filters.project || '').trim().toLowerCase();
+  if (project && project !== 'all' && project !== 'team-hub') {
+    if (!tagKey) return false;
+    const projectApp = teamHubAppForTag(project, apps);
+    const projectId = projectApp ? String(projectApp.id).trim().toLowerCase() : project;
+    const projectName = teamHubAppName(projectApp).trim().toLowerCase();
+    if (tagKey !== projectId && !(projectName && tagKey === projectName)) return false;
+  }
+  return true;
+}
+
+function readTeamHubNotesPage({ before = '', limit = TEAM_HUB_ARCHIVE_PAGE, filters = null, apps = sortedDiscoveredApps() } = {}) {
   const feed = readTeamHubFeed();
   const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, TEAM_HUB_NOTES_MAX_PAGE) : TEAM_HUB_ARCHIVE_PAGE;
+  const filter = filters && typeof filters === 'object' ? filters : null;
+  const hasFilter = Boolean(filter && (
+    String(filter.q || '').trim()
+    || String(filter.tag || '').trim()
+    || ['project', 'sender', 'scope', 'type'].some(key => {
+      const value = String(filter[key] || '').trim().toLowerCase();
+      return Boolean(value) && value !== 'all' && !(key === 'scope' && value === 'team-hub');
+    })
+  ));
+  const matchingNotes = hasFilter ? feed.notes.filter(note => teamHubNoteMatchesFilters(note, filter, apps)) : feed.notes;
   let start = 0;
   if (before) {
-    const index = feed.notes.findIndex(note => note.id === before);
+    const index = matchingNotes.findIndex(note => note.id === before);
     if (index < 0) {
       return { notes: [], noteCount: feed.total, notesHasMore: false, nextBefore: '' };
     }
     start = index + 1;
   }
-  const notes = feed.notes.slice(start, start + safeLimit);
+  const notes = matchingNotes.slice(start, start + safeLimit);
   const end = start + notes.length;
-  const hasMore = end < feed.total;
+  const hasMore = end < matchingNotes.length;
   return {
     notes,
     noteCount: feed.total,
@@ -1459,7 +1526,8 @@ const server = createServer(async (request, response) => {
       sendJson(response, 405, { error: 'method not allowed' });
       return;
     }
-    const before = cleanHubLine(parsedUrl?.searchParams?.get('before') || '', 100);
+    const param = name => parsedUrl?.searchParams?.get(name) || '';
+    const before = cleanHubLine(param('before'), 100);
     const limitRaw = parsedUrl?.searchParams?.get('limit');
     let limit = TEAM_HUB_ARCHIVE_PAGE;
     if (limitRaw !== null && limitRaw !== '') {
@@ -1469,7 +1537,20 @@ const server = createServer(async (request, response) => {
       }
       limit = Number(limitRaw);
     }
-    sendJson(response, 200, readTeamHubNotesPage({ before, limit }));
+    const type = String(param('type')).trim().toLowerCase();
+    if (type && !TEAM_HUB_NOTE_TYPES.has(type)) {
+      sendJson(response, 400, { error: 'type must be all, fix, chat or screenshots.' });
+      return;
+    }
+    const filters = {
+      q: String(param('q')).trim().replace(/\s+/g, ' ').toLowerCase(),
+      project: cleanHubLine(param('project'), 80).toLowerCase(),
+      tag: cleanHubLine(param('tag'), 60).toLowerCase(),
+      sender: cleanHubLine(param('sender'), 80).toLowerCase(),
+      scope: cleanHubLine(param('scope'), 80).toLowerCase(),
+      type: type || 'all'
+    };
+    sendJson(response, 200, readTeamHubNotesPage({ before, limit, filters, apps: sortedDiscoveredApps() }));
     return;
   }
   if (pathname === '/api/team-hub') {

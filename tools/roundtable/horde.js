@@ -286,5 +286,5 @@
   }
 
 
-  Object.assign(RT, { renderHordeRoster, buildAllProjectsApp, withHubTalk });
+  Object.assign(RT, { renderHordeRoster, buildAllProjectsApp, withHubTalk, hubTalkMessages });
 })(window.RoundTable);

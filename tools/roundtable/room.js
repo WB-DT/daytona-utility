@@ -234,6 +234,8 @@
     state.override = null;
     state.activeIndex = 0;
     if (typeof RT.resetTalkFilters === 'function') RT.resetTalkFilters(false);
+    restoreUnfilteredTalkView('keep', false);
+    state.activeIndex = 0;
     if (!el.talkBoard.hidden) RT.closeStoryboard(false);
     RT.renderFeed('top');
     RT.selectMessage(0);
@@ -467,15 +469,65 @@
     return promise;
   }
 
-  function rebuildTalkFromHubCache(mode = 'keep') {
-    const payload = state.lastPayload;
-    if (!payload || !state.apps.length) return false;
-    if (state.appId !== 'all' && !state.apps.some(app => app.id === state.appId)) return false;
+  async function loadFilteredHubNotes(params = '', { signal } = {}) {
+    const base = typeof params === 'string' ? params.trim() : new URLSearchParams(params || {}).toString();
+    const notes = [];
+    const seen = new Set();
+    let before = '';
+    for (let guard = 0; guard < 1000; guard += 1) {
+      const parts = [];
+      if (base) parts.push(base);
+      if (before) parts.push(`before=${encodeURIComponent(before)}`);
+      parts.push('limit=60');
+      parts.push(`t=${Date.now()}`);
+      const response = await fetch(`${API_BASE}/api/team-hub/notes?${parts.join('&')}`, {
+        cache: 'no-store',
+        ...(signal ? { signal } : {})
+      });
+      if (!response.ok) throw new Error(`Server returned ${response.status}`);
+      const page = await response.json();
+      const pageNotes = Array.isArray(page?.notes) ? page.notes : [];
+      pageNotes.forEach(note => {
+        if (!note || !note.id || seen.has(note.id)) return;
+        seen.add(note.id);
+        notes.push(note);
+      });
+      const next = String(page?.nextBefore || '').trim();
+      if (!page?.notesHasMore || !pageNotes.length || !next || next === before) break;
+      before = next;
+    }
+    return notes;
+  }
+
+  function filterViewHubNotes(filters) {
+    if (!filters) return [];
+    const candidates = [];
+    const seen = new Set();
+    const add = note => {
+      if (!note || !note.id || seen.has(note.id)) return;
+      seen.add(note.id);
+      candidates.push(note);
+    };
+    (Array.isArray(state.filterHubNotes) ? state.filterHubNotes : []).forEach(add);
+    (Array.isArray(state.hubNotes) ? state.hubNotes : []).forEach(add);
+    if (!candidates.length) return [];
+    if (typeof RT.messageMatchesTalkFilters !== 'function' || typeof RT.hubTalkMessages !== 'function') return candidates;
+    const messages = RT.hubTalkMessages(candidates, currentHubScope());
+    const matchedIds = new Set(messages.filter(message => RT.messageMatchesTalkFilters(message, filters)).map(message => message.id));
+    return candidates.filter(note => matchedIds.has(`hub:${note.id}`));
+  }
+
+  function buildTalkApp(hubNotes, payload = state.lastPayload) {
+    if (!state.apps.length) return null;
+    if (state.appId !== 'all' && !state.apps.some(app => app.id === state.appId)) return null;
     const allScope = state.appId === 'all';
     const base = state.apps.find(item => item.id === state.appId) || state.apps[0];
-    const app = allScope
-      ? buildAllProjectsApp(state.apps, payload.tracker, state.hubNotes)
-      : withHubTalk(base, state.hubNotes);
+    return allScope
+      ? buildAllProjectsApp(state.apps, payload?.tracker ?? state.tracker, hubNotes)
+      : withHubTalk(base, hubNotes);
+  }
+
+  function setTalkMessages(app) {
     const messages = RT.sortNewestFirst(Array.isArray(app.feed) ? app.feed : []);
     const previousActiveId = state.messages[state.activeIndex]?.id || '';
     const nextActiveIndex = previousActiveId ? messages.findIndex(message => message.id === previousActiveId) : -1;
@@ -485,13 +537,41 @@
     state.feedSignature = feedSignature(messages);
     if (nextActiveIndex >= 0) state.activeIndex = nextActiveIndex;
     else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
-    RT.renderFeed(mode);
-    updateActive(false);
+  }
+
+  function applyFilteredTalkNotes(notes) {
+    state.filterHubNotes = Array.isArray(notes) ? notes : [];
+    state.filterViewActive = true;
+    state.filterHubError = '';
+    const filters = typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : state.talkFilters;
+    const app = buildTalkApp(filterViewHubNotes(filters));
+    if (!app) return false;
+    setTalkMessages(app);
+    return true;
+  }
+
+  function restoreUnfilteredTalkView(mode = 'keep', render = true) {
+    return rebuildTalkFromHubCache(mode, render);
+  }
+
+  function rebuildTalkFromHubCache(mode = 'keep', render = true) {
+    state.filterHubNotes = [];
+    state.filterViewActive = false;
+    state.filterHubError = '';
+    const app = buildTalkApp(state.hubNotes);
+    if (!app) return false;
+    setTalkMessages(app);
+    if (render) {
+      RT.renderFeed(mode);
+      updateActive(false);
+    }
     return true;
   }
 
   function applyState(payload, forceApp = false) {
     state.lastPayload = payload;
+    const previousHubNotes = Array.isArray(state.hubNotes) ? state.hubNotes.slice() : [];
+    const previousHubTotal = Number(state.hubNotesTotal) || 0;
     if (payload?.teamHub && typeof payload.teamHub === 'object') mergeIncomingHubState(payload.teamHub);
     if (typeof RT.updateTeamHub === 'function') RT.updateTeamHub(payload);
     if (typeof RT.updateFixRequests === 'function') RT.updateFixRequests(payload);
@@ -549,11 +629,20 @@
     if (forceApp || !state.appId || (state.appId !== 'all' && !state.apps.some(app => app.id === state.appId))) {
       state.appId = preferredAppId(state.apps);
     }
+    const currentScope = currentHubScope();
+    const previousScopedHubIds = new Set(hubNotesInScope(previousHubNotes, currentScope).map(note => `hub:${note.id}`));
+    const currentScopedHubNotes = hubNotesInScope(state.hubNotes, currentScope);
+    const currentScopedHubIds = new Set(currentScopedHubNotes.map(note => `hub:${note.id}`));
+    const newHubMessageIds = [...currentScopedHubIds].filter(id => !previousScopedHubIds.has(id));
+    const removedScopedHub = [...previousScopedHubIds].some(id => !currentScopedHubIds.has(id));
+    const hubHistoryShrank = (Number(state.hubNotesTotal) || 0) < previousHubTotal;
+    const hubFeedChanged = (Number(state.hubNotesTotal) || 0) !== previousHubTotal || newHubMessageIds.length > 0 || removedScopedHub;
     const allScope = state.appId === 'all';
-    const hubNotes = state.hubNotes;
-    const app = allScope
-      ? buildAllProjectsApp(state.apps, payload.tracker, hubNotes)
-      : withHubTalk(state.apps.find(item => item.id === state.appId) || state.apps[0], hubNotes);
+    const filterActive = typeof RT.talkFiltersActive === 'function' && RT.talkFiltersActive();
+    const refreshFilter = hubHistoryShrank && filterActive;
+    if (refreshFilter) state.filterHubNotes = [];
+    const filterFilters = filterActive && state.filterViewActive && typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : null;
+    const app = buildTalkApp(filterFilters ? filterViewHubNotes(filterFilters) : state.hubNotes, payload);
     const appChanged = state.app !== null && state.app.id !== app.id;
     state.app = app;
     state.tracker = trackerFor(app);
@@ -615,20 +704,23 @@
     if (typeof RT.updateBotCrew === 'function') RT.updateBotCrew(payload);
 
     const messages = RT.sortNewestFirst(Array.isArray(app.feed) ? app.feed : []);
-    const filterActive = typeof RT.talkFiltersActive === 'function' && RT.talkFiltersActive();
     const nextSignature = feedSignature(messages);
     const previousMessages = state.messages;
     const previousIds = new Set(previousMessages.map(message => message.id));
     const previousActiveId = previousMessages[state.activeIndex]?.id || '';
-    const changedFeed = nextSignature !== state.feedSignature || appChanged;
+    const changedFeed = nextSignature !== state.feedSignature || appChanged || hubFeedChanged;
     const newMessages = changedFeed && state.feedSignature && !appChanged
       ? messages.filter(message => !previousIds.has(message.id))
       : [];
+    const newHubMessages = changedFeed && state.feedSignature && !appChanged ? newHubMessageIds : [];
     if (appChanged) {
       state.newIds = new Set();
     } else if (changedFeed) {
-      const loadedIds = new Set(messages.map(message => message.id));
-      state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id)].filter(id => loadedIds.has(id)));
+      const knownIds = new Set([
+        ...messages.map(message => message.id),
+        ...currentScopedHubNotes.map(note => `hub:${note.id}`)
+      ]);
+      state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id), ...newHubMessages].filter(id => knownIds.has(id)));
     }
     state.messages = messages;
     state.feedSignature = nextSignature;
@@ -643,10 +735,12 @@
         if (activeIndexById >= 0) state.activeIndex = activeIndexById;
         else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
         if (state.activeIndex >= 0 && !filterActive) state.visibleCount = Math.min(messages.length, Math.max(state.visibleCount + newMessages.length, state.activeIndex + 1));
-        if (newMessages.length) {
-          const latest = messages[0] || newMessages[newMessages.length - 1];
+        if (newMessages.length || newHubMessages.length) {
+          const latest = newMessages.length ? (messages[0] || newMessages[newMessages.length - 1]) : null;
+          const hubNote = !latest ? currentScopedHubNotes.find(note => `hub:${note.id}` === newHubMessages[newHubMessages.length - 1]) : null;
+          const author = latest ? messageAuthor(latest) : (String(hubNote?.from || '').trim() || 'Chat');
           const count = state.newIds.size;
-          el.liveRegion.textContent = `${messageAuthor(latest)} shared a new update. Use the ${newUpdatesLabel(count)} button to open ${count === 1 ? 'it' : 'them'}.`;
+          el.liveRegion.textContent = `${author} shared a new update. Use the ${newUpdatesLabel(count)} button to open ${count === 1 ? 'it' : 'them'}.`;
         }
       }
       const mode = appChanged || !previousMessages.length ? 'top' : 'anchor';
@@ -663,6 +757,7 @@
     syncNewUpdates();
     setText(el.pollMeta, `updated ${relativeTime(app.updatedAt) || 'just now'}`);
     if (el.bubble.classList.contains('is-visible')) requestAnimationFrame(positionBubble);
+    if (refreshFilter && typeof RT.refreshTalkFilter === 'function') RT.refreshTalkFilter();
   }
 
   function hideBanner() {
@@ -754,6 +849,7 @@
   Object.assign(RT, {
     initRoom, buildSeats, updateSeats, updateActive, selectMessage, onSeatClick,
     selectAppScope, updateLiveLabel, startPolling,
-    loadOlderHubNotes, loadAllHubNotes, rebuildTalkFromHubCache
+    loadOlderHubNotes, loadAllHubNotes, rebuildTalkFromHubCache,
+    loadFilteredHubNotes, applyFilteredTalkNotes, restoreUnfilteredTalkView
   });
 })(window.RoundTable);
