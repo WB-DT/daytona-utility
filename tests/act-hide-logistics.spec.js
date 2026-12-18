@@ -75,6 +75,23 @@ async function openFixtureHistory(page) {
   await expect(page.locator("#qb-notes-preview .tlcard")).toHaveCount(4, { timeout: 15000 });
 }
 
+async function readToolbarLayout(page) {
+  return page.evaluate(() => {
+    const toolbar = document.querySelector(".history-toolbar");
+    const toolbarBox = toolbar?.getBoundingClientRect();
+    const hide = document.querySelector(".history-logistics-toggle")?.getBoundingClientRect();
+    const compact = document.querySelector(".history-compact-toggle")?.getBoundingClientRect();
+    return {
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: document.documentElement.clientWidth,
+      toolbarOverflow: toolbar ? toolbar.scrollWidth - toolbar.clientWidth : 0,
+      toolbar: toolbarBox ? { left: toolbarBox.left, right: toolbarBox.right } : null,
+      hide: hide ? { x: hide.x, y: hide.y, width: hide.width, right: hide.right } : null,
+      compact: compact ? { x: compact.x, y: compact.y, width: compact.width, right: compact.right } : null,
+    };
+  });
+}
+
 test("Hide logistics hides logistics notes, updates counts, persists, and syncs with Review Workspace", async ({ page }) => {
   const { errors } = await openAct(page);
   await openFixtureHistory(page);
@@ -91,6 +108,25 @@ test("Hide logistics hides logistics notes, updates counts, persists, and syncs 
   await expect(page.locator("#history-count-pill")).toHaveText("4");
   await expect(page.locator("#history-subtitle")).toHaveText("4 items");
   await expect(hideMain).not.toBeChecked();
+
+  // Source filter matches exact sources and updates the counts.
+  const setSource = (value) => page.locator("#history-source-filter").evaluate((el, v) => {
+    el.value = v;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+  await setSource("ACT Fact Table");
+  await expect(page.locator("#qb-notes-preview .tlcard:visible")).toHaveCount(2);
+  await expect(page.locator("#qb-notes-preview .tlcard.logistics:visible")).toHaveCount(0);
+  await expect(page.locator("#history-count-pill")).toHaveText("2");
+  await expect(page.locator("#history-subtitle")).toContainText("Showing 2 of 4");
+  await setSource("D365");
+  await expect(page.locator("#qb-notes-preview .tlcard:visible")).toHaveCount(2);
+  await expect(page.locator("#qb-notes-preview .tlcard.logistics:visible")).toHaveCount(2);
+  await expect(page.locator("#qb-notes-preview .tlcard:not(.logistics):visible")).toHaveCount(0);
+  await setSource("");
+  await expect(page.locator("#qb-notes-preview .tlcard.logistics").first()).toBeVisible();
+  await expect(page.locator("#history-count-pill")).toHaveText("4");
+  await expect(page.locator("#history-subtitle")).toHaveText("4 items");
 
   await hideMain.check();
   await expect(logisticsCards.first()).toBeHidden();
@@ -184,18 +220,7 @@ test("Hide logistics fits beside Compact at 390 px without overflow", async ({ p
   const { errors } = await openAct(page);
   await openFixtureHistory(page);
 
-  const layout = await page.evaluate(() => {
-    const toolbar = document.querySelector(".history-toolbar");
-    const hide = document.querySelector(".history-logistics-toggle")?.getBoundingClientRect();
-    const compact = document.querySelector(".history-compact-toggle")?.getBoundingClientRect();
-    return {
-      pageWidth: document.documentElement.scrollWidth,
-      viewportWidth: window.innerWidth,
-      toolbarOverflow: toolbar ? toolbar.scrollWidth - toolbar.clientWidth : 0,
-      hide: hide ? { x: hide.x, y: hide.y, width: hide.width, right: hide.right } : null,
-      compact: compact ? { x: compact.x, y: compact.y, width: compact.width, right: compact.right } : null,
-    };
-  });
+  const layout = await readToolbarLayout(page);
   expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth + 1);
   expect(layout.toolbarOverflow).toBeLessThanOrEqual(1);
   expect(layout.hide.width).toBeGreaterThan(80);
@@ -207,3 +232,26 @@ test("Hide logistics fits beside Compact at 390 px without overflow", async ({ p
   await expect(page.locator("#history-count-pill")).toHaveText("2");
   expect(errors).toEqual([]);
 });
+
+for (const width of [700, 800, 900]) {
+  test(`Hide logistics stays paired with Compact at ${width} px without overflow`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { errors } = await openAct(page);
+    await openFixtureHistory(page);
+
+    const layout = await readToolbarLayout(page);
+    expect(layout.pageWidth).toBeLessThanOrEqual(layout.viewportWidth);
+    expect(layout.toolbarOverflow).toBe(0);
+    expect(layout.toolbar).not.toBeNull();
+    expect(layout.hide).not.toBeNull();
+    expect(layout.compact).not.toBeNull();
+    expect(layout.hide.width).toBeGreaterThan(80);
+    expect(layout.compact.width).toBeGreaterThan(80);
+    expect(Math.abs(layout.hide.y - layout.compact.y)).toBeLessThan(2);
+    expect(Math.abs(layout.hide.width - layout.compact.width)).toBeLessThan(2);
+    expect(layout.hide.right).toBeLessThanOrEqual(layout.compact.x + 1);
+    expect(layout.hide.x).toBeGreaterThanOrEqual(layout.toolbar.left - 1);
+    expect(layout.compact.right).toBeLessThanOrEqual(layout.toolbar.right + 1);
+    expect(errors).toEqual([]);
+  });
+}
