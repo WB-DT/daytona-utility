@@ -9,9 +9,13 @@ description: Integrate REST endpoints and JSON request/response contracts safely
 4. Test success, failure, retry, and duplicate-submission scenarios.
 
 ## Daytona-specific guidance
-- Manager Console API calls should go through `assets/js/dataverse-service.js`, the documented authorized fetch wrapper. Preserve its one-401-refresh policy, `@odata.nextLink` paging, and `If-Match` update semantics.
-- Document which ACT row/notification entity a request touches: `cr714_dt_act_fctbls`, `cr714_managernotes`, or `cr714_actnotifications`.
-- For Catalog Requests versus normal note saves, inspect the real ACT implementation and flow contract separately; do not derive one payload or URL from the other or invent Masonville link parameters.
+- Manager Console API calls use `assets/js/dataverse-service.js`; preserve its one-401-refresh, `@odata.nextLink`, and `If-Match` behavior.
+- Distinguish `cr714_dt_act_fctbls`, `cr714_managernotes`, and `cr714_actnotifications` operations.
+- Derive ACT Catalog Request and normal note-save schemas from actual source or sanitized captures; do not invent Masonville link parameters.
+
+## Daytona example
+**Task:** Compare Catalog Request and normal note-save submissions.
+**Approach:** Locate both ACT event handlers and capture sanitized `{method, destinationType, fieldNames, responseStatus}` for each. Create two separate contract fixtures only after verification. Test missing fields and failed responses without posting to production flows.
 
 Guardrails: Never invent endpoints; keep credentials server-side.
 Deliverables: Contract, changed code, tests, and unresolved fields.

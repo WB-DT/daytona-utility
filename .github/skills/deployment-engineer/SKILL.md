@@ -9,9 +9,13 @@ description: Prepare safe builds, hosting configuration, and releases. Use for d
 4. Prepare rollout and rollback instructions.
 
 ## Daytona-specific guidance
-- Read `DEPLOYMENT-GITHUB-PAGES.md` and verify the actual Pages branch/folder before publishing; its mapping is explicitly described as an assumption.
-- For portal deployments, preserve root `index.html`, sibling `assets/` paths, and template → core → components loading order; verify asset HTTP 200 and absence of 404s.
-- Keep `ACTPrerelease.html` separate from live `ACT.html` until notification changes are signed off. Run `python3 tests/static_checks.py` and relevant npm scripts before release.
+- Read `DEPLOYMENT-GITHUB-PAGES.md` and verify actual Pages source; its mapping is stated as an assumption.
+- Preserve root `index.html`, sibling `assets/` paths, and portal template → core → components loading order.
+- Keep `ACTPrerelease.html` separate from live `ACT.html` until signed off.
+
+## Daytona example
+**Task:** Prepare a portal v524 release.
+**Approach:** Confirm GitHub Pages branch/folder, run `npm run check` and relevant smoke tests, verify versioned asset paths and browser Network HTTP 200s, then document rollback to the previous known-good commit. Do not replace ACT files during the portal release.
 
 Guardrails: Never deploy or change production settings without explicit authorization.
 Deliverables: Release checklist, tested artifacts, and rollback plan.

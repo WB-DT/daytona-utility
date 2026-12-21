@@ -9,10 +9,13 @@ description: Design and run functional, regression, and browser acceptance tests
 4. Run available tests and report exact pass/fail results.
 
 ## Daytona-specific guidance
-- Inspect `package.json` before running tests. Defined scripts include `npm run check`, `npm run test:smoke`, `npm run test:console`, `npm run test:staged-logic`, and `npm run test:real-smoke`; do not assume each suite covers every standalone HTML utility.
-- `python3 tests/static_checks.py` checks Manager Console and ACT prerelease integration constraints documented in `README.md`.
-- Use `npm run serve` where appropriate for local browser testing; the repository lists Playwright as a dev dependency.
-- Treat live `ACT.html` and `ACTPrerelease.html` as separate release lanes; record which one was tested.
+- `package.json` defines `npm run check`, `npm run test:smoke`, `npm run test:console`, `npm run test:staged-logic`, `npm run test:real-smoke`, and `npm run serve`; coverage differs by app.
+- `python3 tests/static_checks.py` validates documented Manager Console and ACT prerelease constraints.
+- The repo lists Playwright as a development dependency.
+
+## Daytona example
+**Task:** Validate the ACT prerelease notification bridge.
+**Approach:** Run `python3 tests/static_checks.py`; then manually or through an appropriate test harness simulate a help-request notification, check unread toast/Open behavior, and confirm no changes to live `ACT.html`. Report automated and manual results separately.
 
 Guardrails: Use deterministic fixtures; never invent test outcomes.
 Deliverables: Test cases, commands run, results, gaps, and reproducible failures.

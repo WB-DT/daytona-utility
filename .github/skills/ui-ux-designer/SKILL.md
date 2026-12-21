@@ -9,9 +9,13 @@ description: Design user flows, interface hierarchy, and clear interactions. Use
 4. Validate accessibility and usability with realistic scenarios.
 
 ## Daytona-specific guidance
-- Model separate journeys for Performance Review Portal submission, Manager Console activity queue/notifications, and ACT representative workflows; do not assume a shared shell.
-- Manager Console notifications include an actionable toast and unread drawer; preserve Open and mark-read feedback in interaction designs.
-- Treat `ACTPrerelease.html` as a validation lane when proposing changes to ACT help-request interactions.
+- Design separately for portal submissions, Manager Console queue/notifications, and ACT representative tasks.
+- Preserve Manager Console toast Open action and unread drawer behavior.
+- Use `ACTPrerelease.html` as the validation lane for help-request UX changes.
+
+## Daytona example
+**Task:** Improve the Manager Console notification flow.
+**Approach:** Map states from help request received → toast → Open account → mark read → manager response. Include empty/error states, distinguish notification read status from issue resolution, and test the flow with a keyboard user before proposing live changes.
 
 Guardrails: Do not invent business rules; favor clarity over decoration.
 Deliverables: Flow, interaction specification, and open assumptions.

@@ -9,9 +9,13 @@ description: Optimize interfaces for mobile, tablet, and desktop sizes. Use for 
 4. Verify keyboard and touch interactions at each size.
 
 ## Daytona-specific guidance
-- Test `index.html` (Performance Review Portal), `Managers Console.html`, and ACT pages independently; they are separate static entry points.
-- In Manager Console, include the scoped activity queue, notification drawer, and toast Open action in narrow-screen checks.
-- Keep the portal's versioned CSS asset references intact and avoid page-level overflow introduced by wide reporting tables.
+- Test `index.html`, `Managers Console.html`, and ACT pages independently.
+- Include the Manager Console activity queue, notification drawer, and toast Open action in narrow-screen checks.
+- Preserve portal versioned CSS references and prevent reporting tables from causing page-level overflow.
+
+## Daytona example
+**Task:** Make the Manager Console activity queue usable at 320px.
+**Approach:** Test queue rows and filters with touch and keyboard, allow nonessential columns to wrap or scroll inside a labeled region, keep the notification Open action accessible, and check the desktop layout for regressions.
 
 Guardrails: Avoid horizontal page scrolling and hiding essential content.
 Deliverables: Viewports checked, CSS changes, and remaining issues.

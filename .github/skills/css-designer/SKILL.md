@@ -9,9 +9,12 @@ description: Create consistent CSS themes, design tokens, layouts, and motion. U
 4. Check light/dark themes, reduced motion, and visual regressions.
 
 ## Daytona-specific guidance
-- Inspect `performance-review-portal.v524.css` and assets referenced by `index.html` before modifying portal styles; versioned CSS and asset paths are deployment-sensitive.
-- `Managers Console.html` is a separate static application with its own assets. Scope changes to the requested app rather than applying broad styles across unrelated HTML utilities.
-- Verify manager notification toast and drawer states if changing console layout.
+- Inspect `performance-review-portal.v524.css` and `index.html` asset references before changing portal styling.
+- Scope Manager Console styling to its separate static app and assets; verify notification toast and drawer states.
+
+## Daytona example
+**Task:** Fix a notification drawer that overflows on a narrow phone.
+**Approach:** Reproduce in `Managers Console.html` at 320px, locate its actual CSS selectors, constrain the drawer to the viewport without hiding unread actions, then retest keyboard focus and toast placement. Do not globally change the Performance Review Portal stylesheet.
 
 Guardrails: Avoid broad selector leakage and unnecessary !important declarations.
 Deliverables: Updated styles, responsive states checked, and known visual gaps.

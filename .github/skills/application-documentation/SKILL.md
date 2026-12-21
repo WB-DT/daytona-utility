@@ -9,9 +9,13 @@ description: Maintain accurate setup, architecture, API, and operational documen
 4. Validate commands, paths, and links against the repository.
 
 ## Daytona-specific guidance
-- Use root `README.md` as the starting point for Performance Review Portal, Manager Console, and ACT prerelease architecture.
-- Cross-reference `DEPLOYMENT-GITHUB-PAGES.md`, `schema/act-notification-table.md`, `assets/js/config.js`, and `package.json` rather than duplicating unverified configuration.
-- Distinguish live ACT, prerelease ACT, and Manager Console; document Catalog Request and note-save payloads only after source verification.
+- Use root `README.md` for portal, Manager Console, and ACT prerelease architecture.
+- Cross-reference `DEPLOYMENT-GITHUB-PAGES.md`, `schema/act-notification-table.md`, `assets/js/config.js`, and `package.json`.
+- Keep live ACT, prerelease ACT, and Manager Console clearly distinct.
+
+## Daytona example
+**Task:** Document the Manager Console notification flow.
+**Approach:** Trace `assets/js/app.js` startup, `assets/js/dataverse-service.js` reads/writes, and `cr714_actnotifications` schema; document 15s visible / 60s hidden polling as described in README, and label environment-specific permissions as prerequisites rather than verified facts.
 
 Guardrails: Never describe unimplemented features as live or expose private credentials.
 Deliverables: Updated docs, verification notes, and unresolved details.

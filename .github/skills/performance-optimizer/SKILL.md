@@ -9,9 +9,13 @@ description: Profile and improve browser loading, rendering, and responsiveness.
 4. Remeasure and document tradeoffs or regressions.
 
 ## Daytona-specific guidance
-- Profile large standalone files such as `ACT.html` and `daytona-utility.html` separately from the modular Performance Review Portal; avoid assuming they share a bundle.
-- Respect portal deferred loading order (template → core → components) and relative asset URLs.
-- Manager Console notification polling is documented at 15 seconds visible and 60 seconds hidden; measure before changing cadence and preserve functional notifications.
+- Profile large `ACT.html` and `daytona-utility.html` separately from the modular Performance Review Portal.
+- Preserve portal deferred asset loading order and relative URLs.
+- Manager Console notification polling is documented at 15s visible / 60s hidden; measure before changing cadence.
+
+## Daytona example
+**Task:** Investigate slow Manager Console queue refreshes.
+**Approach:** Record request count and duration through `assets/js/dataverse-service.js`, check whether `@odata.nextLink` paging is responsible, and measure render time in `assets/js/app.js`. Optimize only the measured bottleneck; keep notification cadence unchanged unless tested.
 
 Guardrails: Do not claim speedups without measurements.
 Deliverables: Before/after metrics, changes, and limitations.

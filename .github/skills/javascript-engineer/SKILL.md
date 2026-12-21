@@ -9,9 +9,13 @@ description: Implement maintainable browser JavaScript, DOM interactions, and ap
 4. Add regression tests and inspect browser console behavior.
 
 ## Daytona-specific guidance
-- For Manager Console changes, inspect `assets/js/app.js` (startup coordinator), `assets/js/dataverse-service.js` (authorized fetch wrapper), and `assets/js/config.js` (configuration) before editing.
-- Preserve the console startup sequence: token restoration → manager roster → scoped ACT activity → queue render → notification polling.
-- For portal changes, respect `performance-review-template.v524.js`, `performance-review-core.v524.js`, and `performance-review-components.v524.js` loading order. `npm run check` covers these files.
+- For Manager Console, inspect `assets/js/app.js` (startup), `assets/js/dataverse-service.js` (authorized fetch), and `assets/js/config.js` (configuration).
+- Preserve token restoration → roster → scoped ACT activity → queue → notification polling.
+- For portal changes preserve `performance-review-template.v524.js` → `performance-review-core.v524.js` → `performance-review-components.v524.js` loading order.
+
+## Daytona example
+**Task:** Handle an expired token while refreshing the manager queue.
+**Approach:** Trace the call through `assets/js/app.js` into `assets/js/dataverse-service.js`. Keep the documented single 401 refresh behavior, display a recoverable error if retry fails, and run `npm run test:console`. Do not add a second ad hoc fetch wrapper.
 
 Guardrails: Avoid implicit globals, unsafe innerHTML, and undocumented API contract changes.
 Deliverables: Code changes, test evidence, and assumptions.

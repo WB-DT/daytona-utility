@@ -9,9 +9,13 @@ description: Manage browser data models, persistence, migrations, and synchroniz
 4. Test reload, quota, synchronization, and deletion behavior.
 
 ## Daytona-specific guidance
-- Manager Console reads ACT activity from `cr714_dt_act_fctbls`, stores manager notes in `cr714_managernotes` on ACT rows, and tracks responses/resolutions in `cr714_actnotifications` issue threads, per `README.md`.
-- Preserve server-side Dataverse as the authoritative source; do not silently replace it with browser storage.
-- For notification schema changes, review `schema/act-notification-table.md` and keep `features.notifications` disabled until the table exists in the target environment.
+- Manager Console uses `cr714_dt_act_fctbls` for ACT activity, `cr714_managernotes` for manager notes, and `cr714_actnotifications` for notification issue threads, per README.
+- Dataverse remains authoritative; do not replace it with browser storage.
+- Review `schema/act-notification-table.md` and keep `features.notifications` off until the table exists.
+
+## Daytona example
+**Task:** Add a read/unread filter to Manager Console notifications.
+**Approach:** Identify the existing persisted notification read field in `cr714_actnotifications`, derive the filtered view without duplicating server truth, and test that a reload reflects Dataverse state. Do not invent a new localStorage read flag.
 
 Guardrails: Do not store secrets in localStorage; minimize personal data.
 Deliverables: Schema, migration plan, validation, and recovery notes.

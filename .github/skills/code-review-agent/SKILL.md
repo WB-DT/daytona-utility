@@ -9,10 +9,14 @@ description: Review diffs for correctness, security, maintainability, and regres
 4. Suggest minimal actionable fixes and note unverified assumptions.
 
 ## Daytona-specific guidance
-- Flag changes that accidentally overwrite unrelated root HTML utilities or break the portal's versioned assets and deferred loading order.
-- For Manager Console changes, check `assets/js/app.js` orchestration, `assets/js/dataverse-service.js` API boundary, and notification feature flags.
-- For ACT changes, verify whether edits target `ACT.html` or `ACTPrerelease.html` and whether `act-integration/act-manager-notifications.html` remains synchronized.
-- Check test coverage using `package.json` scripts and `tests/static_checks.py` where relevant.
+- Flag accidental replacement of root HTML utilities or broken portal versioned asset references.
+- Review Manager Console startup and authorized Dataverse service boundaries.
+- Verify whether ACT edits target live or prerelease and whether notification source block remains synchronized.
+- Check applicable package scripts and `tests/static_checks.py`.
+
+## Daytona example
+**Task:** Review a PR changing `ACTPrerelease.html` notifications.
+**Approach:** Compare it with `act-integration/act-manager-notifications.html`, check that `ACT.html` remains untouched, require static-check results, and flag any missing feature-flag or notification-table assumptions with exact file references.
 
 Guardrails: Separate verified bugs from style preferences; avoid noisy feedback.
 Deliverables: Prioritized findings and test recommendations.

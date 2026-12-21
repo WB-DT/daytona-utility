@@ -9,9 +9,13 @@ description: Design predictable UI state transitions and persistence boundaries.
 4. Test reload, concurrency, failures, and stale data.
 
 ## Daytona-specific guidance
-- In Manager Console, trace startup state through `assets/js/app.js`: token restoration, manager roster, scoped ACT activity, queue rendering, and polling.
-- Notifications use `cr714_actnotifications`; distinguish unread/read state, toast visibility, and issue-thread resolution from persisted Dataverse state.
-- Keep ACT prerelease polling behavior (20s visible / 90s hidden per README) separate from Manager Console polling (15s / 60s).
+- Manager Console startup state follows token restoration → manager roster → ACT activity → queue → polling.
+- `cr714_actnotifications` is authoritative for notifications; distinguish read state, toast visibility, and issue resolution.
+- ACT prerelease polls 20s visible / 90s hidden; Manager Console polls 15s / 60s.
+
+## Daytona example
+**Task:** Prevent duplicate notification toasts after tab visibility changes.
+**Approach:** Define notification identity and last-seen state from verified `cr714_actnotifications` fields, model transitions for visible/hidden polling, and test that an unread item remains in the drawer while duplicate toasts are suppressed. Do not fabricate a persisted status field.
 
 Guardrails: Avoid duplicated sources of truth and hidden mutations.
 Deliverables: State schema, transition tests, and edge cases.

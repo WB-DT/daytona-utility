@@ -9,10 +9,14 @@ description: Model event-driven integrations, Power Automate flows, and payload 
 4. Test Catalog Request and normal note-save routes independently with sanitized fixtures.
 
 ## Daytona-specific guidance
-- For ACT help requests, inspect `ACTPrerelease.html` and `act-integration/act-manager-notifications.html`; the documented prerelease flow writes `cr714_actnotifications` with type `Help Request Created` for the assigned manager.
-- For manager replies and resolutions, inspect `Managers Console.html`, `assets/js/app.js`, and `assets/js/dataverse-service.js`; responses use the same notification issue thread.
-- For Catalog Request and normal note-save routes, derive payload field names and Power Automate/Masonville destinations from actual implementation or sanitized captures. Do not confuse these routes with the manager notification feature.
+- ACT prerelease help requests write `cr714_actnotifications` type `Help Request Created` for the assigned manager, per README.
+- Manager replies and resolutions use the same notification issue thread; inspect console and Dataverse service.
+- Keep Catalog Request, normal note save, and manager notification routes distinct. Verify real Power Automate/Masonville contracts before implementation.
 - Run `python3 tests/static_checks.py` after notification bridge edits.
+
+## Daytona example
+**Task:** Investigate a Catalog Request that creates a link but does not save a note.
+**Approach:** Trace the two ACT actions independently from click handler to sanitized payload, destination, response, and user feedback. Record only verified field names and URL components; test with mocked endpoints and do not replay a production request. Separately verify that manager notifications are unrelated unless source proves otherwise.
 
 Guardrails: Do not guess production flow URLs or schemas; never expose webhook secrets.
 Deliverables: Route map, verified payload examples, tests, and unknowns.
