@@ -4730,55 +4730,10 @@ iframe[loading="lazy"]{content-visibility:auto}
         throw repOwnerLookupPermanentError(`No active Masonville user matched rep ${name}.`);
     };
 
-    // ACT 84: read-only reconciliation. Never turn an uncertain lookup into a create.
-    window.actMasonvilleSalesCallPages = async function(accountGuid, { maxPages = 100 } = {}) {
-        const guid = String(accountGuid || '').replace(/[{}]/g, '').trim();
-        if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(guid)) throw new Error('Valid account GUID required for sales-call reconciliation.');
-        const base = 'https://wbmasonco.crm.dynamics.com/api/data/v9.2';
-        // Confirmed in Masonville $metadata: mss_salescall inherits
-        // _regardingobjectid_value from activitypointer.
-        const select = 'activityid,mss_salescalltrigger,mss_salescalltriggerdetails,description,mss_dateofcall,createdon';
-        const filter = `_regardingobjectid_value eq ${guid}`;
-        let url = `${base}/mss_salescalls?$select=${select}&$filter=${encodeURIComponent(filter)}&$top=100`;
-        const rows = [], visited = new Set();
-        for (let page = 0; url && page < maxPages; page++) {
-            if (visited.has(url)) throw new Error('Masonville pagination cycle detected.');
-            visited.add(url);
-            const response = await window.actAuthorizedFetch(url, {}, 'https://wbmasonco.crm.dynamics.com/user_impersonation', false);
-            if (!response.ok) {
-                const body = (await response.text?.().catch(() => '') || '').slice(0, 500);
-                throw new Error(`Masonville reconciliation lookup failed: HTTP ${response.status}. ${body}`);
-            }
-            const data = await response.json();
-            if (!Array.isArray(data.value)) throw new Error('Invalid Masonville reconciliation response.');
-            rows.push(...data.value);
-            const next = data['@odata.nextLink'] || '';
-            if (next && !next.startsWith(base + '/')) throw new Error('Unexpected Masonville pagination host.');
-            url = next;
-        }
-        if (url) throw new Error('Masonville reconciliation page limit exceeded; creation blocked.');
-        return rows;
-    };
-    window.actMasonvilleExistingMatch = async function({ accountGuid, notesPayload, activityDate = '', catalogRequest = false }) {
-        const normalize = value => String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-        const target = normalize(notesPayload);
-        if (!target) throw new Error('Empty sales-call content cannot be reconciled safely.');
-        const rows = await window.actMasonvilleSalesCallPages(accountGuid);
-        const date = activityDate ? new Date(activityDate).getTime() : Date.now();
-        const windowMs = catalogRequest ? 10 * 60 * 1000 : 60 * 1000;
-        const matches = rows.filter(row => {
-            const content = normalize(row.mss_salescalltriggerdetails || row.description);
-            const rowTime = new Date(row.mss_dateofcall || row.createdon || '').getTime();
-            return content === target && Number.isFinite(rowTime) && Number.isFinite(date) && Math.abs(rowTime - date) <= windowMs;
-        });
-        if (matches.length > 1) throw new Error('Multiple existing Masonville sales calls match; manual reconciliation required.');
-        return matches[0] || null;
-    };
-
-    window.createMasonvilleSalesCallDirect = async function({ accountId, notesPayload, type = "ISLead", companyName = "", repOwnerName = "", activityDate = "", catalogRequest = false }) {
+    window.createMasonvilleSalesCallDirect = async function({ accountId, notesPayload, type = "ISReq", companyName = "", repOwnerName = "", activityDate = "" }) {
         const MASONVILLE_API_BASE = "https://wbmasonco.crm.dynamics.com/api/data/v9.2";
-        // Mirrors the existing Power Automate CreateRecord owner bind for MVGO Catalog ISLead records.
-        const MVGO_ISLead_OWNER_ID = "a7df50fb-7d16-e811-a953-000d3a34ecdb";
+        // Mirrors the existing Power Automate CreateRecord owner bind for MVGO Catalog ISREQ records.
+        const MVGO_ISREQ_OWNER_ID = "a7df50fb-7d16-e811-a953-000d3a34ecdb";
         const cleanGuid = (guid) => String(guid || "").replace(/[{}]/g, "").trim();
         const regardingGuid = cleanGuid(currentAccountGuid);
         const finalRepName = repOwnerName || currentUserRepName || (msalAccount && msalAccount.name) || "";
@@ -4791,9 +4746,9 @@ iframe[loading="lazy"]{content-visibility:auto}
         const subjectBase = `${companyName || ""}/${accountId || ""}`.replace(/^\//, "").replace(/\/$/, "");
 
         const requestedType = String(type || "").trim();
-        const isMvgoCatalogRequest = catalogRequest === true;
-        // ISLead is exclusive to MVGO Catalog. Every other direct route is ISLead.
-        const normalizedType = "ISLead";
+        const isMvgoCatalogRequest = /^ISReq$/i.test(requestedType);
+        // ISReq is exclusive to MVGO Catalog. Every other direct route is ISLead.
+        const normalizedType = isMvgoCatalogRequest ? "ISReq" : "ISLead";
         let resolvedOriginalOwnerId = "";
         if (!isMvgoCatalogRequest && finalRepName) {
             // Exact match, then hyphen/spacing-insensitive match. Temporary lookup failures
@@ -4818,23 +4773,13 @@ iframe[loading="lazy"]{content-visibility:auto}
         }
 
         if (isMvgoCatalogRequest) {
-            payload["ownerid_mss_salescall@odata.bind"] = `/systemusers(${MVGO_ISLead_OWNER_ID})`;
+            payload["ownerid_mss_salescall@odata.bind"] = `/systemusers(${MVGO_ISREQ_OWNER_ID})`;
         } else if (resolvedOriginalOwnerId) {
             payload["ownerid_mss_salescall@odata.bind"] = `/systemusers(${resolvedOriginalOwnerId})`;
         }
 
         if (regardingGuid) {
             payload["regardingobjectid_account_mss_salescall@odata.bind"] = `/accounts(${regardingGuid})`;
-        }
-
-        const existing = await window.actMasonvilleExistingMatch({
-            accountGuid: regardingGuid, notesPayload: finalNotes,
-            activityDate: requestedActivityDate || finalActivityDate, catalogRequest: isMvgoCatalogRequest
-        });
-        if (existing) {
-            const existingId = cleanGuid(existing.activityid || existing.mss_salescallid);
-            if (!existingId) throw new Error('Existing sales call lacks an activity GUID; creation blocked.');
-            return { activityId: existingId, record: existing, regardingGuid, existing: true };
         }
 
         const response = await window.actAuthorizedFetch(`${MASONVILLE_API_BASE}/mss_salescalls`, {
@@ -4873,7 +4818,7 @@ iframe[loading="lazy"]{content-visibility:auto}
             throw new Error("Masonville created the request, but no valid activity GUID was returned.");
         }
 
-        console.log("MVGO ISLead Dataverse draft created", activityId);
+        console.log("MVGO ISREQ Dataverse draft created", activityId);
         return {
             activityId,
             record: createdRecord,
@@ -5455,15 +5400,15 @@ iframe[loading="lazy"]{content-visibility:auto}
             console.warn(guidBlockedReason, window.getAccountGuidResolutionState());
         }
 
-        // ISLead remains a direct Dataverse operation and does not use the failing Flow endpoint.
-        if (originalTimes.catalogRequest === true) {
-            return await window.createMasonvilleSalesCallDirect({ accountId, notesPayload, type: "ISLead", companyName, repOwnerName, catalogRequest: true });
+        // ISReq remains a direct Dataverse operation and does not use the failing Flow endpoint.
+        if (normalizedType.toLowerCase() === "isreq") {
+            return await window.createMasonvilleSalesCallDirect({ accountId, notesPayload, type: "ISReq", companyName, repOwnerName });
         }
 
         let repOwnerGuid = "";
         let ownerPausedReason = "";
 
-        // Resolve the rep owner in Dynamics before queuing. MVGO Catalog Requests (ISLead) are
+        // Resolve the rep owner in Dynamics before queuing. MVGO Catalog Requests (ISReq) are
         // exempt and go to Matthew Rogers. Only a definitive no-match/multiple-match pauses the
         // item; a temporary lookup failure (network, 401, 5xx) leaves it queued for retry. This is
         // a silent push, so neither case interrupts the ACT save or shows the rep a message.
@@ -6454,13 +6399,6 @@ window.preloadTemplateImages = async function() {
         });
     }
 
-    // Correct known directory display-name formatting without changing login identity.
-    window.normalizeActRepDisplayName = function(value) {
-        const name = String(value || '').trim().replace(/\s+/g, ' ');
-        if (/^Reggie\s+Costa\s*Scott$/i.test(name)) return 'Reggie Costa Scott';
-        return name;
-    };
-
     window.login = async function() {
         const errorEl = document.getElementById('login-error');
         try {
@@ -6475,7 +6413,7 @@ window.preloadTemplateImages = async function() {
             const account = window.activateActAccount(resp.account);
             if (!account) throw new Error('A valid W.B. Mason work account was not selected.');
             window.markActFreshLoginToday();
-            currentUserRepName = window.normalizeActRepDisplayName(account.name || account.username || '');
+            currentUserRepName = account.name || account.username || '';
             await window.initializeApp();
         } catch (e) {
             console.error(e);
@@ -7269,7 +7207,7 @@ allRaw.forEach(r => {
       window.showToast("Saved!", "success");
 
       // Masonville requires ISLead for every standard ACT timeline entry.
-      // ISLead is reserved exclusively for the MVGO Catalog direct-create path.
+      // ISReq is reserved exclusively for the MVGO Catalog direct-create path.
       const masonvilleType = "ISLead";
 
       // Send a descriptive timeline entry while preserving the record's existing Action value.
@@ -8415,7 +8353,7 @@ const selectedTemplate = document.getElementById('email-template-dropdown')?.val
             }, 'login');
             const selected = window.activateActAccount(result?.account);
             if (!selected) throw Object.assign(new Error('A valid W.B. Mason work account was not selected.'), { errorCode: 'invalid_act_account' });
-            currentUserRepName = window.normalizeActRepDisplayName(selected.name || selected.username || '');
+            currentUserRepName = selected.name || selected.username || '';
             window.markActFreshLoginToday();
             sessionStorage.removeItem(ACT_SESSION_REFRESH_KEY);
             window.recordActAuthDiagnostic('reconnect_completed');
@@ -10089,8 +10027,7 @@ window.populateForm = function(rec) {
             const createResult = await window.createMasonvilleSalesCallDirect({
                 accountId: currentRecordId,
                 notesPayload: details,
-                type: 'ISLead',
-                catalogRequest: true,
+                type: 'ISReq',
                 companyName: currentSelectedRecord?.cr714_company || '',
                 repOwnerName: currentUserRepName || (msalAccount && msalAccount.name) || ''
             });
@@ -10461,7 +10398,7 @@ window.openDieselSurchargeScript = function() {
 
     window.promptAdminLogin = function() { document.getElementById('admin-modal').classList.remove('hidden'); document.getElementById('admin-modal').style.display='flex'; }
     window.checkAdminPassword = function() { const pwd = document.getElementById('admin-password').value; if(pwd === 'admin' || pwd === 'daytona') { document.getElementById('admin-step-1').classList.add('hidden'); document.getElementById('admin-step-2').classList.remove('hidden'); setTimeout(() => document.getElementById('override-rep-name')?.focus(), 0); } else { window.showToast("Incorrect Password", "error"); document.getElementById('admin-password').value = ''; } }
-    window.confirmAdminOverride = function() { const newRep = document.getElementById('override-rep-name').value; if(!newRep) { window.showToast("Please enter a Rep Name", "error"); return; } currentUserRepName = window.normalizeActRepDisplayName(newRep); window.showToast("Override active", "success"); window.loadRecords(); document.getElementById('admin-modal').style.display='none'; }
+    window.confirmAdminOverride = function() { const newRep = document.getElementById('override-rep-name').value; if(!newRep) { window.showToast("Please enter a Rep Name", "error"); return; } currentUserRepName = newRep; window.showToast("Override active", "success"); window.loadRecords(); document.getElementById('admin-modal').style.display='none'; }
     
     window.openSignatureModal = function() {
         document.getElementById('signature-modal').classList.remove('hidden');
@@ -10877,7 +10814,7 @@ window.openDieselSurchargeScript = function() {
                 ? (resp?.account ? window.activateActAccount(resp.account) : window.resolveActAccount())
                 : null;
             if (account) {
-                currentUserRepName = window.normalizeActRepDisplayName(account.name || account.username || '');
+                currentUserRepName = account.name || account.username || '';
                 await window.initializeApp();
             } else {
                 if (!freshToday) await window.clearActAuthentication('daily-startup');
@@ -12447,7 +12384,7 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px color-mix(in srgb,v
 <h3 class="text-xs font-bold uppercase text-muted mb-3 border-b pb-2" style="border-color: var(--border-color);">2. Category Opportunities</h3>
 <div class="grid grid-cols-2 gap-4 text-sm font-medium">
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-water" name="mvgo_cat_water" type="checkbox" value="Water" aria-label="Mvgo Cat Water"> Water</label>
-<label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors" style="display:none !important;" aria-hidden="true"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-jan" name="mvgo_cat_jan" type="checkbox" value="Janitorial" aria-label="Mvgo Cat Jan" disabled> Janitorial</label>
+<label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-jan" name="mvgo_cat_jan" type="checkbox" value="Janitorial" aria-label="Mvgo Cat Jan"> Janitorial</label>
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-hosp" name="mvgo_cat_hosp" type="checkbox" value="Hospitality" aria-label="Mvgo Cat Hosp"> Hospitality</label>
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-food" name="mvgo_cat_food" type="checkbox" value="Food" aria-label="Mvgo Cat Food"> Food</label>
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-break" name="mvgo_cat_break" type="checkbox" value="Breakroom" aria-label="Mvgo Cat Break"> Breakroom</label>
@@ -12455,7 +12392,7 @@ input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px color-mix(in srgb,v
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-furn" name="mvgo_cat_furn" type="checkbox" value="Furniture" aria-label="Mvgo Cat Furn"> Furniture</label>
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-office" name="mvgo_cat_office" type="checkbox" value="Office" aria-label="Mvgo Cat Office"> Office</label>
 <label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-auto" name="mvgo_cat_auto" type="checkbox" value="Auto" aria-label="Mvgo Cat Auto"> Auto</label>
-<label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors" style="grid-column:1 / -1; width:calc(50% - .5rem); justify-self:center;"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-print" name="mvgo_cat_print" type="checkbox" value="Print" aria-label="Mvgo Cat Print"> Print</label>
+<label class="flex items-center gap-2 cursor-pointer hover:text-primary transition-colors"><input class="w-4 h-4 cursor-pointer" id="mvgo-cat-print" name="mvgo_cat_print" type="checkbox" value="Print" aria-label="Mvgo Cat Print"> Print</label>
 </div>
 </div>
 </div>
@@ -14059,7 +13996,7 @@ function noteExists(note,noteDate,masonvilleRows){
     let n=canonicalNote(note);
     if(!n)return true;
     return masonvilleRows.some(x=>noteContentMatches(note,x.b))
-}const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),cut=()=>{let d=new Date();d.setMonth(d.getMonth()-6);return d.toISOString()},dt=v=>{let d=new Date(v);return isNaN(d)?'Date unavailable':d.toLocaleString()},txt=v=>{let html=String(v||'').replace(/<!--[\s\S]*?-->/g,' ').replace(/<(style|script|head|meta|link)[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])\s*\/?>/gi,'\n');let d=document.createElement('div');d.innerHTML=html;let text=(d.textContent||d.innerText||'').replace(/@font-face[\s\S]*?(?=(?:From:|Sent:|To:|Subject:|Thank|Hello|Hi|Good|$))/gi,' ').replace(/(?:p|li|div)\.Mso\w*[\s\S]*?(?=(?:From:|Sent:|To:|Subject:|Thank|Hello|Hi|Good|$))/gi,' ').replace(/CGBANNERINDICATOR/gi,' ').replace(/\u00a0/g,' ').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/[ \t]{2,}/g,' ').trim();return text},get=async(u,r)=>{let scope=String(r||'').replace(/\/+$/,'')+'/user_impersonation',x=await window.actAuthorizedFetch(u,{headers:{Accept:'application/json',Prefer:'odata.include-annotations="OData.Community.Display.V1.FormattedValue"'}},scope,false);if(!x.ok)throw Error(x.status+' '+x.statusText);return x.json()};async function d365(){let g=String((typeof currentAccountGuid!=='undefined'&&currentAccountGuid)||'').replace(/[{}]/g,'').trim();if(!g){let a=await window.fetchD365Account?.(acct());g=String(a?.accountid||'').replace(/[{}]/g,'')}if(!g)return[];let q=D+'/accounts('+g+')/Account_ActivityPointers?$select=activityid,activitytypecode,subject,description,createdon,modifiedon,actualstart,scheduledstart,_ownerid_value&$filter='+encodeURIComponent('createdon ge '+cut())+'&$orderby=createdon desc&$top=250',x=await get(q,'https://wbmasonco.crm.dynamics.com/');return(x.value||[]).map(r=>({s:'Masonville',ds:'Masonville Timeline',t:r['activitytypecode@OData.Community.Display.V1.FormattedValue']||r.activitytypecode||'Activity',h:r.subject||'',b:txt(r.description||r.subject),d:r.actualstart||r.scheduledstart||r.createdon||r.modifiedon,o:r['_ownerid_value@OData.Community.Display.V1.FormattedValue']||'',id:String(r.activityid||'').replace(/[{}]/g,''),rawType:String(r.activitytypecode||''),isCatalog:/\bISLead\b|MVGO\s+Catalog/i.test(String(r.subject||'')+' '+String(r.description||''))}))}async function act(accountOverride=''){let a=String(accountOverride||acct()).trim().replace(/'/g,"''"),types=['Save','Note','Notes','General Note','Manager Note','Email','Email Sent','MVGOReq','MVGO Request','MVGO Requests','Logistics Request','Logistics Requests','LogisticsReq'],f="cr714_accountnumber eq '"+a+"' and cr714_activitydate ge "+cut()+" and ("+types.map(v=>"cr714_activitytype eq '"+v+"'").join(' or ')+')',sel='cr714_dt_act_fctblid,cr714_activitydate,cr714_notedate,cr714_activitytype,cr714_notetext,cr714_notetextraw,cr714_emailsubject,cr714_emailbody,cr714_sourcetype,cr714_sourcetable,cr714_repfromnote,cr714_accountnumber',x=await get(A+'/'+E+'?$select='+sel+'&$filter='+encodeURIComponent(f)+'&$orderby=cr714_activitydate desc&$top=300','https://org23279050.crm.dynamics.com/');return(x.value||[]).map(r=>{let e=/email/i.test(r.cr714_activitytype||''),m=/mvgo/i.test(r.cr714_activitytype||'');let ds=r.cr714_sourcetype||r.cr714_sourcetable||'ACT Fact Table',logistics=/logistics/i.test(String(ds)+' '+String(r.cr714_activitytype||''));return{s:logistics?'Masonville':'ACT Fact Table',ds:logistics?'Logistics Requests':ds,t:r.cr714_activitytype||'Note',h:logistics?'Logistics Request':(e?(r.cr714_emailsubject||'Email'):(m?'MVGO Request':'ACT Note')),b:txt(e?(r.cr714_emailbody||r.cr714_notetext):(r.cr714_notetext||r.cr714_notetextraw)),d:r.cr714_activitydate||r.cr714_notedate,o:'',originalRepName:String(r.cr714_repfromnote||'').trim(),accountId:String(r.cr714_accountnumber||a).trim(),logistics,factId:String(r.cr714_dt_act_fctblid||'').replace(/[{}]/g,'')}})}function noteAssignedOwner(){return String((typeof currentUserRepName!=='undefined'&&currentUserRepName)||(typeof msalAccount!=='undefined'&&msalAccount&&msalAccount.name)||'Current rep').trim()||'Current rep'}function originalRepFromNote(x){let explicit=String(x?.originalRepName||x?.repName||x?.ownerName||'').trim();if(explicit)return explicit;let raw=txt(x?.b||'');let match=raw.match(/^\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){1,2})\s*:\s*(?=\S)/);return match?match[1].trim():''}function wrongMatthewOwner(x){return x&&x.s==='Masonville'&&/matt(?:hew)?\s+rogers/i.test(String(x.o||''))&&!x.isCatalog&&!!x.id}async function resolveCurrentRepOwner(){let email=String((typeof msalAccount!=='undefined'&&msalAccount&&msalAccount.username)||'').trim();if(!email)throw new Error('The logged-in rep email is unavailable. Sign in again and retry.');let token=await window.getToken('https://wbmasonco.crm.dynamics.com/user_impersonation',true),safe=email.toLowerCase().replace(/'/g,"''"),u=await fetch(D+'/systemusers?$select=systemuserid,fullname&$filter='+encodeURIComponent("internalemailaddress eq '"+safe+"' and isdisabled eq false"),{headers:{'X-ACT-Scope':scope,Accept:'application/json','OData-Version':'4.0'}});if(!u.ok)throw new Error('Rep owner lookup failed: '+u.status);let user=(await u.json()).value?.[0];if(!user?.systemuserid)throw new Error('No active Masonville user was found for '+email+'.');return{token,user}}async function patchNoteOwner(id,resolved){let r=await fetch(D+'/mss_salescalls('+id+')',{method:'PATCH',headers:{Authorization:'Bearer '+resolved.token,'Content-Type':'application/json',Accept:'application/json','OData-Version':'4.0','If-Match':'*'},body:JSON.stringify({'ownerid_mss_salescall@odata.bind':'/systemusers('+String(resolved.user.systemuserid).replace(/[{}]/g,'')+')'})});if(!r.ok)throw new Error('Owner correction failed: '+r.status+' '+await r.text().catch(()=>''));return resolved.user.fullname||noteAssignedOwner()}async function bulkCorrectOwners(button){let rows=currentOwnerCorrectionRows.slice();if(!rows.length)return;if(!confirm('Correct '+rows.length+' non-MVGO Masonville note owner'+(rows.length===1?'':'s')+' from Matthew Rogers to '+noteAssignedOwner()+'?'))return;button.disabled=true;let status=button.parentElement.querySelector('.tlbulkstatus'),resolved=await resolveCurrentRepOwner(),ok=0,failed=[];for(let i=0;i<rows.length;i++){status.textContent='Correcting '+(i+1)+' of '+rows.length+'...';try{await patchNoteOwner(rows[i].id,resolved);ok++}catch(error){failed.push({id:rows[i].id,message:error?.message||String(error)})}}status.textContent=failed.length?ok+' corrected, '+failed.length+' failed':ok+' corrected';if(failed.length)console.warn('Bulk Masonville owner correction failures',failed);await load(true)}async function correctOwner(x){let resolved=await resolveCurrentRepOwner();return patchNoteOwner(x.id,resolved)}function cardDateParts(value){let parsed=value?new Date(value):null;if(!parsed||Number.isNaN(parsed.getTime()))return{day:'Unknown date',time:''};return{day:parsed.toLocaleDateString(undefined,{weekday:'short',month:'long',day:'numeric',year:'numeric'}),time:parsed.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}}function card(x){let originalRepName=originalRepFromNote(x)||noteAssignedOwner(),completed=isMissingNoteCompleted(x),c=(x.logistics?' logistics':(/email/i.test(x.t)?' email':/mvgo/i.test(x.t)?' mvgo':''))+(completed?' tl-completed':''),when=cardDateParts(x.d);let send=completed?'<div class="tlmissing"><span class="tlassigned"><i class="fas fa-user-check"></i>Assigned to: '+esc(originalRepName)+'</span><span class="tlcomplete" role="status" aria-label="Completed and sent to Masonville"><i class="fas fa-circle-check"></i>Completed</span></div>':'';let fix=wrongMatthewOwner(x)?'<div class="tlmissing"><span class="tlassigned"><i class="fas fa-triangle-exclamation"></i>Incorrect owner: '+esc(x.o)+'</span><button type="button" class="tlcorrectowner" data-correct-note-owner="'+esc(x.id)+'"><i class="fas fa-user-pen mr-1"></i>Assign to '+esc(noteAssignedOwner())+'</button></div>':'';return '<article class="history-note-card tlcard '+(x.s==='Masonville'?'d365':'actfact')+c+'" data-source="'+esc(x.s)+'"><span class="tlrail"></span><div><div class="tlmeta"><span class="tlsrc">'+esc(x.s)+'</span><span class="tldataset">'+esc(x.ds||x.s)+'</span><span class="tltype">'+esc(x.t)+'</span></div><div class="tlcarddate">'+(x.o?'<strong class="tlcardrep"><i class="fas fa-user" aria-hidden="true"></i>'+esc(x.o)+'</strong>':'')+'<strong class="tlcardday"><i class="far fa-calendar" aria-hidden="true"></i>'+esc(when.day)+'</strong>'+(when.time?'<strong class="tlcardtime">'+esc(when.time)+'</strong>':'')+'</div><div class="tlsub">'+esc(x.h||x.t||'Note')+'</div><div class="tlbody">'+esc(x.b||'').replace(/\n/g,'<br>')+'</div>'+send+fix+'</div></article>'}function sec(n,sub,a,p){let eligible=p?a.filter(wrongMatthewOwner):[];if(p)currentOwnerCorrectionRows=eligible;let tools=p&&eligible.length?'<div class="tlbulkwrap"><span class="tlbulkstatus"></span><button type="button" class="tlbulkowner" data-bulk-correct-owners><i class="fas fa-users-gear mr-1"></i>Bulk correct owners ('+eligible.length+')</button><span class="tlcount">'+a.length+'</span></div>':'<span class="tlcount">'+a.length+'</span>';return'<section class="tlsec"><div class="tlhead"><div><b>'+(p?'★ ':'')+n+'</b><small>'+sub+'</small></div>'+tools+'</div><div class="tllist">'+(a.length?a.map(card).join(''):'<div class="tlempty">No matching activity in the last six months.</div>')+'</div></section>'}function cohesiveSec(a){let rows=(a||[]).filter(Boolean).sort((x,y)=>new Date(y.d||0)-new Date(x.d||0));let body=rows.length?'<div class="tllist tlflatlist">'+rows.map(card).join('')+'</div>':'<div class="tlempty">No matching activity in the last six months.</div>';return '<section class="tlsec tlsec-cohesive"><button type="button" class="tlhead tlsectiontoggle" aria-expanded="true"><div><b>Unified Account Timeline</b><small>Masonville, Logistics, and previous ACT notes merged chronologically by date</small></div><span class="tlheadright"><span class="tlcount">'+rows.length+'</span><i class="fas fa-chevron-up" aria-hidden="true"></i></span></button><div class="tlcohesive tlcohesive-flat">'+body+'</div></section>'}
+}const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),cut=()=>{let d=new Date();d.setMonth(d.getMonth()-6);return d.toISOString()},dt=v=>{let d=new Date(v);return isNaN(d)?'Date unavailable':d.toLocaleString()},txt=v=>{let html=String(v||'').replace(/<!--[\s\S]*?-->/g,' ').replace(/<(style|script|head|meta|link)[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])\s*\/?>/gi,'\n');let d=document.createElement('div');d.innerHTML=html;let text=(d.textContent||d.innerText||'').replace(/@font-face[\s\S]*?(?=(?:From:|Sent:|To:|Subject:|Thank|Hello|Hi|Good|$))/gi,' ').replace(/(?:p|li|div)\.Mso\w*[\s\S]*?(?=(?:From:|Sent:|To:|Subject:|Thank|Hello|Hi|Good|$))/gi,' ').replace(/CGBANNERINDICATOR/gi,' ').replace(/\u00a0/g,' ').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/[ \t]{2,}/g,' ').trim();return text},get=async(u,r)=>{let scope=String(r||'').replace(/\/+$/,'')+'/user_impersonation',x=await window.actAuthorizedFetch(u,{headers:{Accept:'application/json',Prefer:'odata.include-annotations="OData.Community.Display.V1.FormattedValue"'}},scope,false);if(!x.ok)throw Error(x.status+' '+x.statusText);return x.json()};async function d365(){let g=String((typeof currentAccountGuid!=='undefined'&&currentAccountGuid)||'').replace(/[{}]/g,'').trim();if(!g){let a=await window.fetchD365Account?.(acct());g=String(a?.accountid||'').replace(/[{}]/g,'')}if(!g)return[];let q=D+'/accounts('+g+')/Account_ActivityPointers?$select=activityid,activitytypecode,subject,description,createdon,modifiedon,actualstart,scheduledstart,_ownerid_value&$filter='+encodeURIComponent('createdon ge '+cut())+'&$orderby=createdon desc&$top=250',x=await get(q,'https://wbmasonco.crm.dynamics.com/');return(x.value||[]).map(r=>({s:'Masonville',ds:'Masonville Timeline',t:r['activitytypecode@OData.Community.Display.V1.FormattedValue']||r.activitytypecode||'Activity',h:r.subject||'',b:txt(r.description||r.subject),d:r.actualstart||r.scheduledstart||r.createdon||r.modifiedon,o:r['_ownerid_value@OData.Community.Display.V1.FormattedValue']||'',id:String(r.activityid||'').replace(/[{}]/g,''),rawType:String(r.activitytypecode||''),isCatalog:/\bISReq\b|MVGO\s+Catalog/i.test(String(r.subject||'')+' '+String(r.description||''))}))}async function act(accountOverride=''){let a=String(accountOverride||acct()).trim().replace(/'/g,"''"),types=['Save','Note','Notes','General Note','Manager Note','Email','Email Sent','MVGOReq','MVGO Request','MVGO Requests','Logistics Request','Logistics Requests','LogisticsReq'],f="cr714_accountnumber eq '"+a+"' and cr714_activitydate ge "+cut()+" and ("+types.map(v=>"cr714_activitytype eq '"+v+"'").join(' or ')+')',sel='cr714_dt_act_fctblid,cr714_activitydate,cr714_notedate,cr714_activitytype,cr714_notetext,cr714_notetextraw,cr714_emailsubject,cr714_emailbody,cr714_sourcetype,cr714_sourcetable,cr714_repfromnote,cr714_accountnumber',x=await get(A+'/'+E+'?$select='+sel+'&$filter='+encodeURIComponent(f)+'&$orderby=cr714_activitydate desc&$top=300','https://org23279050.crm.dynamics.com/');return(x.value||[]).map(r=>{let e=/email/i.test(r.cr714_activitytype||''),m=/mvgo/i.test(r.cr714_activitytype||'');let ds=r.cr714_sourcetype||r.cr714_sourcetable||'ACT Fact Table',logistics=/logistics/i.test(String(ds)+' '+String(r.cr714_activitytype||''));return{s:logistics?'Masonville':'ACT Fact Table',ds:logistics?'Logistics Requests':ds,t:r.cr714_activitytype||'Note',h:logistics?'Logistics Request':(e?(r.cr714_emailsubject||'Email'):(m?'MVGO Request':'ACT Note')),b:txt(e?(r.cr714_emailbody||r.cr714_notetext):(r.cr714_notetext||r.cr714_notetextraw)),d:r.cr714_activitydate||r.cr714_notedate,o:'',originalRepName:String(r.cr714_repfromnote||'').trim(),accountId:String(r.cr714_accountnumber||a).trim(),logistics,factId:String(r.cr714_dt_act_fctblid||'').replace(/[{}]/g,'')}})}function noteAssignedOwner(){return String((typeof currentUserRepName!=='undefined'&&currentUserRepName)||(typeof msalAccount!=='undefined'&&msalAccount&&msalAccount.name)||'Current rep').trim()||'Current rep'}function originalRepFromNote(x){let explicit=String(x?.originalRepName||x?.repName||x?.ownerName||'').trim();if(explicit)return explicit;let raw=txt(x?.b||'');let match=raw.match(/^\s*([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){1,2})\s*:\s*(?=\S)/);return match?match[1].trim():''}function wrongMatthewOwner(x){return x&&x.s==='Masonville'&&/matt(?:hew)?\s+rogers/i.test(String(x.o||''))&&!x.isCatalog&&!!x.id}async function resolveCurrentRepOwner(){let email=String((typeof msalAccount!=='undefined'&&msalAccount&&msalAccount.username)||'').trim();if(!email)throw new Error('The logged-in rep email is unavailable. Sign in again and retry.');let token=await window.getToken('https://wbmasonco.crm.dynamics.com/user_impersonation',true),safe=email.toLowerCase().replace(/'/g,"''"),u=await fetch(D+'/systemusers?$select=systemuserid,fullname&$filter='+encodeURIComponent("internalemailaddress eq '"+safe+"' and isdisabled eq false"),{headers:{'X-ACT-Scope':scope,Accept:'application/json','OData-Version':'4.0'}});if(!u.ok)throw new Error('Rep owner lookup failed: '+u.status);let user=(await u.json()).value?.[0];if(!user?.systemuserid)throw new Error('No active Masonville user was found for '+email+'.');return{token,user}}async function patchNoteOwner(id,resolved){let r=await fetch(D+'/mss_salescalls('+id+')',{method:'PATCH',headers:{Authorization:'Bearer '+resolved.token,'Content-Type':'application/json',Accept:'application/json','OData-Version':'4.0','If-Match':'*'},body:JSON.stringify({'ownerid_mss_salescall@odata.bind':'/systemusers('+String(resolved.user.systemuserid).replace(/[{}]/g,'')+')'})});if(!r.ok)throw new Error('Owner correction failed: '+r.status+' '+await r.text().catch(()=>''));return resolved.user.fullname||noteAssignedOwner()}async function bulkCorrectOwners(button){let rows=currentOwnerCorrectionRows.slice();if(!rows.length)return;if(!confirm('Correct '+rows.length+' non-MVGO Masonville note owner'+(rows.length===1?'':'s')+' from Matthew Rogers to '+noteAssignedOwner()+'?'))return;button.disabled=true;let status=button.parentElement.querySelector('.tlbulkstatus'),resolved=await resolveCurrentRepOwner(),ok=0,failed=[];for(let i=0;i<rows.length;i++){status.textContent='Correcting '+(i+1)+' of '+rows.length+'...';try{await patchNoteOwner(rows[i].id,resolved);ok++}catch(error){failed.push({id:rows[i].id,message:error?.message||String(error)})}}status.textContent=failed.length?ok+' corrected, '+failed.length+' failed':ok+' corrected';if(failed.length)console.warn('Bulk Masonville owner correction failures',failed);await load(true)}async function correctOwner(x){let resolved=await resolveCurrentRepOwner();return patchNoteOwner(x.id,resolved)}function cardDateParts(value){let parsed=value?new Date(value):null;if(!parsed||Number.isNaN(parsed.getTime()))return{day:'Unknown date',time:''};return{day:parsed.toLocaleDateString(undefined,{weekday:'short',month:'long',day:'numeric',year:'numeric'}),time:parsed.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}}function card(x){let originalRepName=originalRepFromNote(x)||noteAssignedOwner(),completed=isMissingNoteCompleted(x),c=(x.logistics?' logistics':(/email/i.test(x.t)?' email':/mvgo/i.test(x.t)?' mvgo':''))+(completed?' tl-completed':''),when=cardDateParts(x.d);let send=completed?'<div class="tlmissing"><span class="tlassigned"><i class="fas fa-user-check"></i>Assigned to: '+esc(originalRepName)+'</span><span class="tlcomplete" role="status" aria-label="Completed and sent to Masonville"><i class="fas fa-circle-check"></i>Completed</span></div>':'';let fix=wrongMatthewOwner(x)?'<div class="tlmissing"><span class="tlassigned"><i class="fas fa-triangle-exclamation"></i>Incorrect owner: '+esc(x.o)+'</span><button type="button" class="tlcorrectowner" data-correct-note-owner="'+esc(x.id)+'"><i class="fas fa-user-pen mr-1"></i>Assign to '+esc(noteAssignedOwner())+'</button></div>':'';return '<article class="history-note-card tlcard '+(x.s==='Masonville'?'d365':'actfact')+c+'" data-source="'+esc(x.s)+'"><span class="tlrail"></span><div><div class="tlmeta"><span class="tlsrc">'+esc(x.s)+'</span><span class="tldataset">'+esc(x.ds||x.s)+'</span><span class="tltype">'+esc(x.t)+'</span></div><div class="tlcarddate">'+(x.o?'<strong class="tlcardrep"><i class="fas fa-user" aria-hidden="true"></i>'+esc(x.o)+'</strong>':'')+'<strong class="tlcardday"><i class="far fa-calendar" aria-hidden="true"></i>'+esc(when.day)+'</strong>'+(when.time?'<strong class="tlcardtime">'+esc(when.time)+'</strong>':'')+'</div><div class="tlsub">'+esc(x.h||x.t||'Note')+'</div><div class="tlbody">'+esc(x.b||'').replace(/\n/g,'<br>')+'</div>'+send+fix+'</div></article>'}function sec(n,sub,a,p){let eligible=p?a.filter(wrongMatthewOwner):[];if(p)currentOwnerCorrectionRows=eligible;let tools=p&&eligible.length?'<div class="tlbulkwrap"><span class="tlbulkstatus"></span><button type="button" class="tlbulkowner" data-bulk-correct-owners><i class="fas fa-users-gear mr-1"></i>Bulk correct owners ('+eligible.length+')</button><span class="tlcount">'+a.length+'</span></div>':'<span class="tlcount">'+a.length+'</span>';return'<section class="tlsec"><div class="tlhead"><div><b>'+(p?'★ ':'')+n+'</b><small>'+sub+'</small></div>'+tools+'</div><div class="tllist">'+(a.length?a.map(card).join(''):'<div class="tlempty">No matching activity in the last six months.</div>')+'</div></section>'}function cohesiveSec(a){let rows=(a||[]).filter(Boolean).sort((x,y)=>new Date(y.d||0)-new Date(x.d||0));let body=rows.length?'<div class="tllist tlflatlist">'+rows.map(card).join('')+'</div>':'<div class="tlempty">No matching activity in the last six months.</div>';return '<section class="tlsec tlsec-cohesive"><button type="button" class="tlhead tlsectiontoggle" aria-expanded="true"><div><b>Unified Account Timeline</b><small>Masonville, Logistics, and previous ACT notes merged chronologically by date</small></div><span class="tlheadright"><span class="tlcount">'+rows.length+'</span><i class="fas fa-chevron-up" aria-hidden="true"></i></span></button><div class="tlcohesive tlcohesive-flat">'+body+'</div></section>'}
 function pop(){let s=$('qb-notes-preview'),d=$('ar-history-feed');if(s&&d){let top=d.scrollTop,left=d.scrollLeft;d.innerHTML=s.innerHTML;requestAnimationFrame(()=>{d.scrollTop=top;d.scrollLeft=left})}clean()}function clean(){document.querySelectorAll('[data-ar-tab="sales"],[data-ar-go="sales"],[data-ar-view="sales"]').forEach(e=>e.remove());let opts='<option value="">All timeline sources</option><option value="D365">D365 Timeline</option><option value="ACT Fact Table">ACT Fact Table</option>',h=$('history-source-filter');if(h&&h.dataset.timelineV49!=='1'){h.innerHTML=opts;h.dataset.timelineV49='1'}let a=$('ar-source');if(a&&a.dataset.timelineV49!=='1'){a.innerHTML=opts;a.dataset.timelineV49='1'}}function directLogistics(freshRows){let rec=(typeof currentSelectedRecord!=='undefined'&&currentSelectedRecord)||window.currentSelectedRecord||{},rows=Array.isArray(freshRows)?freshRows:(Array.isArray(rec.logisticsData)?rec.logisticsData:[]);return rows.map(r=>{let order=String(r.cr714_salesordernumber||'').trim(),issue=r.cr714_issue||r.cr714_briefsummaryissue||r.cr714_description||r.cr714_reasonforissue||'',notes=r.cr714_logisticsnotes||r.cr714_issueupdates||r.cr714_linkednotesincsw||r.cr714_receivedemailfromwarehousenotes||r.cr714_receivedtextfromdrivernotes||'',status=r['cr714_disposition@OData.Community.Display.V1.FormattedValue']||r.cr714_disposition||r.statuscodename||'',body=[order?'Sales Order: '+order:'',issue?'Issue: '+txt(issue):'',notes?'Notes: '+txt(notes):'',status?'Status: '+status:''].filter(Boolean).join('\n');return{s:'D365',ds:'Logistics Requests',t:'Logistics Request',h:order?'Logistics Request · '+order:'Logistics Request',b:body||'Logistics request',d:r.cr714_starttime||r.createdon||r.cr714_completiontime||r.modifiedon,o:r.cr714_logisticsowner||r.cr714_rep||r.createdbyname||'Logistics Team',logistics:true}})}
 async function automaticallyPushMissingNotes(){
     const accountId=acct();
@@ -14074,10 +14011,10 @@ async function automaticallyPushMissingNotes(){
         if(!sendId||automaticMasonvilleSends.has(sendId))continue;
         automaticMasonvilleSends.add(sendId);
         try{
-            const isMvgoCatalog=/\bMVGO\s*Catalog\b/i.test(String(row.t||'')+' '+String(row.h||'')+' '+String(row.ds||''));
+            const isMvgoCatalog=/\b(?:MVGO\s*Catalog|ISReq)\b/i.test(String(row.t||'')+' '+String(row.h||'')+' '+String(row.ds||''));
             const originalRepName=originalRepFromNote(row);
             if(!isMvgoCatalog&&!originalRepName)throw new Error('Original rep could not be identified; note was not synced.');
-            await window.createMasonvilleSalesCallDirect({accountId,notesPayload:row.b,type:isMvgoCatalog?'ISLead':'Note',catalogRequest:isMvgoCatalog,repOwnerName:originalRepName,activityDate:row.d});
+            await window.createMasonvilleSalesCallDirect({accountId,notesPayload:row.b,type:isMvgoCatalog?'ISReq':'Note',repOwnerName:originalRepName,activityDate:row.d});
             rememberMissingNoteCompleted(row);
             row.missing=false;
             row.completed=true;
@@ -14200,66 +14137,67 @@ function installImmediateHistoryRefreshHooks(){
     ['recordActFactActivity','handleCustomSave'].forEach(wrap)
 }
 async function backfillMissingMVGOCatalog() {
-    if (window._mvgoBackfillRunning) return;
-    window._mvgoBackfillRunning = true;
     try {
-        const accountNumber = acct(); // Never shadow the acct() helper.
-        const accountGuid = String(currentAccountGuid || '').replace(/[{}]/g, '').trim();
-        if (!accountNumber || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(accountGuid)) return;
-        const factBase = 'https://org23279050.crm.dynamics.com/api/data/v9.2';
-        const factFilter = encodeURIComponent(`cr714_activitytype eq 'MVGO Catalog Submitted' and cr714_accountnumber eq '${String(accountNumber).replace(/'/g, "''")}'`);
-        let factUrl = `${factBase}/cr714_dt_act_fctbls?$filter=${factFilter}&$top=100`;
-        const facts = [], visited = new Set();
-        while (factUrl) {
-            if (visited.has(factUrl) || visited.size >= 100) throw new Error('ACT fact pagination incomplete; backfill blocked.');
-            visited.add(factUrl);
-            const response = await window.actAuthorizedFetch(factUrl, {}, 'https://org23279050.crm.dynamics.com/user_impersonation', false);
-            if (!response.ok) throw new Error(`ACT fact lookup failed: HTTP ${response.status}`);
-            const data = await response.json();
-            if (!Array.isArray(data.value)) throw new Error('Invalid ACT fact lookup response.');
-            facts.push(...data.value);
-            factUrl = data['@odata.nextLink'] || '';
-            if (factUrl && !factUrl.startsWith(factBase + '/')) throw new Error('Unexpected ACT fact pagination host.');
+        if (window._mvgoBackfillRunning) return;
+        window._mvgoBackfillRunning = true;
+        const acct = acct();
+        if (!acct) return;
+        const accountNumber = String(acct).trim();
+        if (!accountNumber) return;
+        if (window._backfillMVGODone === accountNumber) {
+            window._mvgoBackfillRunning = false;
+            return;
         }
-        const calls = await window.actMasonvilleSalesCallPages(accountGuid);
-        const guid = v => String(v || '').replace(/[{}]/g, '').toLowerCase();
-        const knownKeys = new Set(facts.map(f => String(f.cr714_activitynaturalkey || '').toLowerCase()));
-        const knownDates = new Set(facts.map(f => String(f.cr714_activitydate || f.cr714_notedate || '').slice(0, 10)).filter(Boolean));
-        const catalogMarker = /MVGO\s*Catalog|\[MVGO SUBMITTED\]/i;
-        for (const entry of calls) {
-            if (acct() !== accountNumber) break;
-            // Historical ISReq remains readable. New submissions use ISLead only.
-            if (!/^(ISReq|ISLead)$/i.test(String(entry.mss_salescalltrigger || ''))) continue;
-            const note = String(entry.mss_salescalltriggerdetails || entry.description || '');
-            if (!/^ISReq$/i.test(String(entry.mss_salescalltrigger || '')) && !catalogMarker.test(note)) continue;
-            const activityGuid = guid(entry.activityid || entry.mss_salescallid);
-            if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(activityGuid)) continue;
-            const key = `MVGO|${accountNumber}|${activityGuid}`.toLowerCase();
-            const dateValue = String(entry.mss_dateofcall || entry.createdon || '');
-            const day = dateValue.slice(0, 10);
-            // Older fact records may lack GUID keys; skip uncertain same-day matches rather than duplicate.
-            if (knownKeys.has(key) || (day && knownDates.has(day))) continue;
-            // Re-query immediately before any write to catch changes from other sessions.
-            const checkUrl = `${factBase}/cr714_dt_act_fctbls?$filter=${factFilter}&$top=100`;
-            const checkResponse = await window.actAuthorizedFetch(checkUrl, {}, 'https://org23279050.crm.dynamics.com/user_impersonation', false);
-            if (!checkResponse.ok) throw new Error('Final ACT duplicate check failed; backfill blocked.');
-            const checkData = await checkResponse.json();
-            if (checkData['@odata.nextLink']) throw new Error('Final duplicate check was incomplete; backfill blocked.');
-            if ((checkData.value || []).some(f => String(f.cr714_activitynaturalkey || '').toLowerCase() === key || String(f.cr714_activitydate || f.cr714_notedate || '').slice(0,10) === day)) continue;
-            const result = await window.recordActFactActivity('MVGO Catalog Submitted', {
-                activityNaturalKey: key, activityDate: dateValue, noteText: note,
-                details: JSON.stringify({source:'mss_salescalls_backfill',originalEntryId:activityGuid,accountNumber}),
-                effectiveOpportunityType:'MVGO', priority:'MVGO', accountNumber,
-                d365AccountId:accountGuid, masonvilleActivityId:activityGuid
-            });
-            if (result !== true) throw new Error('ACT fact backfill write not confirmed.');
-            knownKeys.add(key);
-            if (day) knownDates.add(day);
+        window._backfillMVGODone = accountNumber;
+        const factFilter = `cr714_activitytype eq 'MVGO Catalog Submitted' and cr714_accountnumber eq '${accountNumber}'`;
+        const factResp = await window.actAuthorizedFetch(`https://org23279050.crm.dynamics.com/cr714_dt_act_fctbls?$filter=${encodeURIComponent(factFilter)}&$top=50`, {}, 'https://org23279050.crm.dynamics.com/user_impersonation', false);
+        let factEntries = [];
+        if (factResp.ok) {
+            const factData = await factResp.json();
+            factEntries = (factData.value || []).map(r => ({ date: r.cr714_activitydate || '', id: String(r.cr714_dt_act_fctblid || '').replace(/[{}]/g, '').trim() }));
         }
-    } catch (error) {
-        console.warn('MVGO backfill stopped safely; no uncertain records were created.', error);
-    } finally {
+        const factDates = new Set(factEntries.map(e => e.date));
+        const MASONVILLE_API_BASE = 'https://wbmasonco.crm.dynamics.com/api/data/v9.2';
+        const mssFilter = currentAccountGuid
+            ? `_regardingobjectid_account_mss_salescall_value eq ${currentAccountGuid.replace(/[{}]/g, '')}`
+            : `mss_salescalltrigger eq 'ISReq'`;
+        let mssEntries = [];
+        try {
+            const mssResp = await window.actAuthorizedFetch(`${MASONVILLE_API_BASE}/mss_salescalls?$filter=${encodeURIComponent(mssFilter)}&$top=50`, {}, 'https://wbmasonco.crm.dynamics.com/user_impersonation', false);
+            if (mssResp.ok) {
+                const mssData = await mssResp.json();
+                mssEntries = (mssData.value || []).filter(e => String(e.mss_salescalltrigger || '').toUpperCase() === 'ISREQ');
+            }
+        } catch (e) {
+            console.warn('Backfill mss query failed', e);
+        }
+        for (const entry of mssEntries) {
+            const entryDate = entry.mss_dateofcall || entry.createdon || '';
+            if (!entryDate || factDates.has(entryDate)) continue;
+            try {
+                await window.recordActFactActivity('MVGO Catalog Submitted', {
+                    noteText: entry.description || entry.mss_salescalltriggerdetails || 'MVGO Catalog submission backfilled from Masonville timeline',
+                    details: JSON.stringify({ source: 'mss_salescalls_backfill', originalEntryId: String(entry.mss_salescallid || '').replace(/[{}]/g, '').trim(), accountNumber, companyName: entry.mss_company || '' }),
+                    effectiveOpportunityType: 'MVGO',
+                    priority: 'MVGO',
+                    accountNumber: accountNumber,
+                    d365AccountId: currentAccountGuid || '',
+                    companyName: currentAccountGuid ? (entry.mss_company || '') : '',
+                    masonvilleActivityId: entry.mss_salescallid || ''
+                });
+                factDates.add(entryDate);
+                console.log('Backfill: wrote MVGO Catalog', entry.mss_salescallid, 'to fact table');
+            } catch (e) {
+                console.warn('Backfill write failed', entry.mss_salescallid, e);
+            }
+        }
+        console.log('Backfill complete');
         window._mvgoBackfillRunning = false;
+        return;
+    } catch (e) {
+        console.error('Backfill unexpected error', e);
+        window._mvgoBackfillRunning = false;
+        return;
     }
 }
 window.updateNotesPreview=filter;window.loadPrimaryAccountTimeline=(forceFresh=false)=>load(true,!!forceFresh);
