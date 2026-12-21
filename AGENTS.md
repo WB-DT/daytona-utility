@@ -10,4 +10,4 @@ Preserve the existing production HTML applications and their interfaces. Inspect
 - Avoid unrelated refactors; use a branch and pull request for changes.
 
 ## Skills
-Select the relevant task instructions from `skills/<skill-name>/SKILL.md`. Combine skills for cross-cutting changes. These are reusable agent instructions and are not automatically enabled in every Copilot chat.
+Select the relevant task instructions from `.github/skills/<skill-name>/SKILL.md`. Combine skills for cross-cutting changes. These are reusable agent instructions and are not automatically enabled in every Copilot chat.
