@@ -3621,7 +3621,8 @@ function kpiModal(cat, title) {
     }
     html += `<div class="tbl-wrap"><table><thead><tr><th>Employee</th><th>Department</th><th>Supervisor</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   } else if (cat === "Make-Ups Pending" || cat === "Make-Up Completion") {
-    let mus = m.mus.filter(x => cat === "Make-Ups Pending" ? x.status !== "Completed" : x.status === "Completed");
+    mh.querySelectorAll("[data-mu]").forEach(el=>el.onclick=()=>{ makeupModal(el.dataset.mu); });
+    mh.querySelectorAll("[data-mu-act]").forEach(b=>b.onclick=e=>{
     
     const seenDvIds = new Set();
     mus = mus.filter(mu => {
@@ -4028,7 +4029,7 @@ function muRow(m){
       multMsg = `<div class="small muted" style="margin-top:2px;">Shift ${m.segIndex + 1} of ${m.scheduleSegments.length}</div>`;
   }
 
-  return `<div class="cal-row mu-row ${isCancelled ? 'cancelled' : ''}" style="margin-bottom: 12px; border-left: 3.5px solid var(--purple); background: rgba(124, 58, 237, 0.05);">
+  return `<div class="cal-row mu-row ${isCancelled ? 'cancelled' : ''}" data-mu="${esc(m.mid)}" title="Click to view make-up shift details" style="margin-bottom: 12px; border-left: 3.5px solid var(--purple); background: rgba(124, 58, 237, 0.05); cursor: pointer;">
     <div class="row-top" style="justify-content: space-between; align-items: flex-start;">
       <div style="min-width:0; flex:1;">
         <div class="row" style="gap: 8px; align-items: center;">
@@ -4411,6 +4412,7 @@ function openModal(html,title="Workforce"){
   layer.innerHTML = `<section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-window-titlebar"><div class="modal-window-title">${esc(title)}</div><div class="modal-window-controls"><button type="button" class="modal-window-btn" onclick="this.closest('.modal').classList.toggle('is-maximized')" title="Maximize">□</button><button type="button" class="modal-window-btn close" onclick="closeModal()" title="Close">×</button></div></div><div class="modal-window-body">${html}</div></section>`;
   if (isManagerView()) {
     layer.querySelectorAll(".modal-window-body input, .modal-window-body select, .modal-window-body textarea").forEach(el => {
+      if (el.id === "mMgrNotes" || el.id === "uMgrNotes") return;
       el.disabled = true;
     });
   }
@@ -4484,7 +4486,8 @@ function replaceCalendarRequestFamily(target,changes){
     occurrence:idx===0?(Number(changes.occurrence)||0):0,
     sourceStartDate:changes.startDate,sourceEndDate:changes.endDate,requestStartDate:changes.startDate,requestEndDate:changes.endDate,
     parsedDisplayRange:[...workDates],dateSource:"manual edit: synchronized request range",dateConfidence:"high",
-    rawLeaveType:changes.type,calendarTypeSource:"cr714_leavetype",managerApproval:changes.managerApproval!==undefined?changes.managerApproval:(target.managerApproval||source.managerApproval||"")
+    rawLeaveType:changes.type,calendarTypeSource:"cr714_leavetype",mgrNotes:changes.mgrNotes!==undefined?changes.mgrNotes:(target.mgrNotes||source.mgrNotes||""),
+    managerApproval:changes.managerApproval!==undefined?changes.managerApproval:(target.managerApproval||source.managerApproval||"")
       }));
   S.records.push(...replacements);
   (S.makeups||[]).filter(m=>(target.dvId&&m.dvId===target.dvId)||(target.requestId&&String(m.requestId||"")===String(target.requestId))).forEach(m=>{m.empId=changes.empId;m.dateMissed=workDates[0];m.rid=replacements[0].rid;});
@@ -4657,6 +4660,130 @@ async function sendMissedMakeupEmail(m, parentRecord, statusOverride) {
 
   if (!res.ok) throw new Error(`Outlook send failed: ${await res.text()}`);
 }
+
+const MANAGER_NOTE_RECIPIENTS = [
+  "lori.rendt@wbmason.com",
+  "john.diaz@wbmason.com",
+  "anslee.laroche@wbmason.com"
+];
+
+async function sendManagerNoteEmail(targetRec, noteText) {
+  const employee = emp(targetRec.empId) || {};
+  const repName = employee.name || targetRec.cr714_name || targetRec.empId || "Team Member";
+  const author = msalAccount?.name || msalAccount?.username || "A manager";
+  const authorEmail = msalAccount?.username || "";
+  const type = canonicalRecordType(targetRec);
+  const start = targetRec.requestStartDate || targetRec.sourceStartDate || targetRec.date;
+  const end = targetRec.requestEndDate || targetRec.sourceEndDate || start;
+  const dateDisplay = start && end && start !== end ? `${fmt(start)} – ${fmt(end)}` : fmt(start);
+  const totalHrs = Number(targetRec.requestHoursTotal ?? targetRec.allocatedHoursTotal ?? targetRec.hours) || 0;
+  const shiftDisplay = type === "Shift Trade" && targetRec.shiftTrade ? targetRec.shiftTrade : extractShiftHours(targetRec);
+  const reqId = targetRec.requestId || targetRec.rid || "—";
+  const rawApproval = String(targetRec.managerApproval || "").trim();
+  const approvalStatus = rawApproval || (String(reqId).toUpperCase().startsWith("M") ? "Approved" : "Pending");
+  const flags = [
+    targetRec.fmla ? "FMLA" : "",
+    targetRec.voicemail ? "Voicemail" : "",
+    targetRec.oss ? "OSS" : "",
+    targetRec.voucher ? "Voucher" : "",
+    targetRec.cancelled ? "Cancelled" : "",
+    targetRec.completed ? "Completed" : ""
+  ].filter(Boolean).join(", ") || "None";
+  const repNotes = String(targetRec.notes || targetRec.rawRequestBody || "").trim();
+  const wfNotes = stripGroupWithTag(targetRec.wfNotes || "");
+  const submitted = formatSubmittedDateTime(targetRec.submittedOn || targetRec.createdon);
+  const linkedMus = (S.makeups || []).filter(m =>
+    (m.dvId && targetRec.dvId && m.dvId === targetRec.dvId) ||
+    (m.rid && targetRec.rid && m.rid === targetRec.rid)
+  );
+  const makeupHtml = linkedMus.length
+    ? `<div style="margin-top:8px; font-size:13.5px;"><strong>Make-Up Shifts:</strong><br>${linkedMus.map(m => {
+        const seg = m.activeSegment;
+        const line = seg
+          ? `${seg.displayDate || fmt(seg.date)} · ${to12Hour(seg.start)} - ${to12Hour(seg.end)}${seg.duration ? ` (${formatDuration(seg.duration)})` : ""} [${m.status || "Scheduled"}]`
+          : `${fmt(m.dateMissed)} · ${hoursToHHMM(m.hoursOwed)}h [${m.status || "Scheduled"}]`;
+        return esc(line);
+      }).join("<br>")}</div>`
+    : "";
+
+  const htmlBody = `
+  <div style="font-family: 'Segoe UI', Arial, sans-serif; color: #172033; max-width: 640px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+    <div style="background: #0066c0; color: #fff; padding: 16px 20px;">
+      <h2 style="margin: 0; font-size: 19px;">Manager Note on Time Off Request</h2>
+    </div>
+    <div style="padding: 20px; background: #fff;">
+      <div style="margin: 0 0 18px 0; padding: 14px 16px; background: #f0f9ff; border: 1px solid #bae6fd; border-left: 4px solid #0066c0; border-radius: 6px;">
+        <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #0369a1; margin-bottom: 6px;">Manager Note from ${esc(author)}${authorEmail ? ` (${esc(authorEmail)})` : ""}</div>
+        <div style="font-size: 14.5px; color: #0f172a; white-space: pre-wrap; line-height: 1.5;">${esc(noteText)}</div>
+      </div>
+      <div style="padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13.5px; line-height: 1.6;">
+        <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; margin-bottom: 8px;">Request Information</div>
+        <div><strong>Rep Name:</strong> ${esc(repName)}</div>
+        <div><strong>Request ID:</strong> ${esc(reqId)}</div>
+        <div><strong>Department:</strong> ${esc(employee.dept || "—")}</div>
+        <div><strong>Supervisor / Manager:</strong> ${esc(employee.supervisor || "—")} / ${esc(employee.manager || "—")}</div>
+        <div><strong>Department Head:</strong> ${esc(targetRec.deptHead || "—")}</div>
+        <div><strong>Type:</strong> ${esc(type)}</div>
+        <div><strong>Dates:</strong> ${esc(dateDisplay)}</div>
+        <div><strong>Shift / Time:</strong> ${esc(shiftDisplay)}</div>
+        <div><strong>Total Hours:</strong> ${esc(hoursToHHMM(totalHrs))} (${totalHrs}h)</div>
+        <div><strong>Approval Status:</strong> ${esc(approvalStatus)}</div>
+        <div><strong>Occurrences:</strong> ${Number(targetRec.occurrence) || 0}</div>
+        <div><strong>Flags:</strong> ${esc(flags)}</div>
+        <div><strong>Submitted:</strong> ${esc(submitted)}</div>
+        ${repNotes ? `<div style="margin-top:8px;"><strong>Rep / Request Notes:</strong><br><span style="white-space: pre-wrap; color: #475569;">${esc(repNotes)}</span></div>` : ""}
+        ${wfNotes ? `<div style="margin-top:8px;"><strong>Workforce Notes:</strong><br><span style="white-space: pre-wrap; color: #475569;">${esc(wfNotes)}</span></div>` : ""}
+        ${makeupHtml}
+      </div>
+      <p style="margin: 16px 0 0; color: #64748b; font-size: 12.5px;">Sent from the Workforce Attendance Tracker.</p>
+    </div>
+  </div>`;
+
+  const token = await window.getToken("https://graph.microsoft.com/Mail.Send");
+  const res = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      message: {
+        subject: `A manager has left a note on ${repName}'s time off request`,
+        body: { contentType: "HTML", content: htmlBody },
+        toRecipients: MANAGER_NOTE_RECIPIENTS.map(address => ({ emailAddress: { address } }))
+      },
+      saveToSentItems: true
+    })
+  });
+
+  if (!res.ok) throw new Error(`Outlook send failed: ${await res.text()}`);
+}
+
+async function saveManagerNoteForRecord(targetRec, noteText) {
+  const cleanNote = String(noteText || "").trim();
+  const family = calendarRequestFamily(targetRec);
+  const familyIds = [...new Set((targetRec.familyDvIds?.length ? targetRec.familyDvIds : [targetRec.dvId]).filter(Boolean))];
+  let savedToDv = false;
+  if (familyIds.length) {
+    await Promise.all(familyIds.map(id => patchDataverseRecord(id, { cr714_approvalnotes: cleanNote })));
+    savedToDv = true;
+  }
+  (family.length ? family : [targetRec]).forEach(row => { row.mgrNotes = cleanNote; });
+  targetRec.mgrNotes = cleanNote;
+  save();
+  render();
+  let emailed = false, mailError = "";
+  if (cleanNote) {
+    try {
+      await sendManagerNoteEmail(targetRec, cleanNote);
+      emailed = true;
+    } catch (err) {
+      console.error("Manager Note Email Error:", err);
+      mailError = err.message || String(err);
+    }
+  }
+  return { savedToDv, emailed, mailError };
+}
   
 function recordModal(rid,presetDate){
   const bEl = document.querySelector(".modal-window-body"), tEl = document.querySelector("#modalHost .tbl-wrap");
@@ -4703,7 +4830,7 @@ function recordModal(rid,presetDate){
   const deptHeadDisplay = rid ? `<div class="small" style="margin-bottom:4px;"><b style="color:var(--ink);">Department Head:</b> ${esc(deptHeadName)}</div>` : "";
 
   // Display existing manager notes in read-only mode if they exist
-  const mgrNoteDisplay = r.mgrNotes ? `<div style="margin-top:4px; font-style:italic; color:var(--muted);">"${esc(r.mgrNotes)}"</div>` : "";
+  const mgrNoteDisplay = "";
   const approvalContext = approvalDisplay ? `${deptHeadDisplay}<div class="small" style="margin-bottom:14px;"><b style="color:var(--ink);">Manager Approval:</b> <span style="color:${approvalColor}; font-weight:750;">${esc(approvalDisplay)}</span>${mgrNoteDisplay}</div>` : "";
   const submittedContext=rid?`<div class="small muted" style="margin-top:-4px;margin-bottom:6px;"><b style="color:var(--ink);">Submitted:</b> ${esc(formatSubmittedDateTime(r.submittedOn||r.createdon))}</div>`:"";
   const requestContext=requestLabel?`<div class="small mb" style="margin-bottom:6px;"><b>Request ID:</b> ${esc(requestLabel.id)}</div>`:"";
@@ -4774,7 +4901,14 @@ function recordModal(rid,presetDate){
     
     <div><label>Hours summary</label><div class="card" style="padding:10px 12px;margin-bottom:8px"><b>Hours for this day:</b> ${esc(hoursToHHMM(Number(r.hours)||0))}<br><b>Total request hours:</b> ${esc(hoursToHHMM(Number(r.requestHoursTotal??r.allocatedHoursTotal??r.hours)||0))}</div></div>
     <div><label for="mNotes">Notes</label><textarea id="mNotes" rows="2">${esc(r.notes)}</textarea></div>
-    ${r.mgrNotes ? `<div class="mt small" style="padding:10px; background:var(--soft); border-radius:8px; border-left:3px solid var(--teal);"><b>Manager Notes:</b><br>${esc(r.mgrNotes).replace(/\n/g, '<br>')}</div>` : ""}
+    <div class="mt" id="mMgrNotesWrap" style="padding:12px; background:var(--soft); border-radius:10px; border-left:3px solid var(--teal);">
+      <label for="mMgrNotes" style="color:var(--teal);">Manager Notes</label>
+      <textarea id="mMgrNotes" rows="3" placeholder="Enter a manager note..." style="min-height:80px; background:var(--card);">${esc(r.mgrNotes || "")}</textarea>
+      ${rid ? `<div class="row mt" style="justify-content:space-between; align-items:center; gap:8px;">
+        <span class="small muted">Saving emails Lori Rendt, John Diaz, and Anslee LaRoche.</span>
+        <button type="button" class="btn sm" id="mMgrNoteSave">Save Manager Note</button>
+      </div>` : ""}
+    </div>
     <div class="mt"><label for="mWfNotes">Workforce Notes</label><textarea id="mWfNotes" rows="2" placeholder="Enter workforce notes here...">${esc(stripGroupWithTag(r.wfNotes || ""))}</textarea></div>
 
   </div>`); // End of inner HTML blocks
@@ -4854,6 +4988,33 @@ function recordModal(rid,presetDate){
   if (rid) {
     const targetRec = S.records.find(x => x.rid === rid);
     const isCancelled = targetRec?.cancelled;
+    if ($("#mMgrNoteSave")) {
+      $("#mMgrNoteSave").onclick = async () => {
+        const currentRec = S.records.find(x => x.rid === rid);
+        if (!currentRec) return;
+        const noteText = ($("#mMgrNotes")?.value || "").trim();
+        const prevNote = String(currentRec.mgrNotes || "").trim();
+        if (!noteText && !prevNote) return toast("Please enter a manager note first.");
+        const btn = $("#mMgrNoteSave");
+        btn.disabled = true;
+        btn.textContent = "Saving...";
+        try {
+          const res = await saveManagerNoteForRecord(currentRec, noteText);
+          r.mgrNotes = noteText;
+          if (!res.savedToDv && res.emailed) toast("Note emailed (no linked Time Off ID to save in Dataverse).");
+          else if (res.emailed) toast("Manager note saved and emailed!");
+          else if (res.mailError) toast("Note saved, but email failed: " + res.mailError);
+          else toast("Manager note updated.");
+          btn.textContent = "Saved";
+          setTimeout(() => { btn.disabled = false; btn.textContent = "Save Manager Note"; }, 2500);
+        } catch (err) {
+          console.error("Manager Note Error:", err);
+          toast("Failed to save manager note: " + err.message);
+          btn.disabled = false;
+          btn.textContent = "Save Manager Note";
+        }
+      };
+    }
     if ($("#mDelDay")) {
       $("#mDelDay").onclick = () => toggleCancelSingleDay(rid);
     }
@@ -5056,6 +5217,8 @@ function recordModal(rid,presetDate){
       hours = parseFloat(rawHoursStr) || 0;
     }
     let notes = $("#mNotes").value.trim();
+    const mgrNotesVal = ($("#mMgrNotes")?.value || "").trim();
+    const prevMgrNotes = String(r.mgrNotes || "").trim();
     const cleanWfNotes = stripGroupWithTag($("#mWfNotes").value.trim());
     const groupWithDate = $("#mGroupOcc") ? $("#mGroupOcc").value : "";
     const existingCancelledDates = rid ? extractCancelledDatesTag(r.rawWorkforceBody || r.wfNotes || "") : [];
@@ -5150,7 +5313,7 @@ function recordModal(rid,presetDate){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
             const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
+            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_approvalnotes:mgrNotesVal,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
             const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(targetRec.dvId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
             if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:targetRec.dvId,_snapshotSource:true});
           }else if(targetRec.attendanceId){
@@ -5159,7 +5322,12 @@ function recordModal(rid,presetDate){
             throw new Error("This calendar row has no Dataverse Time Off ID or CSR Attendance ID and cannot be updated safely.");
           }
 
-          const familyUpdate=replaceCalendarRequestFamily(targetRec,{startDate:dFrom,endDate:dTo,empId,type,hours,notes,wfNotes:cleanWfNotes,rawWorkforceBody:wfNotesForDv,groupWithDate,partialShift,shiftTrade,fmla,voicemail,oss,voucher,completed,occurrence,managerApproval:"Approved"});
+          const familyUpdate=replaceCalendarRequestFamily(targetRec,{startDate:dFrom,endDate:dTo,empId,type,hours,notes,mgrNotes:mgrNotesVal,wfNotes:cleanWfNotes,rawWorkforceBody:wfNotesForDv,groupWithDate,partialShift,shiftTrade,fmla,voicemail,oss,voucher,completed,occurrence,managerApproval:"Approved"});
+          if (mgrNotesVal && mgrNotesVal !== prevMgrNotes) {
+            const updatedTarget = S.records.find(x => x.dvId === targetRec.dvId) || { ...targetRec, empId, type, notes, mgrNotes: mgrNotesVal, wfNotes: cleanWfNotes, requestStartDate: dFrom, requestEndDate: dTo, hours, partialShift, shiftTrade, fmla, voicemail, oss, voucher, occurrence };
+            try { await sendManagerNoteEmail(updatedTarget, mgrNotesVal); }
+            catch (mailErr) { console.error("Manager Note Email Error:", mailErr); }
+          }
           toast(groupWithDate ? `Grouped with ${fmt(groupWithDate)}` : `Request updated across ${familyUpdate.updatedDays} calendar day${familyUpdate.updatedDays===1?"":"s"}`);
         } catch (err) {
           console.error("Update failed:", err);
@@ -5197,6 +5365,7 @@ function recordModal(rid,presetDate){
             cr714_enddate: usDateStr,
             cr714_leavetype: type,
             cr714_requestnotes: notes,
+            cr714_approvalnotes: mgrNotesVal,
             cr714_wfnotes: wfNotesForDv,
             cr714_occurrence: String(occurrence),
             cr714_ptohoursrequested: String(hours),
@@ -5242,6 +5411,7 @@ function recordModal(rid,presetDate){
             type, 
             hours, 
             notes, 
+            mgrNotes: mgrNotesVal,
             wfNotes: cleanWfNotes,
             rawWorkforceBody: wfNotesForDv,
             groupWithDate,
@@ -5262,6 +5432,11 @@ function recordModal(rid,presetDate){
           });
 
           current.setDate(current.getDate() + 1);
+        }
+        if (mgrNotesVal) {
+          try {
+            await sendManagerNoteEmail({ empId, type, notes, mgrNotes: mgrNotesVal, wfNotes: cleanWfNotes, date: dFrom, requestStartDate: dFrom, requestEndDate: dTo, hours, partialShift, shiftTrade, fmla, voicemail, oss, voucher, occurrence, managerApproval: "Approved" }, mgrNotesVal);
+          } catch (mailErr) { console.error("Manager Note Email Error:", mailErr); }
         }
         toast(dFrom === dTo ? "Record saved to Dataverse" : "Records saved to Dataverse");
       } catch (err) {
@@ -5348,6 +5523,14 @@ function makeupModal(mid, fromRec) {
       </div>
     </div>
     <div><label>Notes</label><textarea id="uNotes" rows="2">${esc(cleanNotes)}</textarea></div>
+    ${mid && parentRecord ? `<div class="mt" id="uMgrNotesWrap" style="padding:12px; background:var(--soft); border-radius:10px; border-left:3px solid var(--teal);">
+      <label for="uMgrNotes" style="color:var(--teal);">Manager Notes</label>
+      <textarea id="uMgrNotes" rows="3" placeholder="Enter a manager note..." style="min-height:80px; background:var(--card);">${esc(parentRecord.mgrNotes || "")}</textarea>
+      <div class="row mt" style="justify-content:space-between; align-items:center; gap:8px;">
+        <span class="small muted">Saving emails Lori Rendt, John Diaz, and Anslee LaRoche.</span>
+        <button type="button" class="btn sm" id="uMgrNoteSave">Save Manager Note</button>
+      </div>
+    </div>` : ""}
     <div class="mt"><label>Workforce Notes</label><textarea id="uWfNotes" rows="2" placeholder="Enter workforce notes here...">${esc(m.workforceBody || "")}</textarea></div>
     <div class="mfoot">
       ${mid ? `<div style="margin-right:auto; display:flex; gap:8px; flex-wrap:wrap;">
@@ -5402,6 +5585,31 @@ function makeupModal(mid, fromRec) {
     };
   }
 
+  if (mid && parentRecord && $("#uMgrNoteSave")) {
+    $("#uMgrNoteSave").onclick = async () => {
+      const noteText = ($("#uMgrNotes")?.value || "").trim();
+      const prevNote = String(parentRecord.mgrNotes || "").trim();
+      if (!noteText && !prevNote) return toast("Please enter a manager note first.");
+      const btn = $("#uMgrNoteSave");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        const res = await saveManagerNoteForRecord(parentRecord, noteText);
+        if (!res.savedToDv && res.emailed) toast("Note emailed (no linked Time Off ID to save in Dataverse).");
+        else if (res.emailed) toast("Manager note saved and emailed!");
+        else if (res.mailError) toast("Note saved, but email failed: " + res.mailError);
+        else toast("Manager note updated.");
+        btn.textContent = "Saved";
+        setTimeout(() => { btn.disabled = false; btn.textContent = "Save Manager Note"; }, 2500);
+      } catch (err) {
+        console.error("Manager Note Error:", err);
+        toast("Failed to save manager note: " + err.message);
+        btn.disabled = false;
+        btn.textContent = "Save Manager Note";
+      }
+    };
+  }
+
   $("#uOccMinus").onclick = (e) => { e.preventDefault(); const inp = $("#uOcc"); inp.value = Math.max(0, parseInt(inp.value || 0, 10) - 1); };
   $("#uOccPlus").onclick = (e) => { e.preventDefault(); const inp = $("#uOcc"); inp.value = Math.max(0, parseInt(inp.value || 0, 10) + 1); };
 
@@ -5411,6 +5619,9 @@ function makeupModal(mid, fromRec) {
     const newStatus = $("#uStatus").value;
     const occurrence = parseInt($("#uOcc").value, 10) || 0;
     const repNotes = $("#uNotes").value.trim();
+    const uMgrNoteEl = $("#uMgrNotes");
+    const uMgrNotes = uMgrNoteEl ? uMgrNoteEl.value.trim() : null;
+    const prevParentMgrNote = parentRecord ? String(parentRecord.mgrNotes || "").trim() : "";
     const wfNotes = $("#uWfNotes").value.trim();
 
     m.empId = empId;
@@ -5448,6 +5659,10 @@ function makeupModal(mid, fromRec) {
       }
     }
 
+    if (parentRecord && uMgrNotes !== null) {
+      parentRecord.mgrNotes = uMgrNotes;
+    }
+
     if (m.dvId) {
       const payload = {
         cr714_completed: masterStatus === "Completed",
@@ -5455,8 +5670,13 @@ function makeupModal(mid, fromRec) {
         cr714_makeupdisposition: masterStatus,
         cr714_wfnotes: wfNotes
       };
+      if (uMgrNotes !== null) payload.cr714_approvalnotes = uMgrNotes;
       if (makeUpString !== undefined) payload.cr714_makeuptime = makeUpString;
       patchDataverseRecord(m.dvId, payload).catch(e => console.warn("Make-up patch failed:", e));
+    }
+
+    if (parentRecord && uMgrNotes && uMgrNotes !== prevParentMgrNote) {
+      sendManagerNoteEmail(parentRecord, uMgrNotes).catch(e => console.warn("Manager note email failed:", e));
     }
 
     recalculateAfterDedupe();
@@ -6271,10 +6491,10 @@ function render(){
       body.manager-view-lock #occMinus,
       body.manager-view-lock #occPlus { display: none !important; }
       body.manager-view-lock .cal-card[draggable="true"] { cursor: pointer !important; }
-      body.manager-view-lock .modal input,
+      body.manager-view-lock .modal input:not(#mMgrNotes):not(#uMgrNotes),
       body.manager-view-lock .modal select,
-      body.manager-view-lock .modal textarea,
-      body.manager-view-lock .modal label { pointer-events: none; opacity: 0.85; }
+      body.manager-view-lock .modal textarea:not(#mMgrNotes):not(#uMgrNotes),
+      body.manager-view-lock .modal label:not([for="mMgrNotes"]):not([for="uMgrNotes"]) { pointer-events: none; opacity: 0.85; }
     `;
     document.head.appendChild(lockStyles);
   }
@@ -6365,7 +6585,7 @@ function bindView(){
     const act=b.dataset.muAct, id=b.dataset.id;
     if(act==="edit") makeupModal(id);
     else setMuStatus(id, act==="complete" ? "Completed" : "Scheduled");});
-  v.querySelectorAll("tr[data-mu]").forEach(tr=>tr.onclick=()=>{ makeupModal(tr.dataset.mu); });
+  v.querySelectorAll("[data-mu]").forEach(el=>el.onclick=()=>{ makeupModal(el.dataset.mu); });
   v.querySelectorAll("th[data-sort]").forEach(th=>th.onclick=()=>{
     const k=th.dataset.sort; UI.sortDir=UI.sortKey===k?-UI.sortDir:-1; UI.sortKey=k; render();});
   if(UI.tab==="email"){
