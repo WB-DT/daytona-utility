@@ -126,6 +126,16 @@ tbody tr.norow:hover{background:none;cursor:default}
 .dot{width:auto;min-width:17px;height:17px;border-radius:6px;font-size:10.5px;font-weight:700;color:#fff;display:inline-grid;place-items:center;padding:0 4px}
 @media(max-width:640px){.cal-cell{min-height:56px;padding:4px}.cal-mini .dot{min-width:14px;height:14px;font-size:9px}}
 .cal-list .day-block{margin-bottom:14px}
+.day-global-bar{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.day-summary-bar{padding:10px 14px}
+.day-sections-grid{column-width:390px;column-gap:14px}
+.day-section-card{display:inline-block;width:100%;break-inside:avoid;-webkit-column-break-inside:avoid;margin-bottom:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+.day-section-hd{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--soft);border-bottom:1px solid var(--line)}
+.day-section-hd h3{font-size:13.5px;font-weight:750;color:var(--ink);margin:0}
+.day-section-dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+.day-section-body{padding:10px;display:flex;flex-direction:column;gap:8px}
+.day-section-body .cal-row{margin-bottom:0!important;padding:10px 12px;background:var(--bg)}
+.day-section-body .cal-row .row-top{gap:6px 10px}
 
 .mu-chip{display:block;background:var(--purple);color:#fff;font-size:11px;font-weight:600;padding:2px 6px;border-radius:4px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mu-chip.Pending, .mu-chip.Scheduled{background:var(--purple)}
@@ -2810,21 +2820,92 @@ function renderCalendar(){
     let d = f;
     const allRs = byDate[d]||[];
     const dayMus = muByDate[d]||[];
+    const globalEvents = allRs.filter(r => canonicalRecordType(r) === "Global Event" && !r.cancelled);
     const absentEmpIds = new Set(
       allRs
         .filter(r => !r.cancelled && !["Present", "Shift Trade", "Cancellation", "Working From Home", "Global Event"].includes(canonicalRecordType(r)))
         .map(r => r.empId)
     );
     const presentCount = Math.max(0, totalEmps - absentEmpIds.size);
-    const rs=allRs.filter(r => r.type !== "Present").sort((a,b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-    
-    return head+`<div class="day-block card"><div class="row"><b>${fmtShort(d)}</b><span class="small muted">${presentCount}/${totalEmps} present · ${rs.length} record${rs.length===1?"":"s"} · ${dayMus.length} make-ups</span>
-      <button class="btn ghost sm right" data-add-day="${d}">+ Add</button></div>
-      ${rs.length || dayMus.length ? `<div class="mt" style="display:flex; flex-direction:column; gap:8px;">
-        ${dayMus.map(m => muRow(m)).join("")}
-        ${rs.map(r=>rowRecord(r,true)).join("")}
-      </div>`:`<div class="small muted mt">No records or make-ups.</div>`}
+    const rs = allRs
+      .filter(r => {
+        const t = canonicalRecordType(r);
+        return t !== "Present" && t !== "Global Event";
+      })
+      .sort((a,b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+
+    const grouped = new Map();
+    rs.forEach(r => {
+      const t = canonicalRecordType(r);
+      if (!grouped.has(t)) grouped.set(t, []);
+      grouped.get(t).push(r);
+    });
+
+    const sectionOrder = [
+      "Night Shift Manager",
+      "Call Out",
+      "Unplanned",
+      "NCNS",
+      "Tardy",
+      "Short Shift",
+      "Make-Up Shifts",
+      "Make up Time",
+      "PTO",
+      "Planned",
+      "Schedule Adjustment",
+      "Shift Trade",
+      "Working From Home",
+      "Jury Duty / Bereavement",
+      "Tom Time",
+      "LOA",
+      "Misc/Note",
+      "Term",
+      "Start Date"
+    ];
+
+    const sections = [];
+    const pushSection = (title, color, count, bodyHtml) => {
+      sections.push(`<section class="day-section-card" style="border-top: 3px solid ${color};">
+        <div class="day-section-hd">
+          <span class="day-section-dot" style="background:${color};"></span>
+          <h3>${esc(title)}</h3>
+          <span class="badge right">${count}</span>
+        </div>
+        <div class="day-section-body">${bodyHtml}</div>
+      </section>`);
+    };
+
+    const allKeys = [...new Set([...sectionOrder, ...grouped.keys()])];
+    allKeys.forEach(key => {
+      if (key === "Make-Up Shifts") {
+        if (!dayMus.length) return;
+        pushSection("Make-Up Shifts", "var(--purple)", dayMus.length, dayMus.map(m => muRow(m)).join(""));
+        return;
+      }
+      const list = grouped.get(key);
+      if (!list || !list.length) return;
+      const color = TYPES[key]?.color || "var(--muted)";
+      pushSection(key, color, list.length, list.map(r => rowRecord(r, true)).join(""));
+    });
+
+    const globalHtml = globalEvents.length
+      ? `<div class="day-global-bar">${globalEvents.map(g => {
+          const label = g.wfNotes || g.notes || "Global Event";
+          return `<div class="global-event-pill" data-rec-edit="${esc(g.rid)}" title="${esc(label)} (Click to edit)">${esc(label)}</div>`;
+        }).join("")}</div>`
+      : "";
+
+    const headerBar = `<div class="card day-summary-bar">
+      <div class="row">
+        <b>${fmtShort(d)}</b>
+        <span class="small muted">${presentCount}/${totalEmps} present · ${rs.length} record${rs.length===1?"":"s"} · ${dayMus.length} make-up${dayMus.length===1?"":"s"}</span>
+        <button class="btn ghost sm right" data-add-day="${d}">+ Add</button>
+      </div>
     </div>`;
+
+    return head + globalHtml + headerBar + (sections.length
+      ? `<div class="day-sections-grid mt">${sections.join("")}</div>`
+      : `<div class="card empty mt">No records or make-ups.</div>`);
   }
 
   const months=[]; let d=parseISO(f); d.setDate(1);
@@ -3947,10 +4028,13 @@ function muRow(m){
       multMsg = `<div class="small muted" style="margin-top:2px;">Shift ${m.segIndex + 1} of ${m.scheduleSegments.length}</div>`;
   }
 
-  return `<div class="cal-row ${isCancelled ? 'cancelled' : ''}" style="margin-bottom: 12px;">
+  return `<div class="cal-row mu-row ${isCancelled ? 'cancelled' : ''}" style="margin-bottom: 12px; border-left: 3.5px solid var(--purple); background: rgba(124, 58, 237, 0.05);">
     <div class="row-top" style="justify-content: space-between; align-items: flex-start;">
-      <div>
-        <div style="font-weight: 600; font-size: 15px;">${esc(e.name)}</div>
+      <div style="min-width:0; flex:1;">
+        <div class="row" style="gap: 8px; align-items: center;">
+          <span style="font-weight: 600; font-size: 15px; color: var(--purple);">${esc(e.name)}</span>
+          <span class="badge" style="background:var(--purple); color:#fff; font-size:10.5px;">Make-Up Shift</span>
+        </div>
         <div class="small muted">${esc(m.email || m.empId)}</div>
         <div class="row small mt" style="gap: 12px; align-items: center;">
           <span>${dateLabel}</span>
