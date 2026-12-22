@@ -1035,6 +1035,7 @@ function rangeDays(start,end){return validCalendarIso(start)&&validCalendarIso(e
 function nativeRangeIsImplausible(start,end,row,completionIso){
   const days=rangeDays(start,end);if(!Number.isFinite(days)||days>366)return true;
   if(completionIso){const cy=Number(completionIso.slice(0,4)),sy=Number(start.slice(0,4)),ey=Number(end.slice(0,4));if(Math.abs(sy-cy)>1||Math.abs(ey-cy)>1)return true;}
+  if(isLongRangeAllowed(row))return false;
   const workDays=calendarWeekdays(start,end).length,total=Number(parseHours(row,mapLeaveType(row?.cr714_leavetype)))||0;
   return total>0&&workDays>31&&(total/workDays)<0.25;
 }
@@ -4784,6 +4785,112 @@ async function saveManagerNoteForRecord(targetRec, noteText) {
   return { savedToDv, emailed, mailError };
 }
   
+function openLoaCancelChecklist(targetRec) {
+  const targetKey = calendarRequestFamilyKey(targetRec) || targetRec.rid;
+  const famMap = new Map();
+  (S.records || []).forEach(rec => {
+    if (rec.empId !== targetRec.empId || rec.cancelled || canonicalRecordType(rec) !== "LOA") return;
+    if (!validCalendarIso(rec.date)) return;
+    const key = calendarRequestFamilyKey(rec) || rec.rid;
+    if (!famMap.has(key)) {
+      famMap.set(key, {
+        key,
+        dvIds: new Set(),
+        records: [],
+        start: rec.requestStartDate || rec.sourceStartDate || rec.date,
+        end: rec.requestEndDate || rec.sourceEndDate || rec.date,
+        requestId: rec.requestId || rec.rid || ""
+      });
+    }
+    const f = famMap.get(key);
+    f.records.push(rec);
+    if (rec.dvId) f.dvIds.add(rec.dvId);
+    (rec.familyDvIds || []).forEach(id => { if (id) f.dvIds.add(id); });
+    if (rec.date < f.start) f.start = rec.date;
+    if (rec.date > f.end) f.end = rec.date;
+  });
+
+  const list = [...famMap.values()].sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  if (!list.length) return toast("No active LOA records found for this employee.");
+  const empName = emp(targetRec.empId)?.name || targetRec.empId;
+  const openDate = targetRec.date;
+
+  const rowsHtml = list.map((f, i) => {
+    const isCurrent = f.key === targetKey;
+    const isFuture = f.start > openDate;
+    const rangeLabel = f.start === f.end ? fmtShort(f.start) : `${fmt(f.start)} – ${fmt(f.end)}`;
+    const tag = isCurrent ? ` <span class="badge" style="margin-left:4px;">Current</span>` : "";
+    const hasDv = f.dvIds.size > 0;
+    return `<label class="row" style="padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); cursor:pointer; gap:10px; margin:0;">
+      <input type="checkbox" class="loa-cancel-cb" value="${i}" ${isFuture ? "checked" : ""} ${hasDv ? "" : "disabled"} style="width:16px; height:16px; cursor:pointer; flex:0 0 auto;">
+      <span style="flex:1; min-width:0;">
+        <b>${esc(rangeLabel)}</b>${tag}
+        <div class="small muted">${esc(f.requestId)}${hasDv ? "" : " · Missing Dataverse ID"}</div>
+      </span>
+    </label>`;
+  }).join("");
+
+  openModal(`<h2>Cancel LOA Days — ${esc(empName)}</h2>
+    <p class="small muted" style="margin-top:0;">Check the exact LOA records to cancel. Rows after ${esc(fmt(openDate))} are pre-checked; cancelled items can be restored from the Cancellations tab.</p>
+    <div class="row mb" style="gap:8px;">
+      <button type="button" class="btn ghost sm" id="loaCbAll">Select all</button>
+      <button type="button" class="btn ghost sm" id="loaCbNone">Clear all</button>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:6px; max-height:50vh; overflow-y:auto;">${rowsHtml}</div>
+    <div class="mfoot">
+      <button type="button" class="btn ghost" onclick="closeModal()">Close</button>
+      <button type="button" class="btn danger" id="loaCancelConfirm">Cancel Selected</button>
+    </div>`, "Cancel LOA Days");
+
+  const layer = $("#modalHost").lastElementChild;
+  const cbs = () => [...layer.querySelectorAll(".loa-cancel-cb:not(:disabled)")];
+  const btn = layer.querySelector("#loaCancelConfirm");
+  const updateCount = () => {
+    const n = cbs().filter(c => c.checked).length;
+    if (btn) { btn.textContent = `Cancel Selected (${n})`; btn.disabled = n === 0; }
+  };
+  layer.querySelector("#loaCbAll")?.addEventListener("click", () => { cbs().forEach(c => c.checked = true); updateCount(); });
+  layer.querySelector("#loaCbNone")?.addEventListener("click", () => { cbs().forEach(c => c.checked = false); updateCount(); });
+  cbs().forEach(c => c.addEventListener("change", updateCount));
+  updateCount();
+
+  btn?.addEventListener("click", async () => {
+    const selected = cbs().filter(c => c.checked).map(c => list[Number(c.value)]);
+    if (!selected.length) return;
+    if (!confirm(`Cancel ${selected.length} selected LOA record${selected.length === 1 ? "" : "s"} for ${empName}?`)) return;
+    btn.disabled = true;
+    showSyncCover(`Cancelling ${selected.length} LOA record${selected.length === 1 ? "" : "s"} in Dataverse...`);
+    let cancelledCount = 0;
+    try {
+      for (let i = 0; i < selected.length; i += 8) {
+        const batch = selected.slice(i, i + 8);
+        await Promise.all(batch.map(async fam => {
+          const dvIds = [...fam.dvIds].filter(Boolean);
+          await Promise.all(dvIds.map(id => patchDataverseRecord(id, { cr714_cancelledrequest: true })));
+          (S.records || []).forEach(rec => {
+            const k = calendarRequestFamilyKey(rec) || rec.rid;
+            if (k === fam.key && rec.empId === targetRec.empId) rec.cancelled = true;
+          });
+          cancelledCount++;
+        }));
+      }
+      save();
+      closeModal();
+      closeModal();
+      render();
+      toast(`Cancelled ${cancelledCount} LOA record${cancelledCount === 1 ? "" : "s"}.`);
+    } catch (err) {
+      save();
+      render();
+      console.error("Bulk LOA cancel failed:", err);
+      toast(`Cancelled ${cancelledCount} before error: ${err.message}`);
+      btn.disabled = false;
+    } finally {
+      hideSyncCover();
+    }
+  });
+}
+
 function recordModal(rid,presetDate){
   const bEl = document.querySelector(".modal-window-body"), tEl = document.querySelector("#modalHost .tbl-wrap");
   UI.savedScroll = { body: bEl ? bEl.scrollTop : 0, tbl: tEl ? tEl.scrollTop : 0 };
@@ -4843,7 +4950,7 @@ function recordModal(rid,presetDate){
     
     <div class="mrow">
       <div><label for="mType">Type / Leave Type</label><select id="mType">${TYPE_NAMES.map(t=>`<option ${t===r.type?"selected":""}>${esc(t)}</option>`).join("")}</select></div>
-      <div><label for="mHours">Total request hours (HH:MM)</label><input type="text" id="mHours" placeholder="e.g. 00:45 or 08:00" value="${hoursToHHMM(r.requestHoursTotal ?? r.allocatedHoursTotal ?? r.hours)}"></div>
+      <div><label for="mHours">Total request hours (HH:MM)</label><input type="text" id="mHours" placeholder="e.g. 00:45 or 08:00" value="${hoursToHHMM(r.requestHoursTotal ?? r.allocatedHoursTotal ?? r.hours)}"><div id="mHoursHint" class="small muted" style="margin-top:4px;"></div></div>
       <div id="mShiftTradeWrap" style="display:${isShiftTrade ? "block" : "none"};"><label for="mShiftTrade">Shift Trade</label>${buildShiftTradeSelect(r.shiftTrade)}</div>
       <div id="mPartialWrap" style="display:${isShiftTrade ? "none" : "block"};"><label for="mPartial">Shift Worked</label><input type="text" id="mPartial" placeholder="e.g. 12:30 PM - 5:00 PM" value="${esc(r.partialShift||"")}"></div>
     </div>
@@ -4917,10 +5024,15 @@ function recordModal(rid,presetDate){
   // Inject dynamic footer with Admin Reminder & Single-Day Cancel Buttons
   const isMultiDay = rid && calendarRequestFamily(r).length > 1;
   const cancelDayBtn = isMultiDay ? `<button class="btn ghost" id="mDelDay" style="color:var(--red);">${r.cancelled ? "Restore this day" : "Cancel this day"}</button>` : "";
+  const currentFamKey = calendarRequestFamilyKey(r) || r.rid;
+  const otherLoaCount = (rid && canonicalRecordType(r) === "LOA" && !r.cancelled && !isManagerView())
+    ? new Set((S.records || []).filter(x => x.empId === r.empId && !x.cancelled && canonicalRecordType(x) === "LOA" && (calendarRequestFamilyKey(x) || x.rid) !== currentFamKey).map(x => calendarRequestFamilyKey(x) || x.rid)).size
+    : 0;
+  const bulkLoaBtn = otherLoaCount > 0 ? `<button type="button" class="btn ghost" id="mLoaBulkCancel" style="color:var(--red);">Cancel other LOA days (${otherLoaCount})</button>` : "";
   const remindBtn = (rid && isPending && isAppAdmin()) ? `<button class="btn ghost" id="mRemind" style="color:var(--orange);"><i class="fa-solid fa-bell"></i> Send Reminder</button>` : "";
   const footerHtml = `
     <div class="mfoot">
-      ${rid ? `<div style="margin-right:auto; display:flex; gap:8px;">${cancelDayBtn}<button class="btn ghost" id="mDel">${isMultiDay ? (r.cancelled ? "Restore whole request" : "Cancel whole request") : "Cancel request"}</button>${remindBtn}</div>` : `<span class="small muted right" style="margin-right:auto">Tip: for an occurrence type you can create a make-up agreement after saving.</span>`}
+      ${rid ? `<div style="margin-right:auto; display:flex; gap:8px; flex-wrap:wrap;">${cancelDayBtn}${bulkLoaBtn}<button class="btn ghost" id="mDel">${isMultiDay ? (r.cancelled ? "Restore whole request" : "Cancel whole request") : "Cancel request"}</button>${remindBtn}</div>` : `<span class="small muted right" style="margin-right:auto">Tip: for an occurrence type you can create a make-up agreement after saving.</span>`}
       <button class="btn ghost" onclick="closeModal()" style="pointer-events:auto;">Close</button>
       <button class="btn" id="mSave">Save</button>
     </div>
@@ -4934,8 +5046,36 @@ function recordModal(rid,presetDate){
     if (!sel) return;
     sel.innerHTML = buildRecentGroupOptions($("#mEmp").value, $("#mDate").value, r.rid, sel.value);
   };
+  const autoCalcLoaHours = () => {
+    const hint = $("#mHoursHint");
+    const mType = $("#mType")?.value;
+    const mHours = $("#mHours");
+    if (mType !== "LOA" || !mHours) {
+      if (hint) hint.textContent = "";
+      return;
+    }
+    const dFrom = $("#mDate")?.value || "";
+    const dTo = $("#mDateTo")?.value || dFrom;
+    if (!dFrom || !dTo || dFrom > dTo) {
+      if (hint) hint.textContent = "Pick a valid From–To date range";
+      return;
+    }
+    const workDays = rangeWeekdaysInclusive(dFrom, dTo).length;
+    mHours.value = hoursToHHMM(workDays * 8);
+    if (hint) hint.textContent = `${workDays} workday${workDays === 1 ? "" : "s"} × 8h (Mon–Fri only)`;
+  };
   $("#mEmp").addEventListener("change", refreshGroupDropdown);
-  $("#mDate").addEventListener("change", refreshGroupDropdown);
+  $("#mDate").addEventListener("change", () => {
+    refreshGroupDropdown();
+    autoCalcLoaHours();
+  });
+  $("#mDateTo")?.addEventListener("change", autoCalcLoaHours);
+  $("#mHours")?.addEventListener("input", () => {
+    const hint = $("#mHoursHint");
+    if (hint && $("#mType")?.value === "LOA") {
+      hint.textContent = "Custom hours (changing dates will recalculate)";
+    }
+  });
   $("#mType").addEventListener("change", () => {
     const val = $("#mType").value;
     const st = val === "Shift Trade";
@@ -4954,8 +5094,8 @@ function recordModal(rid,presetDate){
         mHours.value = 0;
       }
     }
+    autoCalcLoaHours();
   });
-
   const partialInput = $("#mPartial");
   if (partialInput) {
     partialInput.addEventListener("input", () => {
@@ -5012,6 +5152,12 @@ function recordModal(rid,presetDate){
           btn.disabled = false;
           btn.textContent = "Save Manager Note";
         }
+      };
+    }
+    if ($("#mLoaBulkCancel")) {
+      $("#mLoaBulkCancel").onclick = () => {
+        const currentRec = S.records.find(x => x.rid === rid);
+        if (currentRec) openLoaCancelChecklist(currentRec);
       };
     }
     if ($("#mDelDay")) {
@@ -5312,7 +5458,7 @@ function recordModal(rid,presetDate){
             const usFrom = toUSDate(dFrom);
             const usTo = toUSDate(dTo);
             const snapshotRow={cr714_csrattendancetrackerid:targetRec.attendanceId||targetRec.dvId,cr714_id:targetRec.requestId||"",createdon:targetRec.submittedOn||targetRec.createdon||"",cr714_employeename:emp(empId)?.name||"",cr714_startdate:usFrom,cr714_enddate:usTo,cr714_typeofleave:type,cr714_notes:notes||cleanWfNotes,cr714_occurrence:occurrence};
-            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_leavetype:type,cr714_requestnotes:notes,cr714_approvalnotes:mgrNotesVal,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
+            await patchDataverseRecord(targetRec.dvId,{cr714_startdate:usFrom,cr714_enddate:usTo,cr714_requestdates:dFrom===dTo?usFrom:`${usFrom} - ${usTo}`,cr714_leavetype:type,cr714_requestnotes:notes,cr714_approvalnotes:mgrNotesVal,cr714_wfnotes:wfNotesForDv,cr714_occurrence:occurrence,cr714_ptohoursrequested:hours,cr714_hoursofpartialshift:partialShift,cr714_shifttrade:shiftTrade,cr714_makeuptime:makeUpString,cr714_fmla:fmla,cr714_voicemail:voicemail,cr714_oss:oss,cr714_voucher:voucher,cr714_completed:completed,cr714_managerapproval:"Approved",cr714_csrattendancetracker:csrAttendanceSnapshot(snapshotRow)});
             const localSnapshot=(S.csrAttendanceRows||[]).find(x=>String(x._timeOffId||"")===String(targetRec.dvId||"")||normalizeMatchId(x.cr714_id)===normalizeMatchId(targetRec.requestId));
             if(localSnapshot)Object.assign(localSnapshot,snapshotRow,{_timeOffId:targetRec.dvId,_snapshotSource:true});
           }else if(targetRec.attendanceId){
@@ -5351,17 +5497,21 @@ function recordModal(rid,presetDate){
         const token = await getDataverseToken();
         if (!token) throw new Error("Authentication missing");
 
+        const isSingleLoa = type === "LOA";
+        const toUS = iso => { const [y, m, d] = iso.split("-"); return `${m}/${d}/${y}`; };
         while(current <= end) {
           const manualId = `M-${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
           const curDateStr = isoDate(current);
-          const usDateStr = `${curDateStr.split('-')[1]}/${curDateStr.split('-')[2]}/${curDateStr.split('-')[0]}`;
+          const usStart = isSingleLoa ? toUS(dFrom) : toUS(curDateStr);
+          const usEnd = isSingleLoa ? toUS(dTo) : toUS(curDateStr);
           const payload = {
             cr714_id: manualId,
             cr714_name: selectedEmp ? selectedEmp.name : empId,
             cr714_email: selectedEmp ? selectedEmp.email : "",
-            cr714_startdate: usDateStr,
-            cr714_enddate: usDateStr,
+            cr714_startdate: usStart,
+            cr714_enddate: usEnd,
+            ...(isSingleLoa ? { cr714_requestdates: dFrom === dTo ? usStart : `${usStart} - ${usEnd}` } : {}),
             cr714_leavetype: type,
             cr714_requestnotes: notes,
             cr714_approvalnotes: mgrNotesVal,
@@ -5399,6 +5549,55 @@ function recordModal(rid,presetDate){
           if (entityIdHeader) {
             const match = entityIdHeader.match(/\(([^)]+)\)/);
             if (match) newDvId = match[1];
+          }
+
+          if (isSingleLoa) {
+            const workDates = rangeWeekdaysInclusive(dFrom, dTo);
+            const loaDates = workDates.length ? workDates : [dFrom];
+            const totalCents = Math.round((Number(hours) || 0) * 100);
+            const baseCents = Math.floor(totalCents / loaDates.length);
+            loaDates.forEach((ds, idx) => {
+              S.records.push({
+                rid: `${manualId}-${idx}`,
+                dvId: newDvId,
+                familyDvIds: newDvId ? [newDvId] : [],
+                familyRequestIds: [manualId],
+                requestId: manualId,
+                date: ds,
+                empId,
+                type,
+                hours: (idx === loaDates.length - 1 ? totalCents - baseCents * (loaDates.length - 1) : baseCents) / 100,
+                notes,
+                mgrNotes: mgrNotesVal,
+                wfNotes: cleanWfNotes,
+                rawWorkforceBody: wfNotesForDv,
+                groupWithDate,
+                partialShift,
+                shiftTrade,
+                submittedOn: new Date().toISOString(),
+                source: "dataverse",
+                requestStartDate: dFrom,
+                requestEndDate: dTo,
+                sourceStartDate: dFrom,
+                sourceEndDate: dTo,
+                parsedDisplayRange: [...loaDates],
+                requestHoursTotal: hours,
+                allocatedHoursTotal: hours,
+                workingDayCount: loaDates.length,
+                rawLeaveType: type,
+                calendarTypeSource: "cr714_leavetype",
+                dateSource: "manual entry: cr714_startdate + cr714_enddate",
+                dateConfidence: "high",
+                waived: false,
+                fmla,
+                voicemail,
+                oss,
+                voucher,
+                occurrence: idx === 0 ? occurrence : 0,
+                managerApproval: "Approved"
+              });
+            });
+            break;
           }
 
           S.records.push({ 
