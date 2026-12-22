@@ -6530,8 +6530,8 @@ function openCsrAttendanceRow(attendanceId){
 }
 function renderCsrAttendance(){
   const allRows=S.csrAttendanceRows||[],rows=filteredCsrAttendanceRows(),loading=S.settings.lastSyncOutcome!=="success";
-  const status=loading?`<span class="badge warn">Loading current tracker snapshots...</span>`:`<span class="badge ok">${rows.length} filtered / ${allRows.length} parsed snapshots</span>`;
-  return `<div class="section-title"><h2>CSR Attendance Tracker</h2><span class="small muted">Parsed from Time Off cr714_csrattendancetracker snapshots only. ${status}</span></div><div class="table-wrap"><table><thead><tr><th>Request ID</th><th>Submitted</th><th>Employee</th><th>Start</th><th>End</th><th>Type</th><th>Occurrence</th><th>Notes</th></tr></thead><tbody>${rows.map(row=>`<tr data-csr-attendance="${esc(row.cr714_csrattendancetrackerid||"")}" title="Click to edit the full linked request"><td><b>${esc(row.cr714_id||"")}</b></td><td style="white-space:nowrap;">${esc(formatSubmittedDateTime(row.createdon))}</td><td>${esc(row.cr714_employeename||"")}</td><td>${fmt(appDateOnly(row.cr714_startdate))}</td><td>${fmt(appDateOnly(row.cr714_enddate)||appDateOnly(row.cr714_startdate))}</td><td>${pill(mapLeaveType(row.cr714_typeofleave))}</td><td>${occurrenceNumber(row.cr714_occurrence)||0}</td><td class="small"><div class="compact-note" title="${esc(row.cr714_notes||"")}">${esc(row.cr714_notes||"")}</div></td></tr>`).join("")||`<tr class="norow"><td colspan="7" class="empty">${loading?"Loading tracker snapshots...":"No CSR Attendance snapshots match the selected filters."}</td></tr>`}</tbody></table></div>`;
+  const status=loading?`<span class="badge warn">Loading tracker records...</span>`:`<span class="badge ok">${rows.length} shown / ${allRows.length} total</span>`;
+  return `<div class="section-title"><h2>CSR Attendance Tracker</h2><span class="small muted">Synced from linked Time Off records. ${status}</span></div><div class="table-wrap"><table><thead><tr><th>Request ID</th><th>Submitted</th><th>Employee</th><th>Start</th><th>End</th><th>Type</th><th>Occurrence</th><th>Notes</th></tr></thead><tbody>${rows.map(row=>`<tr data-csr-attendance="${esc(row.cr714_csrattendancetrackerid||"")}" title="${isManagerView() ? "Click to view the full linked request" : "Click to edit the full linked request"}"><td><b>${esc(row.cr714_id||"")}</b></td><td style="white-space:nowrap;">${esc(formatSubmittedDateTime(row.createdon))}</td><td>${esc(row.cr714_employeename||"")}</td><td>${fmt(appDateOnly(row.cr714_startdate))}</td><td>${fmt(appDateOnly(row.cr714_enddate)||appDateOnly(row.cr714_startdate))}</td><td>${pill(mapLeaveType(row.cr714_typeofleave))}</td><td>${occurrenceNumber(row.cr714_occurrence)||0}</td><td class="small"><div class="compact-note" title="${esc(row.cr714_notes||"")}">${esc(row.cr714_notes||"")}</div></td></tr>`).join("")||`<tr class="norow"><td colspan="8" class="empty">${loading?"Loading tracker records...":"No CSR Attendance records match the selected filters."}</td></tr>`}</tbody></table></div>`;
 }
 function csrAttendanceModal(attendanceId){
   const row=(S.csrAttendanceRows||[]).find(x=>String(x.cr714_csrattendancetrackerid||"")===String(attendanceId||""));if(!row)return toast("CSR Attendance row not found");
@@ -6540,10 +6540,14 @@ function csrAttendanceModal(attendanceId){
   const saveBtn=$("#csrSave");if(!saveBtn)return;saveBtn.onclick=async()=>{const fields={startDate:$("#csrStart").value,endDate:$("#csrEnd").value,type:$("#csrType").value,notes:$("#csrNotes").value.trim(),occurrence:Number($("#csrOccurrence").value)||0,requestId:row.cr714_id||linked?.requestId||"",employeeName:row.cr714_employeename||emp(linked?.empId)?.name||""};if(!fields.startDate||!fields.endDate)return toast("Start and end dates are required");if(fields.startDate>fields.endDate)return toast("Start date cannot be after end date");saveBtn.disabled=true;showSyncCover("Updating CSR Attendance and linked Time Off line...");try{await patchCsrAttendanceRecord(attendanceId,fields);Object.assign(row,{cr714_startdate:`${fields.startDate}T00:00:00Z`,cr714_enddate:`${fields.endDate}T00:00:00Z`,cr714_typeofleave:fields.type,cr714_notes:fields.notes,cr714_occurrence:String(fields.occurrence)});await pullFromDataverse(true);closeModal();UI.tab="csrAttendance";render();toast("CSR Attendance and linked Time Off line updated");}catch(error){console.error(error);toast(error.message);}finally{hideSyncCover();saveBtn.disabled=false;}};
 }
 function renderCancellations(){
-  const rows=(S.records||[]).filter(r=>r.cancelled).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||""))||getRecordTimestamp(b)-getRecordTimestamp(a));
-  return `<div class="section-title"><h2>Cancellations</h2><span class="small muted">Cancelled entries are hidden from the active calendar but retained here so a Workforce manager can restore them.</span></div>
-    <div class="card"><div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Type</th><th>Request</th><th>Notes</th><th>Action</th></tr></thead><tbody>
-    ${rows.length?rows.map(r=>{const e=emp(r.empId)||{name:"Unknown"};return `<tr><td>${esc(fmt(r.date))}</td><td><b>${esc(e.name)}</b></td><td>${pill(canonicalRecordType(r))}</td><td>${esc(r.requestId||r.rid||"")}</td><td class="small"><div class="compact-note" title="${esc(r.wfNotes||r.attendanceNotes||r.notes||"")}">${esc(r.wfNotes||r.attendanceNotes||r.notes||"")}</div></td><td><button class="btn sm" onclick="restoreCancelledRecord('${esc(r.rid)}')">Restore</button></td></tr>`;}).join(""):`<tr class="norow"><td colspan="6" class="empty">No cancelled entries.</td></tr>`}
+  const poolIds = calendarEligibleEmployeeIds();
+  const isMgr = isManagerView();
+  const rows = (S.records || [])
+    .filter(r => r.cancelled && (poolIds.has(r.empId) || canonicalRecordType(r) === "Global Event") && hasFilterVal(UI.type, canonicalRecordType(r)))
+    .sort((a,b) => String(b.date || "").localeCompare(String(a.date || "")) || getRecordTimestamp(b) - getRecordTimestamp(a));
+  return `<div class="section-title"><h2>Cancellations</h2><span class="small muted">${isMgr ? "Cancelled entries for the filtered team (hidden from the active calendar)." : "Cancelled entries are hidden from the active calendar but retained here so a Workforce manager can restore them."}</span></div>
+    <div class="card"><div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Type</th><th>Request</th><th>Notes</th>${isMgr ? "" : "<th>Action</th>"}</tr></thead><tbody>
+    ${rows.length ? rows.map(r => { const e = emp(r.empId) || { name: "Unknown" }; return `<tr><td>${esc(fmt(r.date))}</td><td><b>${esc(e.name)}</b></td><td>${pill(canonicalRecordType(r))}</td><td>${esc(r.requestId || r.rid || "")}</td><td class="small"><div class="compact-note" title="${esc(r.wfNotes || r.attendanceNotes || r.notes || "")}">${esc(r.wfNotes || r.attendanceNotes || r.notes || "")}</div></td>${isMgr ? "" : `<td><button class="btn sm" onclick="restoreCancelledRecord('${esc(r.rid)}')">Restore</button></td>`}</tr>`; }).join("") : `<tr class="norow"><td colspan="${isMgr ? 5 : 6}" class="empty">No cancelled entries.</td></tr>`}
     </tbody></table></div></div>`;
 }
 async function restoreCancelledRecord(rid){
@@ -6967,7 +6971,16 @@ $("#filterBar").addEventListener("click",e=>{
     return;
   }
   if(e.target.id==="fClear"){
-    Object.assign(UI,{preset:"month",anchor:today(),from:null,to:null,dept:[],repName:[],title:[],supervisor:[],manager:[],q:"",type:[],openFilterMenu:""});
+    Object.assign(UI,{preset:"week",anchor:today(),from:null,to:null,dept:[],repName:[],title:[],supervisor:[],manager:[],q:"",type:[],openFilterMenu:""});
+    if(isManagerView() && !isAppAdmin() && msalAccount){
+      const accName = String(msalAccount.name || "").toLowerCase();
+      const accEmail = String(msalAccount.username || "").toLowerCase();
+      const me = (S.employees || []).find(empRow => String(empRow.name).toLowerCase() === accName || String(empRow.email).toLowerCase() === accEmail);
+      if(me){
+        if(me.isSrManager || me.isManager || /\b(director)\b/i.test(me.title || "")) UI.manager = [me.name];
+        else UI.supervisor = [me.name];
+      }
+    }
     render();
   }
 });
