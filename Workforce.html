@@ -7013,5 +7013,479 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
     </div>
   </div>
 </div>
+  <style>
+  .wf-notif-fab {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 850;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    transition: transform 0.12s ease, border-color 0.15s ease;
+  }
+  .wf-notif-fab:hover { transform: translateY(-1px); border-color: #6366f1; }
+  .wf-notif-fab.has-unread { border-color: #6366f1; animation: wf-notif-pulse 2.2s infinite; }
+  @keyframes wf-notif-pulse {
+    0%, 100% { box-shadow: var(--shadow), 0 0 0 0 rgba(99, 102, 241, 0.35); }
+    50% { box-shadow: var(--shadow), 0 0 0 7px rgba(99, 102, 241, 0); }
+  }
+  .wf-notif-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 20px;
+    text-align: center;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    display: none;
+  }
+  .wf-notif-panel {
+    position: fixed;
+    right: 20px;
+    bottom: 78px;
+    z-index: 850;
+    width: 345px;
+    max-width: calc(100vw - 32px);
+    max-height: 430px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wf-notif-panel.open { display: flex; }
+  .wf-notif-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    background: var(--soft);
+    border-bottom: 1px solid var(--line);
+  }
+  .wf-notif-hd h4 { margin: 0; font-size: 13.5px; font-weight: 750; color: var(--ink); }
+  .wf-notif-hd-actions { display: flex; gap: 10px; }
+  .wf-notif-link {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #38bdf8;
+    cursor: pointer;
+  }
+  .wf-notif-link:hover { text-decoration: underline; }
+  .wf-notif-list {
+    overflow-y: auto;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+  .wf-notif-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .wf-notif-item:last-child { border-bottom: none; }
+  .wf-notif-item:hover { background: var(--soft); }
+  .wf-notif-item.unread { background: rgba(99, 102, 241, 0.10); }
+  .wf-notif-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-top: 6px;
+    flex: 0 0 auto;
+    background: transparent;
+  }
+  .wf-notif-item.unread .wf-notif-dot { background: #6366f1; }
+  .wf-notif-body { flex: 1; min-width: 0; }
+  .wf-notif-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .wf-notif-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .wf-notif-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    color: #fff;
+  }
+  .wf-notif-empty {
+    padding: 28px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .wf-notif-ft {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--soft);
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--muted);
+  }
+</style>
+
+<script>
+(() => {
+  if (document.getElementById("wfNotifFab")) return;
+
+  const POLL_MS = 60000;
+  const MAX_ITEMS = 30;
+  const MAX_SEEN = 300;
+  const SEEN_KEY = "wf_notif_seen_ids_v1";
+  const SINCE_KEY = "wf_notif_since_iso_v1";
+  const ITEMS_KEY = "wf_notif_items_v1";
+
+  const loadJson = (k, fallback) => {
+    try { const v = JSON.parse(localStorage.getItem(k)); return v ?? fallback; }
+    catch { return fallback; }
+  };
+  const saveJson = (k, val) => {
+    try { localStorage.setItem(k, JSON.stringify(val)); } catch {}
+  };
+
+  let items = loadJson(ITEMS_KEY, []);
+  let seenIds = new Set(loadJson(SEEN_KEY, []));
+  let lastCheckedAt = null;
+  let isPolling = false;
+  let pollTimer = null;
+
+  const safeEsc = s => (typeof esc === "function" ? esc(s) : String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])));
+  const safeToast = msg => { if (typeof toast === "function") toast(msg); };
+
+  const relTime = iso => {
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 60000) return "Just now";
+    const mins = Math.floor(ms / 60000);
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.floor(hrs / 24)}d ago`;
+  };
+
+  const getVisibleItems = () => {
+    if (typeof isManagerView !== "function" || !isManagerView()) return items;
+    if (typeof calendarEligibleEmployeeIds !== "function" || typeof S === "undefined") return items;
+    const pool = calendarEligibleEmployeeIds();
+    const emps = S.employees || [];
+    return items.filter(it => {
+      if (it.isTest) return true;
+      const email = String(it.email || "").toLowerCase();
+      const name = String(it.name || "").toLowerCase();
+      const match = emps.find(e =>
+        (email && String(e.email || "").toLowerCase() === email) ||
+        (name && String(e.name || "").toLowerCase() === name)
+      );
+      return match ? pool.has(match.id) : false;
+    });
+  };
+
+  const persist = () => {
+    saveJson(ITEMS_KEY, items.slice(0, MAX_ITEMS));
+    saveJson(SEEN_KEY, [...seenIds].slice(-MAX_SEEN));
+  };
+
+  // Build bell button & popup panel
+  const fab = document.createElement("button");
+  fab.id = "wfNotifFab";
+  fab.type = "button";
+  fab.className = "wf-notif-fab";
+  fab.title = "New request notifications";
+  fab.setAttribute("aria-label", "New request notifications");
+  fab.innerHTML = `<i class="fa-solid fa-bell"></i><span class="wf-notif-badge" id="wfNotifBadge">0</span>`;
+
+  const panel = document.createElement("div");
+  panel.id = "wfNotifPanel";
+  panel.className = "wf-notif-panel";
+  panel.innerHTML = `
+    <div class="wf-notif-hd">
+      <h4>New Requests</h4>
+      <div class="wf-notif-hd-actions">
+        <button type="button" class="wf-notif-link" id="wfNotifMarkAll">Mark all read</button>
+        <button type="button" class="wf-notif-link" id="wfNotifClear" style="color:var(--muted);">Clear</button>
+      </div>
+    </div>
+    <div class="wf-notif-list" id="wfNotifList"></div>
+    <div class="wf-notif-ft">
+      <span id="wfNotifStatus">Waiting for initial sync...</span>
+      <button type="button" class="wf-notif-link" id="wfNotifCheck">Check now</button>
+    </div>
+  `;
+
+  document.body.appendChild(fab);
+  document.body.appendChild(panel);
+
+  const badgeEl = panel ? fab.querySelector("#wfNotifBadge") : null;
+  const listEl = panel.querySelector("#wfNotifList");
+  const statusEl = panel.querySelector("#wfNotifStatus");
+
+  const renderBell = () => {
+    const visible = getVisibleItems();
+    const unread = visible.filter(i => !i.read).length;
+
+    if (badgeEl) {
+      badgeEl.textContent = unread > 99 ? "99+" : String(unread);
+      badgeEl.style.display = unread > 0 ? "inline-flex" : "none";
+    }
+    fab.classList.toggle("has-unread", unread > 0);
+
+    if (statusEl) {
+      statusEl.textContent = lastCheckedAt
+        ? `Checked ${lastCheckedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · auto every 60s`
+        : "Waiting for initial sync...";
+    }
+
+    if (!visible.length) {
+      listEl.innerHTML = `<div class="wf-notif-empty">No new requests yet.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = visible.map(it => {
+      const color = (typeof TYPES !== "undefined" && TYPES[it.type]?.color) ? TYPES[it.type].color : "#6366f1";
+      return `<div class="wf-notif-item${it.read ? "" : " unread"}" data-notif-id="${safeEsc(it.id)}">
+        <span class="wf-notif-dot"></span>
+        <div class="wf-notif-body">
+          <div class="wf-notif-top">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeEsc(it.name)}</span>
+            <span style="font-size:11px;font-weight:500;color:var(--muted);flex:0 0 auto;">${safeEsc(relTime(it.createdOn))}</span>
+          </div>
+          <div class="wf-notif-meta">
+            <span class="wf-notif-pill" style="background:${safeEsc(color)};">${safeEsc(it.type)}</span>
+            ${it.dateLabel ? `<span>${safeEsc(it.dateLabel)}</span>` : ""}
+          </div>
+        </div>
+      </div>`;
+    }).join("");
+
+    listEl.querySelectorAll(".wf-notif-item").forEach(el => {
+      el.addEventListener("click", () => {
+        const id = el.dataset.notifId;
+        const target = items.find(i => i.id === id);
+        if (!target) return;
+        target.read = true;
+        persist();
+        renderBell();
+
+        if (target.isTest) {
+          safeToast("Demo notification (not a real Dataverse record).");
+          return;
+        }
+        const match = (typeof S !== "undefined" ? (S.records || []) : [])
+          .find(r => String(r.requestId || "").trim() === target.id);
+        if (match && typeof recordModal === "function") {
+          panel.classList.remove("open");
+          recordModal(match.rid);
+        } else {
+          safeToast("Not synced into the calendar yet — click Sync to load it.");
+        }
+      });
+    });
+  };
+
+  const seedKnownIds = () => {
+    if (typeof S === "undefined") return;
+    (S.records || []).forEach(r => {
+      const k = String(r.requestId || "").trim();
+      if (k) seenIds.add(k);
+    });
+  };
+
+  const pollNewRecords = async (manual = false) => {
+    if (isPolling || (!manual && document.hidden)) return;
+    if (typeof DATAVERSE_URL === "undefined" || typeof TABLE_TIMEOFF === "undefined" || typeof getDataverseToken !== "function") return;
+
+    isPolling = true;
+    try {
+      const token = await getDataverseToken();
+      if (!token) return;
+
+      seedKnownIds();
+      let since = localStorage.getItem(SINCE_KEY);
+      if (!since) {
+        since = new Date().toISOString();
+        localStorage.setItem(SINCE_KEY, since);
+        lastCheckedAt = new Date();
+        persist();
+        renderBell();
+        return;
+      }
+
+      const select = "cr714_id,cr714_name,cr714_email,cr714_leavetype,cr714_startdate,cr714_enddate,cr714_requestdates,cr714_managerapproval,cr714_cancelledrequest,createdon";
+      const filter = encodeURIComponent(`createdon gt ${since}`);
+      const url = `${DATAVERSE_URL}/api/data/v9.2/${TABLE_TIMEOFF}?$select=${select}&$filter=${filter}&$orderby=createdon desc&$top=25`;
+
+      const res = await fetch(url, {
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/json",
+          "OData-MaxVersion": "4.0",
+          "OData-Version": "4.0"
+        }
+      });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      const rows = data.value || [];
+      let maxCreatedOn = since;
+      const added = [];
+
+      rows.slice().reverse().forEach(row => {
+        if (row.createdon && row.createdon > maxCreatedOn) maxCreatedOn = row.createdon;
+        if (row.cr714_cancelledrequest === true) return;
+        const key = String(row.cr714_id || "").trim();
+        if (!key || seenIds.has(key)) return;
+        seenIds.add(key);
+
+        const dateLabel = row.cr714_requestdates
+          || (row.cr714_startdate && row.cr714_enddate && row.cr714_startdate !== row.cr714_enddate
+              ? `${row.cr714_startdate} – ${row.cr714_enddate}`
+              : (row.cr714_startdate || ""));
+
+        added.push({
+          id: key,
+          name: row.cr714_name || "Team Member",
+          email: row.cr714_email || "",
+          type: typeof mapLeaveType === "function" ? mapLeaveType(row.cr714_leavetype) : (row.cr714_leavetype || "Request"),
+          dateLabel,
+          createdOn: row.createdon || new Date().toISOString(),
+          approval: row.cr714_managerapproval || "Pending",
+          read: false
+        });
+      });
+
+      localStorage.setItem(SINCE_KEY, maxCreatedOn);
+      lastCheckedAt = new Date();
+
+      if (added.length) {
+        items = [...added.reverse(), ...items].slice(0, MAX_ITEMS);
+        persist();
+        renderBell();
+
+        const visibleIds = new Set(getVisibleItems().map(i => i.id));
+        const visibleNew = added.filter(a => visibleIds.has(a.id));
+        if (visibleNew.length === 1) {
+          safeToast(`New request: ${visibleNew[0].name} (${visibleNew[0].type})`);
+        } else if (visibleNew.length > 1) {
+          safeToast(`${visibleNew.length} new requests arrived`);
+        }
+
+        // OPTIONAL: if you want new arrivals to also auto-refresh the calendar,
+        // call your sync function on the next line (e.g., syncDataverse();).
+      } else {
+        persist();
+        renderBell();
+        if (manual) safeToast("No new requests since last check.");
+      }
+    } catch (err) {
+      console.warn("Notification poll failed:", err);
+    } finally {
+      isPolling = false;
+    }
+  };
+
+  // UI events
+  fab.addEventListener("click", e => {
+    e.stopPropagation();
+    panel.classList.toggle("open");
+    renderBell();
+  });
+  panel.addEventListener("click", e => e.stopPropagation());
+  document.addEventListener("click", () => panel.classList.remove("open"));
+
+  panel.querySelector("#wfNotifMarkAll").addEventListener("click", () => {
+    items.forEach(i => { i.read = true; });
+    persist();
+    renderBell();
+  });
+  panel.querySelector("#wfNotifClear").addEventListener("click", () => {
+    items = [];
+    persist();
+    renderBell();
+  });
+  panel.querySelector("#wfNotifCheck").addEventListener("click", () => pollNewRecords(true));
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && lastCheckedAt) pollNewRecords(false);
+  });
+
+  // Console helper to preview the badge + toast before your demo
+  window.testWfNotif = () => {
+    const sampleEmp = (typeof S !== "undefined" && S.employees?.[0]) ? S.employees[0] : { name: "Sample Rep", email: "" };
+    items.unshift({
+      id: `TEST-${Date.now()}`,
+      name: sampleEmp.name,
+      email: sampleEmp.email || "",
+      type: "Call Out",
+      dateLabel: "Today",
+      createdOn: new Date().toISOString(),
+      approval: "Pending",
+      read: false,
+      isTest: true
+    });
+    items = items.slice(0, MAX_ITEMS);
+    persist();
+    renderBell();
+    safeToast(`New request: ${sampleEmp.name} (Call Out)`);
+  };
+
+  // Wait for initial sync to finish before setting baseline + starting 60s poll
+  const waitForReady = setInterval(() => {
+    if (typeof S !== "undefined" && S?.settings?.lastSyncOutcome === "success") {
+      clearInterval(waitForReady);
+      seedKnownIds();
+      if (!localStorage.getItem(SINCE_KEY)) {
+        localStorage.setItem(SINCE_KEY, new Date().toISOString());
+      }
+      lastCheckedAt = new Date();
+      persist();
+      renderBell();
+      pollTimer = setInterval(() => pollNewRecords(false), POLL_MS);
+    }
+  }, 2000);
+
+  renderBell();
+})();
+</script>
 </body>
 </html>
