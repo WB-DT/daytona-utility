@@ -821,15 +821,8 @@ window.onload = async () => {
             }
 
             // Automatically filter the dashboard to the manager's team upon login
-            const accName = String(msalAccount?.name || "").toLowerCase();
-            const me = (S.employees || []).find(e => String(e.name).toLowerCase() === accName || String(e.email).toLowerCase() === String(msalAccount?.username || "").toLowerCase());
-            if (me && isManagerView() && !isAppAdmin()) {
-               if (me.isSrManager || me.isManager || /\b(director)\b/i.test(me.title)) {
-                 UI.manager = [me.name];
-               } else {
-                 UI.supervisor = [me.name];
-               }
-               render(); // Force the screen to update with the new filters!
+            if (applyDefaultTeamFilter()) {
+              render(); // Force the screen to update with the new filters!
             }
             
             lastSuccessfulRefresh=Date.now();
@@ -6639,6 +6632,56 @@ function hydrateEmployeeDataFrame(){
   requestAnimationFrame(fitEmployeeDataShell);
 }
 
+function applyDefaultTeamFilter() {
+  if (!isManagerView() || isAppAdmin() || !msalAccount) return false;
+
+  const norm = v => String(v || "").trim().toLowerCase();
+  const accEmail = norm(msalAccount.username);
+  const accName = norm(msalAccount.name);
+  const emps = S.employees || [];
+
+  // Match by email first in case Microsoft display name differs from roster name
+  const me =
+    (accEmail && emps.find(e => norm(e.email) === accEmail)) ||
+    (accName && emps.find(e => norm(e.name) === accName));
+  if (!me) return false;
+
+  const myName = norm(me.name);
+  const mgrMatches = emps.filter(e => norm(e.manager) === myName);
+  const supMatches = emps.filter(e => norm(e.supervisor) === myName);
+
+  const pickExact = (matches, field) => {
+    const exact = matches.find(e => e[field] === me.name);
+    return exact ? me.name : matches[0][field];
+  };
+
+  // Clear both first so stale values don't AND together into 0 rows
+  UI.manager = [];
+  UI.supervisor = [];
+
+  if (mgrMatches.length > 0 && supMatches.length === 0) {
+    UI.manager = [pickExact(mgrMatches, "manager")];
+  } else if (supMatches.length > 0 && mgrMatches.length === 0) {
+    UI.supervisor = [pickExact(supMatches, "supervisor")];
+  } else if (mgrMatches.length > 0 && supMatches.length > 0) {
+    // Person appears in BOTH columns: pick the larger group rather than setting both
+    // (setting both typically ANDs the dropdowns together and returns 0 rows)
+    if (mgrMatches.length >= supMatches.length) {
+      UI.manager = [pickExact(mgrMatches, "manager")];
+    } else {
+      UI.supervisor = [pickExact(supMatches, "supervisor")];
+    }
+  } else {
+    // Fallback if nobody lists them in either column yet
+    if (me.isSrManager || me.isManager || /\b(director)\b/i.test(me.title || "")) {
+      UI.manager = [me.name];
+    } else {
+      UI.supervisor = [me.name];
+    }
+  }
+  return true;
+}
+
 function render(){
   const dedupeResult = recalculateAfterDedupe();
   if (dedupeResult.removedRecords || dedupeResult.removedMakeups) save();
@@ -6972,15 +7015,7 @@ $("#filterBar").addEventListener("click",e=>{
   }
   if(e.target.id==="fClear"){
     Object.assign(UI,{preset:"week",anchor:today(),from:null,to:null,dept:[],repName:[],title:[],supervisor:[],manager:[],q:"",type:[],openFilterMenu:""});
-    if(isManagerView() && !isAppAdmin() && msalAccount){
-      const accName = String(msalAccount.name || "").toLowerCase();
-      const accEmail = String(msalAccount.username || "").toLowerCase();
-      const me = (S.employees || []).find(empRow => String(empRow.name).toLowerCase() === accName || String(empRow.email).toLowerCase() === accEmail);
-      if(me){
-        if(me.isSrManager || me.isManager || /\b(director)\b/i.test(me.title || "")) UI.manager = [me.name];
-        else UI.supervisor = [me.name];
-      }
-    }
+    applyDefaultTeamFilter();
     render();
   }
 });
