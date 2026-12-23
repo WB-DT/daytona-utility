@@ -7299,7 +7299,8 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
     }).join("");
 
     listEl.querySelectorAll(".wf-notif-item").forEach(el => {
-      el.addEventListener("click", () => {
+      el.addEventListener("click", async () => {
+        if (isOpening) return;
         const id = el.dataset.notifId;
         const target = items.find(i => i.id === id);
         if (!target) return;
@@ -7311,13 +7312,32 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
           safeToast("Demo notification (not a real Dataverse record).");
           return;
         }
-        const match = (typeof S !== "undefined" ? (S.records || []) : [])
+        if (typeof recordModal !== "function") return;
+
+        let match = (typeof S !== "undefined" ? (S.records || []) : [])
           .find(r => String(r.requestId || "").trim() === target.id);
-        if (match && typeof recordModal === "function") {
+
+        if (!match) {
+          isOpening = true;
+          safeToast("Loading request details...");
+          try {
+            match = await fetchRecordByRequestId(target.id);
+            if (match) {
+              if (typeof save === "function") save();
+              if (typeof render === "function") render();
+            }
+          } catch (err) {
+            console.warn("Failed to load notification record:", err);
+          } finally {
+            isOpening = false;
+          }
+        }
+
+        if (match) {
           panel.classList.remove("open");
           recordModal(match.rid);
         } else {
-          safeToast("Not synced into the calendar yet — click Sync to load it.");
+          safeToast("Couldn't find that request in Dataverse (it may have been deleted).");
         }
       });
     });
@@ -7329,6 +7349,162 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
       const k = String(r.requestId || "").trim();
       if (k) seenIds.add(k);
     });
+  };
+
+  let isOpening = false;
+
+  const extractDvId = row => {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const entries = Object.entries(row || {});
+    const customPk = entries.find(([k, v]) =>
+      k.startsWith("cr714_") && k.endsWith("id") && k !== "cr714_id" && uuidRe.test(String(v || ""))
+    );
+    if (customPk) return String(customPk[1]);
+    const fallbackPk = entries.find(([k, v]) =>
+      !k.startsWith("_") && !k.startsWith("@") && k !== "cr714_id" && /id$/i.test(k) && uuidRe.test(String(v || ""))
+    );
+    return fallbackPk ? String(fallbackPk[1]) : "";
+  };
+
+  const toBool = v => {
+    const s = String(v ?? "").trim().toLowerCase();
+    return v === true || v === 1 || s === "true" || s === "yes" || s === "1";
+  };
+
+  const toIso = val => {
+    if (!val) return "";
+    if (typeof appDateOnly === "function") {
+      const res = appDateOnly(val);
+      if (res && /^\d{4}-\d{2}-\d{2}$/.test(res)) return res;
+    }
+    const s = String(val).trim();
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const us = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (us) return `${us[3]}-${us[1].padStart(2, "0")}-${us[2].padStart(2, "0")}`;
+    return "";
+  };
+
+  const hydrateRowIntoState = row => {
+    if (typeof S === "undefined" || !row) return null;
+    if (!Array.isArray(S.records)) S.records = [];
+    const reqId = String(row.cr714_id || "").trim();
+    if (!reqId) return null;
+
+    const existing = S.records.find(r => String(r.requestId || "").trim() === reqId);
+    if (existing) return existing;
+
+    const emailLow = String(row.cr714_email || "").trim().toLowerCase();
+    const nameLow = String(row.cr714_name || "").trim().toLowerCase();
+    const matchedEmp = (S.employees || []).find(e =>
+      (emailLow && String(e.email || "").trim().toLowerCase() === emailLow) ||
+      (nameLow && String(e.name || "").trim().toLowerCase() === nameLow)
+    );
+    const empId = matchedEmp ? matchedEmp.id : (row.cr714_name || row.cr714_email || "unknown");
+
+    const type = typeof mapLeaveType === "function"
+      ? mapLeaveType(row.cr714_leavetype)
+      : (row.cr714_leavetype || "Request");
+
+    const startDate = toIso(row.cr714_startdate) || new Date().toISOString().slice(0, 10);
+    const rawEnd = toIso(row.cr714_enddate);
+    const endDate = rawEnd && rawEnd >= startDate ? rawEnd : startDate;
+
+    const workDates = (typeof rangeWeekdaysInclusive === "function" && startDate <= endDate)
+      ? rangeWeekdaysInclusive(startDate, endDate)
+      : [];
+    const dates = workDates.length ? workDates : [startDate];
+
+    let totalHours = 0;
+    try {
+      totalHours = typeof parseHours === "function"
+        ? (Number(parseHours(row, type)) || 0)
+        : (parseFloat(row.cr714_ptohoursrequested) || 0);
+    } catch {
+      totalHours = parseFloat(row.cr714_ptohoursrequested) || 0;
+    }
+
+    const totalCents = Math.round(totalHours * 100);
+    const baseCents = Math.floor(totalCents / dates.length);
+    const dvId = extractDvId(row);
+    const occ = typeof occurrenceNumber === "function"
+      ? (occurrenceNumber(row.cr714_occurrence) || 0)
+      : (Number(row.cr714_occurrence) || 0);
+    const rawWf = row.cr714_wfnotes || "";
+    const cleanWf = typeof stripGroupWithTag === "function" ? stripGroupWithTag(rawWf) : rawWf;
+
+    let firstCreated = null;
+    dates.forEach((ds, idx) => {
+      const rec = {
+        rid: `${reqId}-${idx}`,
+        dvId,
+        familyDvIds: dvId ? [dvId] : [],
+        familyRequestIds: [reqId],
+        requestId: reqId,
+        date: ds,
+        empId,
+        type,
+        hours: (idx === dates.length - 1 ? totalCents - baseCents * (dates.length - 1) : baseCents) / 100,
+        notes: row.cr714_requestnotes || "",
+        mgrNotes: row.cr714_approvalnotes || "",
+        wfNotes: cleanWf,
+        rawWorkforceBody: rawWf,
+        groupWithDate: "",
+        partialShift: row.cr714_hoursofpartialshift || "",
+        shiftTrade: row.cr714_shifttrade || "",
+        submittedOn: row.createdon || new Date().toISOString(),
+        source: "dataverse",
+        requestStartDate: startDate,
+        requestEndDate: endDate,
+        sourceStartDate: startDate,
+        sourceEndDate: endDate,
+        parsedDisplayRange: [...dates],
+        requestHoursTotal: totalHours,
+        allocatedHoursTotal: totalHours,
+        workingDayCount: dates.length,
+        rawLeaveType: row.cr714_leavetype || type,
+        calendarTypeSource: "cr714_leavetype",
+        dateSource: "notification live fetch",
+        dateConfidence: "high",
+        waived: false,
+        fmla: toBool(row.cr714_fmla),
+        voicemail: toBool(row.cr714_voicemail),
+        oss: toBool(row.cr714_oss),
+        voucher: toBool(row.cr714_voucher),
+        completed: toBool(row.cr714_completed),
+        cancelled: toBool(row.cr714_cancelledrequest),
+        occurrence: idx === 0 ? occ : 0,
+        managerApproval: row.cr714_managerapproval || ""
+      };
+      S.records.push(rec);
+      if (!firstCreated) firstCreated = rec;
+    });
+
+    seenIds.add(reqId);
+    return firstCreated;
+  };
+
+  const fetchRecordByRequestId = async requestId => {
+    if (typeof DATAVERSE_URL === "undefined" || typeof TABLE_TIMEOFF === "undefined" || typeof getDataverseToken !== "function") {
+      return null;
+    }
+    const token = await getDataverseToken();
+    if (!token) return null;
+    const safeId = String(requestId).replace(/'/g, "''");
+    const filter = encodeURIComponent(`cr714_id eq '${safeId}'`);
+    const url = `${DATAVERSE_URL}/api/data/v9.2/${TABLE_TIMEOFF}?$filter=${filter}&$top=1`;
+    const res = await fetch(url, {
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/json",
+        "OData-MaxVersion": "4.0",
+        "OData-Version": "4.0"
+      }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const row = (data.value || [])[0];
+    return row ? hydrateRowIntoState(row) : null;
   };
 
   const pollNewRecords = async (manual = false) => {
@@ -7351,9 +7527,8 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
         return;
       }
 
-      const select = "cr714_id,cr714_name,cr714_email,cr714_leavetype,cr714_startdate,cr714_enddate,cr714_requestdates,cr714_managerapproval,cr714_cancelledrequest,createdon";
       const filter = encodeURIComponent(`createdon gt ${since}`);
-      const url = `${DATAVERSE_URL}/api/data/v9.2/${TABLE_TIMEOFF}?$select=${select}&$filter=${filter}&$orderby=createdon desc&$top=25`;
+      const url = `${DATAVERSE_URL}/api/data/v9.2/${TABLE_TIMEOFF}?$filter=${filter}&$orderby=createdon desc&$top=25`;
 
       const res = await fetch(url, {
         headers: {
@@ -7369,12 +7544,15 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
       const rows = data.value || [];
       let maxCreatedOn = since;
       const added = [];
+      let hydratedAny = false;
 
       rows.slice().reverse().forEach(row => {
         if (row.createdon && row.createdon > maxCreatedOn) maxCreatedOn = row.createdon;
-        if (row.cr714_cancelledrequest === true) return;
+        if (toBool(row.cr714_cancelledrequest)) return;
         const key = String(row.cr714_id || "").trim();
         if (!key || seenIds.has(key)) return;
+
+        if (hydrateRowIntoState(row)) hydratedAny = true;
         seenIds.add(key);
 
         const dateLabel = row.cr714_requestdates
@@ -7398,6 +7576,14 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
       lastCheckedAt = new Date();
 
       if (added.length) {
+        if (hydratedAny) {
+          if (typeof save === "function") save();
+          const modalOpen = Boolean(document.querySelector("#modalHost")?.children.length);
+          const tag = document.activeElement?.tagName;
+          const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+          if (!modalOpen && !isTyping && typeof render === "function") render();
+        }
+
         items = [...added.reverse(), ...items].slice(0, MAX_ITEMS);
         persist();
         renderBell();
@@ -7409,9 +7595,6 @@ renderNav(); renderFilters(); setSync("Loading local cache...");
         } else if (visibleNew.length > 1) {
           safeToast(`${visibleNew.length} new requests arrived`);
         }
-
-        // OPTIONAL: if you want new arrivals to also auto-refresh the calendar,
-        // call your sync function on the next line (e.g., syncDataverse();).
       } else {
         persist();
         renderBell();
