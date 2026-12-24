@@ -93,14 +93,11 @@
       '#demo-review-surface .demo-review-note strong{color:var(--text-main,#0f172a)}',
       '#panel-3.demo-review-active #page3-connected-kpi-host,',
       '#panel-3.demo-review-active #page3-stable-shell,',
-      '#panel-3.demo-review-active #page3-dataverse-reports-v224,',
       '#panel-3.demo-review-active #report-controls-container,',
       '#panel-3.demo-review-active #page3-report-controls,',
       '#panel-3.demo-review-active #optional-print-controls,',
       '#panel-3.demo-review-active #docx-delivery-panel,',
-      '#panel-3.demo-review-active #page3-print-required,',
-      '#panel-3.demo-review-active .report-card-v224,',
-      '#panel-3.demo-review-active .page3-data-section{display:none!important}',
+      '#panel-3.demo-review-active #page3-print-required{display:none!important}',
       '@media(max-width:760px){#demo-review-surface .demo-review-head{display:block}#demo-review-surface .demo-review-actions{justify-content:flex-start;margin-top:12px}#demo-review-frame{height:620px}#demo-review-surface .demo-review-head p{font-size:12px}}'
     ].join('');
     document.head.appendChild(style);
@@ -395,14 +392,11 @@
     var selectors = [
       '#page3-connected-kpi-host',
       '#page3-stable-shell',
-      '#page3-dataverse-reports-v224',
       '#report-controls-container',
       '#page3-report-controls',
       '#optional-print-controls',
       '#docx-delivery-panel',
-      '#page3-print-required',
-      '#panel-3 .report-card-v224',
-      '#panel-3 .page3-data-section'
+      '#page3-print-required'
     ];
     selectors.forEach(function (selector) {
       Array.prototype.forEach.call(document.querySelectorAll(selector), function (node) {
@@ -522,11 +516,6 @@
       input.value = original;
       dispatch(input, 'input');
       dispatch(input, 'change');
-    });
-    ['__sideBySideValueEdits', '__sideBySidePreviousValueEdits', '__sideBySideLabelEdits', '__sideBySideRatingEdits'].forEach(function (name) {
-      var map = window[name];
-      if (map && typeof map.clear === 'function') map.clear();
-      else if (map && typeof map === 'object') Object.keys(map).forEach(function (key) { delete map[key]; });
     });
   }
 
