@@ -517,11 +517,6 @@
       dispatch(input, 'input');
       dispatch(input, 'change');
     });
-    ['__sideBySideValueEdits', '__sideBySidePreviousValueEdits', '__sideBySideLabelEdits', '__sideBySideRatingEdits'].forEach(function (name) {
-      var map = window[name];
-      if (map && typeof map.clear === 'function') map.clear();
-      else if (map && typeof map === 'object') Object.keys(map).forEach(function (key) { delete map[key]; });
-    });
   }
 
   function applyFieldEdits() {
