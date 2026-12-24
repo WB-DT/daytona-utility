@@ -11329,17 +11329,25 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     return '<div class="prd-rating-box"><span>' + esc(label) + '</span><strong>' + ratingChip(code) + ' ' + esc(code ? RATING_SENTENCE[code] : 'Not rated') + '</strong></div>';
   }
 
-  function periodCard(title, period, rows, which) {
+  function scorecardCard(rows, period) {
+    var lastMonth = previousPeriod(period);
+    if (!rows.length) {
+      return '<div class="prd-period-card"><p class="prd-empty">No KPI rows yet.</p></div>';
+    }
     var heads = rows.map(function (row) { return '<th scope="col">' + esc(row.label) + '</th>'; }).join('');
-    var cells = rows.map(function (row) {
-      var value = which === 'previous' ? row.previous : row.current;
-      var rating = which === 'previous' ? row.previousRating : row.currentRating;
-      var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(row.label, row.previous, row.current, rating);
-      var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
-      return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
-    }).join('');
-    var body = rows.length ? '<div class="prd-table-scroll"><table class="prd-kpi-table"><caption>' + esc(title + ' — ' + period) + '</caption><thead><tr>' + heads + '</tr></thead><tbody><tr>' + cells + '</tr></tbody></table></div>' : '<p class="prd-empty">No KPI rows yet.</p>';
-    return '<div class="prd-period-card"><div class="prd-period-top"><span class="prd-period-label">' + esc(title) + '</span><strong>' + esc(period) + '</strong></div>' + body + '</div>';
+    function cellsFor(which) {
+      return rows.map(function (row) {
+        var value = which === 'previous' ? row.previous : row.current;
+        var rating = which === 'previous' ? row.previousRating : row.currentRating;
+        var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(row.label, row.previous, row.current, rating);
+        var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
+        return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
+      }).join('');
+    }
+    return '<div class="prd-period-card"><div class="prd-table-scroll"><table class="prd-kpi-table"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
+      '<tr><th scope="row" class="prd-kpi-period"><span>Last month</span><strong>' + esc(lastMonth) + '</strong></th>' + cellsFor('previous') + '</tr>' +
+      '<tr><th scope="row" class="prd-kpi-period"><span>This month</span><strong>' + esc(period) + '</strong></th>' + cellsFor('current') + '</tr>' +
+      '</tbody></table></div></div>';
   }
 
   function reportTable(containerId) {
@@ -11422,8 +11430,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       '<div class="prd-band"><span>01</span>Subject / driving factor: Productivity and Quality Performance Overview</div>' +
       '<div class="prd-expect"><strong>Summary of expectations.</strong> This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.</div>' +
       '<div class="prd-section-head"><h2>Performance scorecard</h2><p>Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.</p></div>' +
-      periodCard('Last month', previousPeriod(data.period), data.rows, 'previous') +
-      periodCard('This month', data.period, data.rows, 'current') +
+      scorecardCard(data.rows, data.period) +
       legend +
       '<div class="prd-summary-strip"><div><b>' + data.counts.EE + '</b><span>Exceeds</span></div><div><b>' + data.counts.ME + '</b><span>Meets</span></div><div><b>' + data.counts.BE + '</b><span>Below</span></div></div>' +
       pageFoot(data, 1, total) +
@@ -11707,37 +11714,43 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     });
     return table(x, rows, widths);
   }
-  function periodCard(x, title, period, rows, which, width) {
-    var leftW = Math.floor(width * 0.6), rightW = width - leftW;
-    var parts = [];
-    parts.push(table(x, [row(x, [
-      cell(x, [p(x, [t(x, upper(title), { bold: true, size: 14, color: C.periodLabel, spacing: 20 })])], { width: leftW, fill: C.paleBlue, borders: box(C.line, 4), margins: { top: 70, bottom: 70, left: 110, right: 90 } }),
-      cell(x, [p(x, [t(x, period, { bold: true, size: 20, color: C.navy, font: 'Georgia' })], { align: 'right' })], { width: rightW, fill: C.paleBlue, borders: box(C.line, 4), margins: { top: 70, bottom: 70, left: 90, right: 110 } })
-    ])], [leftW, rightW]));
+  function scorecardTable(x, period, rows, width) {
+    var lastMonth = previousPeriod(period);
     if (!rows.length) {
-      parts.push(table(x, [row(x, [cell(x, [p(x, [t(x, 'No KPI rows yet.', { size: 16, color: C.foot })])], { width: width, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 110 } })])], [width]));
-      return parts;
+      return table(x, [row(x, [cell(x, [p(x, [t(x, 'No KPI rows yet.', { size: 16, color: C.foot })])], { width: width, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 110 } })])], [width]);
     }
-    var widths = splitWidths(width, rows.length);
-    var headerCells = rows.map(function (item, i) {
-      return cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 11, color: C.white })], { line: 210 })], {
-        width: widths[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-        margins: { top: 60, bottom: 60, left: 55, right: 55 }
+    var labelW = Math.round(width * 0.13);
+    var kpiW = splitWidths(width - labelW, rows.length);
+    var widths = [labelW].concat(kpiW);
+    var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 10, color: C.white })], { line: 210 })], {
+      width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
+      margins: { top: 60, bottom: 60, left: 55, right: 55 }
+    })];
+    rows.forEach(function (item, i) {
+      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 10, color: C.white })], { line: 210 })], {
+        width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
+        margins: { top: 60, bottom: 60, left: 45, right: 45 }
+      }));
+    });
+    function periodRow(title, label, which) {
+      var cells = [cell(x, [
+        p(x, [t(x, upper(title), { bold: true, size: 9, color: C.periodLabel, spacing: 12 })], { after: 20 }),
+        p(x, [t(x, label, { bold: true, size: 14, color: C.navy, font: 'Georgia' })])
+      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 70, bottom: 70, left: 55, right: 55 } })];
+      rows.forEach(function (item, i) {
+        var value = which === 'previous' ? item.previous : item.current;
+        var rating = which === 'previous' ? item.previousRating : item.currentRating;
+        var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(item.label, item.previous, item.current, rating);
+        var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
+        var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
+        cells.push(cell(x, [
+          p(x, [t(x, dash(value), { bold: true, size: 16, color: C.metric })], { after: 20 }),
+          p(x, [t(x, arrow, { bold: true, size: 13, color: arrowColor }), t(x, ' ', { size: 10 }), ratingRun(x, rating, 12)], { line: 200 })
+        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 70, bottom: 80, left: 45, right: 45 } }));
       });
-    });
-    var bodyCells = rows.map(function (item, i) {
-      var value = which === 'previous' ? item.previous : item.current;
-      var rating = which === 'previous' ? item.previousRating : item.currentRating;
-      var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(item.label, item.previous, item.current, rating);
-      var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
-      var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
-      return cell(x, [
-        p(x, [t(x, dash(value), { bold: true, size: 17, color: C.metric })], { after: 20 }),
-        p(x, [t(x, arrow, { bold: true, size: 14, color: arrowColor }), t(x, ' ', { size: 10 }), ratingRun(x, rating, 13)], { line: 200 })
-      ], { width: widths[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 70, bottom: 80, left: 55, right: 55 } });
-    });
-    parts.push(table(x, [row(x, headerCells, { header: true }), row(x, bodyCells)], widths));
-    return parts;
+      return row(x, cells);
+    }
+    return table(x, [row(x, headerCells, { header: true }), periodRow('Last month', lastMonth, 'previous'), periodRow('This month', period, 'current')], widths);
   }
   function legend(x) {
     return p(x, [
@@ -11877,9 +11890,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     children.push(gap(x));
     children.push(sectionHead(x, 'Performance scorecard', 'Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.', width));
     children.push(gap(x));
-    periodCard(x, 'Last month', previousPeriod(data.period), data.rows, 'previous', width).forEach(function (tbl) { children.push(tbl); });
-    children.push(gap(x));
-    periodCard(x, 'This month', data.period, data.rows, 'current', width).forEach(function (tbl) { children.push(tbl); });
+    children.push(scorecardTable(x, data.period, data.rows, width));
     children.push(legend(x));
     children.push(summaryStrip(x, data.counts || {}, width));
     children.push(p(x, [new x.PageBreak()]));
