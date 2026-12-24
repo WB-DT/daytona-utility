@@ -23,8 +23,8 @@ docx_text = "\n".join(p.text for p in doc.paragraphs) + "\n" + "\n".join(
     cell.text for table in doc.tables for row in table.rows for cell in row.cells
 )
 footer_text = "\n".join(p.text for section in doc.sections for p in section.footer.paragraphs)
-report_tables = [table for table in doc.tables if len(table.columns) == 9]
-kpi_tables = [table for table in doc.tables if len(table.columns) == 8]
+report_tables = [table for table in doc.tables if len(table.columns) == 9 and len(table.rows) == 21]
+kpi_tables = [table for table in doc.tables if len(table.columns) == 9 and len(table.rows) == 3]
 login = DATA["reports"]["login"]
 avaya = DATA["reports"]["avaya"]
 employee = DATA["employee"]
@@ -61,8 +61,8 @@ checks = {
         and doc.sections[-1].orientation == WD_ORIENT.LANDSCAPE
         and len(report_tables) == 2
         and all(len(table.rows) == 21 for table in report_tables)
-        and len(kpi_tables) == 2
-        and all(len(table.rows) == 2 for table in kpi_tables)
+        and len(kpi_tables) == 1
+        and len(kpi_tables[0].rows) == 3
     ),
     "no_old_brand_or_supplied_copy": all(
         token not in (HTML + docx_text + footer_text)

@@ -104,23 +104,34 @@ def is_previous_period(period):
     return str(period.get("label", "")).strip().lower().startswith("last")
 
 
-def kpi_table(period):
-    head = "".join(f"<th scope=\"col\">{esc(v['name'])}</th>" for v in period["values"])
-    cells = []
-    previous = is_previous_period(period)
-    for value in period["values"]:
-        trend = display_trend(value, previous)
-        cells.append(
-            f'<td><span class="metric-value">{esc(value["value"])}</span>'
-            f'<span class="metric-foot"><span class="trend trend-{esc(trend)}">{arrow(trend)}</span>{chip(value["rating"])}</span></td>'
+def kpi_scorecard(last_month, this_month):
+    head = "".join(f'<th scope="col">{esc(v["name"])}</th>' for v in last_month["values"])
+
+    def row_cells(period):
+        cells = []
+        previous = is_previous_period(period)
+        for value in period["values"]:
+            trend = display_trend(value, previous)
+            cells.append(
+                f'<td><span class="metric-value">{esc(value["value"])}</span>'
+                f'<span class="metric-foot"><span class="trend trend-{esc(trend)}">{arrow(trend)}</span>{chip(value["rating"])}</span></td>'
+            )
+        return "".join(cells)
+
+    def period_row(period):
+        return (
+            f'<tr><th scope="row" class="period-label"><span class="label">{esc(period["label"])}</span>'
+            f'<strong>{esc(period["period"])}</strong></th>{row_cells(period)}</tr>'
         )
+
     return (
         '<p class="table-scroll-hint">Swipe sideways to see every measure.</p>'
         '<div class="table-scroll" role="region" tabindex="0" aria-label="KPI scorecard, scroll to see every measure">'
-        f'<table class="kpi-table" data-period="{esc(period["period"])}">'
-        f'<caption>{esc(period["label"])} — {esc(period["period"])}</caption>'
-        f'<thead><tr>{head}</tr></thead><tbody><tr>{"".join(cells)}</tr></tbody></table>'
-        "</div>"
+        '<table class="kpi-table">'
+        f'<caption>Performance scorecard — {esc(last_month["label"])} ({esc(last_month["period"])}) and {esc(this_month["label"])} ({esc(this_month["period"])})</caption>'
+        f'<thead><tr><th scope="col">Period</th>{head}</tr></thead><tbody>'
+        f'{period_row(last_month)}{period_row(this_month)}'
+        '</tbody></table></div>'
     )
 
 
@@ -236,6 +247,9 @@ h1,.sheet-title{font:700 27px/1.15 Georgia,"Times New Roman",serif;color:var(--n
 .period-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 12px;background:var(--blue);border-bottom:1px solid var(--line)}
 .period-top .label{font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:800;color:#52627a}
 .period-top strong{font:700 13px Georgia,serif;color:var(--navy)}
+.kpi-table tbody th{background:var(--blue);color:var(--navy);border-left:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line);vertical-align:top;padding:11px 8px;text-align:left}
+.kpi-table tbody th .label{display:block;font:800 8.5px/1.2 "Segoe UI",sans-serif;letter-spacing:.11em;text-transform:uppercase;color:#52627a;margin-bottom:2px}
+.kpi-table tbody th strong{font:700 11px Georgia,serif}
 .table-scroll{width:100%;overflow:auto}
 .table-scroll-hint{display:none}
 .kpi-table{border-collapse:collapse;width:100%;min-width:760px;table-layout:fixed}
@@ -414,12 +428,7 @@ h1,.sheet-title{font:700 27px/1.15 Georgia,"Times New Roman",serif;color:var(--n
   <div class="section-head"><h2>Performance scorecard</h2><p>Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.</p></div>
   <div class="period-grid">
     <div class="period-card">
-      <div class="period-top"><span class="label">{esc(d['kpis']['lastMonth']['label'])}</span><strong>{esc(d['kpis']['lastMonth']['period'])}</strong></div>
-      {kpi_table(d['kpis']['lastMonth'])}
-    </div>
-    <div class="period-card">
-      <div class="period-top"><span class="label">{esc(d['kpis']['thisMonth']['label'])}</span><strong>{esc(d['kpis']['thisMonth']['period'])}</strong></div>
-      {kpi_table(d['kpis']['thisMonth'])}
+      {kpi_scorecard(d['kpis']['lastMonth'], d['kpis']['thisMonth'])}
     </div>
   </div>
   <div class="legend"><span>{chip('EE')} Exceeds expectations</span><span>{chip('ME')} Meets expectations</span><span>{chip('BE')} Below expectations</span><span>Trend: ↑ improving · → steady · ↓ needs attention</span></div>
@@ -933,54 +942,59 @@ def section_head(doc, title, note, width_in):
     return table
 
 
-def period_card(doc, period, width_in):
-    strip = doc.add_table(rows=1, cols=2)
-    strip.alignment = WD_TABLE_ALIGNMENT.CENTER
-    no_borders(strip)
-    cell_margins(strip, 35, 70, 35, 70)
-    left, right = strip.rows[0].cells
-    p = cell_para(left)
-    p.paragraph_format.space_after = Pt(0)
-    add_run(p, period["label"].upper(), size=6.8, bold=True, color="#52627A", spacing=0.9)
-    pr = cell_para(right)
-    pr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    pr.paragraph_format.space_after = Pt(0)
-    add_run(pr, period["period"], size=10, bold=True, color=NAVY, font="Georgia")
-    for c in (left, right):
-        shade(c, PALE_BLUE)
-        cell_borders(c, top=(LINE, 4), left=(LINE, 4), bottom=(LINE, 4), right=(LINE, 4))
-    set_table_widths(strip, [width_in * 0.6, width_in * 0.4])
-
-    table = doc.add_table(rows=2, cols=len(period["values"]))
+def scorecard_card(doc, last_month, this_month, width_in):
+    periods = [last_month, this_month]
+    cols = len(last_month["values"]) + 1
+    label_w = width_in * 0.13
+    kpi_w = (width_in - label_w) / len(last_month["values"])
+    table = doc.add_table(rows=3, cols=cols)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table_borders(table, LINE, 4)
     cell_margins(table, 32, 38, 32, 38)
-    for i, value in enumerate(period["values"]):
-        h = table.rows[0].cells[i]
+    head_label = table.rows[0].cells[0]
+    shade(head_label, NAVY)
+    p = cell_para(head_label)
+    p.paragraph_format.space_after = Pt(0)
+    add_run(p, "PERIOD", size=5.4, bold=True, color="FFFFFF")
+    for i, value in enumerate(last_month["values"]):
+        h = table.rows[0].cells[i + 1]
         shade(h, NAVY)
         p = cell_para(h)
         p.paragraph_format.space_after = Pt(0)
         p.paragraph_format.line_spacing = Pt(7.2)
         add_run(p, value["name"].upper(), size=5.4, bold=True, color="FFFFFF")
-        c = table.rows[1].cells[i]
-        c.text = ""
-        p2 = c.paragraphs[0]
-        p2.paragraph_format.space_before = Pt(0)
-        p2.paragraph_format.space_after = Pt(1.5)
-        add_run(p2, value["value"], size=8.8, bold=True, color="#15283E")
-        p3 = c.add_paragraph()
-        p3.paragraph_format.space_before = Pt(0)
-        p3.paragraph_format.space_after = Pt(0)
-        trend = display_trend(value, is_previous_period(period))
-        arrow_color = {"up": GREEN_TX, "down": RED_TX, "flat": "98711E"}.get(trend, "98711E")
-        add_run(p3, arrow(trend) + " ", size=6.4, bold=True, color=arrow_color)
-        code = value["rating"]
-        chip_style = {"EE": ("176B3A", "E8F7EE"), "ME": ("F2C96B", "4A3500"), "BE": ("A83232", "FFFFFF")}.get(code, (PALE, INK))
-        add_run(p3, f" {code} ", size=6.2, bold=True, color=chip_style[1], shade_fill=chip_style[0])
+    for r_index, period in enumerate(periods, start=1):
+        row_cells = table.rows[r_index].cells
+        label_cell = row_cells[0]
+        shade(label_cell, PALE_BLUE)
+        p_label = cell_para(label_cell)
+        p_label.paragraph_format.space_before = Pt(1)
+        p_label.paragraph_format.space_after = Pt(0)
+        add_run(p_label, period["label"].upper(), size=5.6, bold=True, color="#52627A", spacing=0.6)
+        p_period = label_cell.add_paragraph()
+        p_period.paragraph_format.space_before = Pt(0)
+        p_period.paragraph_format.space_after = Pt(0)
+        add_run(p_period, period["period"], size=7.6, bold=True, color=NAVY, font="Georgia")
+        for i, value in enumerate(period["values"]):
+            c = row_cells[i + 1]
+            c.text = ""
+            p2 = c.paragraphs[0]
+            p2.paragraph_format.space_before = Pt(0)
+            p2.paragraph_format.space_after = Pt(1.5)
+            add_run(p2, value["value"], size=8.8, bold=True, color="#15283E")
+            p3 = c.add_paragraph()
+            p3.paragraph_format.space_before = Pt(0)
+            p3.paragraph_format.space_after = Pt(4)
+            trend = display_trend(value, is_previous_period(period))
+            arrow_color = {"up": GREEN_TX, "down": RED_TX, "flat": "98711E"}.get(trend, "98711E")
+            add_run(p3, arrow(trend) + " ", size=6.4, bold=True, color=arrow_color)
+            code = value["rating"]
+            chip_style = {"EE": ("176B3A", "E8F7EE"), "ME": ("F2C96B", "4A3500"), "BE": ("A83232", "FFFFFF")}.get(code, (PALE, INK))
+            add_run(p3, f" {code} ", size=6.2, bold=True, color=chip_style[1], shade_fill=chip_style[0])
     for row in table.rows:
         cant_split(row)
     repeat_header(table.rows[0])
-    set_table_widths(table, [width_in / len(period["values"])] * len(period["values"]))
+    set_table_widths(table, [label_w] + [kpi_w] * (cols - 1))
 
 
 def legend(doc):
@@ -1211,9 +1225,7 @@ def build_docx():
     gap(doc, 7)
     section_head(doc, "Performance scorecard", "Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.", width)
     gap(doc, 4)
-    period_card(doc, d["kpis"]["lastMonth"], width)
-    gap(doc, 3)
-    period_card(doc, d["kpis"]["thisMonth"], width)
+    scorecard_card(doc, d["kpis"]["lastMonth"], d["kpis"]["thisMonth"], width)
     legend(doc)
     gap(doc, 3)
     summary_strip(doc, [(ee_count, "Exceeds"), (me_count, "Meets"), (be_count, "Below")], width)
