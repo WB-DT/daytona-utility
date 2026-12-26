@@ -49,7 +49,8 @@
     overview: 'Overview',
     leaderboard: 'Last 2 Weeks Leaderboard',
     export: 'Last 2 Weeks Data Export',
-    guide: 'Activity Type Guide'
+    guide: 'Activity Type Guide',
+    recommend: 'Catalog Recommendations'
   };
 
   const numberFmt = new Intl.NumberFormat('en-US');
@@ -634,12 +635,64 @@
       if (btn.dataset.page === name) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
     });
-    ['overview', 'leaderboard', 'export', 'guide'].forEach(key => {
+    ['overview', 'leaderboard', 'export', 'guide', 'recommend'].forEach(key => {
       $(`page-${key}`).hidden = key !== name;
     });
     if (name === 'leaderboard') $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
     else $('pageTitle').textContent = NAV_TITLES[name];
     window.scrollTo(0, 0);
+  }
+
+  /* ---------- Recommendations (accounts to send a catalog) ---------- */
+  function renderRecommendations() {
+    // Use all history (ignore date window) but respect non-date filters.
+    const rows = rowsForScope({ date: false, rep: true });
+    const body = $('recommendBody');
+    if (!body) return;
+    body.textContent = '';
+    const cutoff = addDays(todayIso(), -30);
+    const byAccount = new Map();
+    for (const row of rows) {
+      const key = (row.Company || row.AccountNumber || '').trim() || 'Unknown';
+      if (!byAccount.has(key)) {
+        byAccount.set(key, { company: key, account: row.AccountNumber || '', rep: row.Rep || '', branch: row.Branch || '', manager: row.Manager || '', lastDate: '', count: 0 });
+      }
+      const item = byAccount.get(key);
+      item.count += 1;
+      const d = row.EventDate || '';
+      if (d > item.lastDate) {
+        item.lastDate = d;
+        item.rep = row.Rep || item.rep;
+        item.branch = row.Branch || item.branch;
+        item.manager = row.Manager || item.manager;
+        item.account = row.AccountNumber || item.account;
+      }
+    }
+    const candidates = [...byAccount.values()]
+      .filter(item => !item.lastDate || item.lastDate < cutoff)
+      .sort((a, b) => (a.lastDate || '').localeCompare(b.lastDate || ''));
+    if (!candidates.length) {
+      const tr = el('tr');
+      const td = el('td', 'empty-state', 'No accounts need a catalog right now.');
+      td.colSpan = 8;
+      tr.append(td);
+      body.append(tr);
+      return;
+    }
+    for (const item of candidates) {
+      const tr = el('tr');
+      tr.append(
+        el('td', null, item.company),
+        el('td', null, item.account || '—'),
+        el('td', null, item.rep || 'Unassigned'),
+        el('td', null, item.branch || 'Unassigned'),
+        el('td', null, item.manager || 'Unassigned'),
+        el('td', null, item.lastDate ? fmtDay(item.lastDate) : 'Never'),
+        el('td', 'num', fmtInt(item.count)),
+        el('td', null, 'Send catalog')
+      );
+      body.append(tr);
+    }
   }
 
   function render() {
@@ -650,6 +703,7 @@
     renderLeaderboard();
     renderExport();
     renderGuide(rows);
+    renderRecommendations();
   }
 
   function resetFilters() {
