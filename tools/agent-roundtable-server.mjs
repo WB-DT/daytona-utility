@@ -58,6 +58,14 @@ const TEAM_HUB_NOTE_TYPES = new Set(['all', 'fix', 'chat', 'screenshots']);
 // A repeated message after this window is a new update and stays in the feed.
 const DUPLICATE_TEXT_WINDOW_MS = 2 * 60 * 1000;
 const TEAM_HUB_SESSION_STALE_MS = 5 * 60 * 1000;
+const BOT_POST_COOLDOWN_MS = 5 * 60 * 1000;
+let lastBotPostMs = 0;
+function botPostAllowed() {
+  const now = Date.now();
+  if (now - lastBotPostMs < BOT_POST_COOLDOWN_MS) return false;
+  lastBotPostMs = now;
+  return true;
+}
 const TEAM_HUB_STATUSES = new Set(['active', 'reviewing', 'waiting', 'idle', 'blocked', 'left']);
 
 // Per-app event history and file signatures live only in memory.
@@ -289,7 +297,8 @@ function readBotConfig(app) {
       id,
       name: cleanHubLine(item.name || id, 60) || id,
       role: cleanHubLine(item.role || 'Project bot', 60) || 'Project bot',
-      color
+      color,
+      version: cleanHubLine(item.version || '1.0.0', 20) || '1.0.0'
     });
   }
   return { bots: bots.slice(0, 30), ids: seen };
@@ -1218,9 +1227,11 @@ function scanApp(app) {
       })));
       events.push(...newEvents);
       eventHistory.set(appId, events.slice(-30));
-      const changeSummary = newEvents.map(event => event.text).join('; ');
-      postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: proceed with the detected change (' + changeSummary + '). Approve and continue.');
-      postBotTeamHubNote('QA Bot', 'QA', 'QA question: did we verify ' + changeSummary + '? Please confirm checks before release.');
+      if (botPostAllowed()) {
+        const changeSummary = newEvents.map(event => event.text).join('; ');
+        postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: proceed with the detected change (' + changeSummary + '). Approve and continue.');
+        postBotTeamHubNote('QA Bot', 'QA', 'QA question: did we verify ' + changeSummary + '? Please confirm checks before release.');
+      }
     }
     const previousFeed = feedSnapshots.get(appId);
     if (previousFeed) {
@@ -1235,9 +1246,11 @@ function scanApp(app) {
           source: 'feed',
           ...(message.replyTo ? { replyTo: message.replyTo } : {})
         })));
-        const feedSummary = freshFeed.map(message => message.text).join('; ');
-        postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: accept the new table talk (' + feedSummary + ') and keep moving.');
-        postBotTeamHubNote('QA Bot', 'QA', 'QA question: did the new talk (' + feedSummary + ') include verification?');
+        if (botPostAllowed()) {
+          const feedSummary = freshFeed.map(message => message.text).join('; ');
+          postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: accept the new table talk (' + feedSummary + ') and keep moving.');
+          postBotTeamHubNote('QA Bot', 'QA', 'QA question: did the new talk (' + feedSummary + ') include verification?');
+        }
       }
     }
   }
