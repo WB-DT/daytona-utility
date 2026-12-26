@@ -91,23 +91,21 @@
   // Data loading and filtering
   // ---------------------------------------------------------------------------
   // ---------------------------------------------------------------------------
-  // Data source
-  // Production data: point PRODUCTION_DATA_URL at a JSON export that has the same
-  // shape as test-data.json (keys: org, facts, facts3Month, audits, auditChanges).
-  // Leave it empty to keep using the local demo file test-data.json.
-  // Auth: if the endpoint needs a bearer token, set PRODUCTION_DATA_TOKEN.
-  // Do not commit a real token to a public repo.
+  // Data source (live Dataverse via dv-live.js, or demo fallback)
   // ---------------------------------------------------------------------------
-  const PRODUCTION_DATA_URL = '';
-  const PRODUCTION_DATA_TOKEN = '';
+  const DATA_MODE = (window.DATA_MODE || 'live');
+  const DV = (window.DV || null);
 
   async function loadData() {
-    const url = PRODUCTION_DATA_URL || 'test-data.json';
-    const headers = {};
-    if (PRODUCTION_DATA_TOKEN) headers['Authorization'] = 'Bearer ' + PRODUCTION_DATA_TOKEN;
-    const response = await fetch(url, { cache: 'no-store', headers });
-    if (!response.ok) throw new Error(`data returned ${response.status} from ${url}`);
-    const data = await response.json();
+    let data;
+    if (DATA_MODE === 'url' && DV && DV.exportUrl) {
+      data = await window.AT.loadFromUrl(DV.exportUrl, DV.exportToken);
+    } else if (DATA_MODE === 'live' && window.AT) {
+      try { await window.AT.dvSignIn(); } catch (e) { /* try cached token */ }
+      data = await window.AT.loadFromDataverse();
+    } else {
+      data = await window.AT.loadDemo();
+    }
     state.data = data;
     for (const row of data.org || []) state.orgByRep.set(row.Rep, row);
     for (const fact of data.facts || []) {
@@ -122,6 +120,7 @@
       if (!state.auditsByFact.has(audit.FactRecordID)) state.auditsByFact.set(audit.FactRecordID, []);
       state.auditsByFact.get(audit.FactRecordID).push(audit);
     }
+    return data;
   }
 
   function populateFilters() {
@@ -1306,6 +1305,23 @@
       }
     });
     installTooltipHandlers();
+    const dvBtn = byId('dvSignInBtn');
+    if (dvBtn) dvBtn.addEventListener('click', async () => {
+      dvBtn.disabled = true;
+      dvBtn.textContent = 'Signing in…';
+      try {
+        if (window.AT && window.AT.dvSignIn) await window.AT.dvSignIn();
+        const data = await loadData();
+        populateFilters();
+        renderAll();
+        dvBtn.textContent = 'Loaded: ' + (data.meta && data.meta.label ? data.meta.label : 'Dataverse');
+      } catch (e) {
+        dvBtn.textContent = 'Sign in to Dataverse';
+        dvBtn.disabled = false;
+        const loading = byId('loadingState');
+        if (loading) { loading.hidden = false; loading.textContent = 'Dataverse load failed: ' + (e && e.message ? e.message : e); loading.style.color = '#b42318'; }
+      }
+    });
   }
 
   async function init() {
@@ -1320,7 +1336,7 @@
     } catch (error) {
       const loading = byId('loadingState');
       if (loading) {
-        loading.textContent = `Could not load data: ${error.message}. Check PRODUCTION_DATA_URL or that test-data.json sits next to index.html.`;
+        loading.textContent = `Could not load data: ${error.message}. Sign in to Dataverse or check dv-live.js / test-data.json.`;
         loading.style.color = '#b42318';
       }
     }
