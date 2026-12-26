@@ -133,6 +133,14 @@
     const end = todayIso();
     return { start: addDays(end, -13), end };
   }
+  function windowLabel() {
+    const w = state.filters.window;
+    if (w === 'l2w') return 'Last 2 Weeks';
+    if (w === '30') return 'Last 30 Days';
+    if (w === '90') return 'Last 90 Days';
+    if (w === 'all') return 'All Time';
+    return 'Custom Range';
+  }
   function currentWindow() {
     const { window } = state.filters;
     const l2w = l2wBounds();
@@ -365,6 +373,7 @@
 
   function renderLeaderboard() {
     const { bounds, list, grand, poolCount } = buildLeaderboard();
+    $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
     const selectedRep = state.filters.rep;
     const shown = selectedRep ? list.filter(item => item.rep === selectedRep) : list;
     const total = poolCount;
@@ -382,11 +391,11 @@
     const kpis = $('leaderboardKpis');
     kpis.textContent = '';
     kpis.append(
-      kpiCard({ label: 'Last 2 Weeks Total', value: fmtInt(total), sub: `${fmtInt(active)} active reps`, accent: 'blue' }),
-      kpiCard({ label: 'Last 2 Weeks ACT', value: fmtInt(act), sub: `${fmtPct(act, total)} of window`, accent: 'teal' }),
-      kpiCard({ label: 'Last 2 Weeks Manual', value: fmtInt(manual), sub: `${fmtPct(manual, total)} of window`, accent: 'gold' }),
-      kpiCard({ label: 'Reps Active (2 Weeks)', value: fmtInt(active), sub: `Grand total ${fmtInt(grand)}` }),
-      kpiCard({ label: 'Avg per Rep (2 Weeks)', value: active ? (total / active).toFixed(1) : '0.0', sub: 'Records per active rep' })
+      kpiCard({ label: `${windowLabel()} Total`, value: fmtInt(total), sub: `${fmtInt(active)} active reps`, accent: 'blue' }),
+      kpiCard({ label: `${windowLabel()} ACT`, value: fmtInt(act), sub: `${fmtPct(act, total)} of window`, accent: 'teal' }),
+      kpiCard({ label: `${windowLabel()} Manual`, value: fmtInt(manual), sub: `${fmtPct(manual, total)} of window`, accent: 'gold' }),
+      kpiCard({ label: `Reps Active`, value: fmtInt(active), sub: `Grand total ${fmtInt(grand)}` }),
+      kpiCard({ label: 'Avg per Rep', value: active ? (total / active).toFixed(1) : '0.0', sub: 'Records per active rep' })
     );
 
     const body = $('leaderboardBody');
@@ -628,7 +637,8 @@
     ['overview', 'leaderboard', 'export', 'guide'].forEach(key => {
       $(`page-${key}`).hidden = key !== name;
     });
-    $('pageTitle').textContent = NAV_TITLES[name];
+    if (name === 'leaderboard') $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
+    else $('pageTitle').textContent = NAV_TITLES[name];
     window.scrollTo(0, 0);
   }
 
