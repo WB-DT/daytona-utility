@@ -868,16 +868,23 @@
   async function poll() {
     if (state.paused) return;
     const pollToken = ++state.pollSeq;
+    const isGitHubPages = /github\.io$/i.test(location.hostname || '');
     try {
-      let response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
       let payload;
-      if (response.ok) {
-        payload = await response.json();
-      } else {
-        // Fallback for the published (GitHub Pages) copy: read the static snapshot.
+      if (isGitHubPages || !API_BASE) {
+        // Published (GitHub Pages) copy: read the static snapshot directly.
         const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!pub.ok) throw new Error(`Server returned ${response.status}`);
+        if (!pub.ok) throw new Error(`Server returned ${pub.status}`);
         payload = await pub.json();
+      } else {
+        let response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
+        if (response.ok) {
+          payload = await response.json();
+        } else {
+          const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (!pub.ok) throw new Error(`Server returned ${response.status}`);
+          payload = await pub.json();
+        }
       }
       if (pollToken !== state.pollSeq) return;
       setOffline(false);
