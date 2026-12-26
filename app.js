@@ -90,9 +90,23 @@
   // ---------------------------------------------------------------------------
   // Data loading and filtering
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // Data source
+  // Production data: point PRODUCTION_DATA_URL at a JSON export that has the same
+  // shape as test-data.json (keys: org, facts, facts3Month, audits, auditChanges).
+  // Leave it empty to keep using the local demo file test-data.json.
+  // Auth: if the endpoint needs a bearer token, set PRODUCTION_DATA_TOKEN.
+  // Do not commit a real token to a public repo.
+  // ---------------------------------------------------------------------------
+  const PRODUCTION_DATA_URL = '';
+  const PRODUCTION_DATA_TOKEN = '';
+
   async function loadData() {
-    const response = await fetch('test-data.json', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`test data returned ${response.status}`);
+    const url = PRODUCTION_DATA_URL || 'test-data.json';
+    const headers = {};
+    if (PRODUCTION_DATA_TOKEN) headers['Authorization'] = 'Bearer ' + PRODUCTION_DATA_TOKEN;
+    const response = await fetch(url, { cache: 'no-store', headers });
+    if (!response.ok) throw new Error(`data returned ${response.status} from ${url}`);
     const data = await response.json();
     state.data = data;
     for (const row of data.org || []) state.orgByRep.set(row.Rep, row);
@@ -1306,7 +1320,7 @@
     } catch (error) {
       const loading = byId('loadingState');
       if (loading) {
-        loading.textContent = `Could not load local test data: ${error.message}. Check that test-data.json sits next to index.html.`;
+        loading.textContent = `Could not load data: ${error.message}. Check PRODUCTION_DATA_URL or that test-data.json sits next to index.html.`;
         loading.style.color = '#b42318';
       }
     }
