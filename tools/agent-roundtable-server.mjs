@@ -60,6 +60,11 @@ const DUPLICATE_TEXT_WINDOW_MS = 2 * 60 * 1000;
 const TEAM_HUB_SESSION_STALE_MS = 5 * 60 * 1000;
 const BOT_POST_COOLDOWN_MS = 5 * 60 * 1000;
 let lastBotPostMs = 0;
+const AGREE_WINDOW_MS = 60 * 1000;
+let lastCeoPostMs = 0;
+let lastQaPostMs = 0;
+let agreementCount = 0;
+let lastAgreementMs = 0;
 function botPostAllowed() {
   const now = Date.now();
   if (now - lastBotPostMs < BOT_POST_COOLDOWN_MS) return false;
@@ -731,6 +736,21 @@ function postBotTeamHubNote(from, role, text, project = '') {
     const existing = readTeamHubFeed().notes;
     writeTeamHubFeed([entry, ...existing]);
     appendTeamHubLog({ id: entry.id, ts: now, kind: 'bot', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'bot' });
+    const nowMs = Date.parse(now);
+    if (entry.from === 'CEO Bot') lastCeoPostMs = nowMs;
+    if (entry.from === 'QA Bot') lastQaPostMs = nowMs;
+    // Detect when CEO and QA both post within the agree window.
+    if (lastCeoPostMs && lastQaPostMs && Math.abs(lastCeoPostMs - lastQaPostMs) <= AGREE_WINDOW_MS) {
+      if (nowMs - lastAgreementMs > AGREE_WINDOW_MS) {
+        agreementCount += 1;
+        lastAgreementMs = nowMs;
+        if (agreementCount >= 2) {
+          agreementCount = 0;
+          const instr = 'CEO and QA agreed twice. How to proceed: 1) Apply the agreed change. 2) Run checks. 3) Report results. I can take over your laptop to apply this if you approve.';
+          postBotTeamHubNote('Buffy', 'Coordinator', instr);
+        }
+      }
+    }
     return entry;
   } catch (error) {
     console.error(`Could not post bot team hub note: ${error.message}`);
