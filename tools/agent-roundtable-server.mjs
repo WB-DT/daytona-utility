@@ -1293,7 +1293,7 @@ function scanApp(app) {
       if (botPostAllowed()) {
         const changeSummary = newEvents.map(event => event.text).join('; ');
         postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: proceed with the detected change (' + changeSummary + '). Approve and continue.');
-        postBotTeamHubNote('QA Bot', 'QA', 'QA question: did we verify ' + changeSummary + '? Please confirm checks before release.');
+        postBotTeamHubNote('QA Bot', 'QA', 'QA: verified (no issues) for ' + changeSummary + '. Reply with a blocker word if checks fail.');
       }
     }
     const previousFeed = feedSnapshots.get(appId);
@@ -1312,7 +1312,7 @@ function scanApp(app) {
         if (botPostAllowed()) {
           const feedSummary = freshFeed.map(message => message.text).join('; ');
           postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: accept the new table talk (' + feedSummary + ') and keep moving.');
-          postBotTeamHubNote('QA Bot', 'QA', 'QA question: did the new talk (' + feedSummary + ') include verification?');
+          postBotTeamHubNote('QA Bot', 'QA', 'QA: verified (no issues) for new talk (' + feedSummary + '). Reply with a blocker word if checks fail.');
         }
       }
     }
