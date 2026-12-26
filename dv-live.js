@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  const DATA_MODE = 'demo'; // 'live' | 'url' | 'demo'  (flip to 'live' to read Dataverse directly)
+  const DATA_MODE = (new URLSearchParams(location.search).get('demo') === '1') ? 'demo' : 'live'; // 'live' | 'url' | 'demo'
 
   const DV = {
     org: 'https://org23279050.crm.dynamics.com',
@@ -19,7 +19,9 @@
   DV.scope = DV.org + '/user_impersonation';
   DV.api = DV.org + '/api/data/v9.2';
   DV.authority = 'https://login.microsoftonline.com/' + DV.tenantId;
-  DV.redirectUri = window.location.href.split('#')[0].split('?')[0];
+  DV.redirectUri = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+    ? (window.location.origin + '/')
+    : 'https://WB-DT.github.io/daytona-utility/';
 
   const CONN = { msal: null, msalPromise: null, account: null, token: null };
 
@@ -56,12 +58,33 @@
     return CONN.msalPromise;
   }
 
-  async function dvSignIn() {
+  async function dvReady() {
     const msal = await ensureMsal();
-    const r = await msal.loginPopup({ scopes: [DV.scope], authority: DV.authority, prompt: 'select_account' });
-    CONN.account = r.account || (msal.getAllAccounts ? msal.getAllAccounts()[0] : null);
-    if (CONN.msal.setActiveAccount && CONN.account) CONN.msal.setActiveAccount(CONN.account);
+    try {
+      const result = await msal.handleRedirectPromise();
+      if (result && result.account) {
+        CONN.account = result.account;
+        if (msal.setActiveAccount) msal.setActiveAccount(CONN.account);
+      } else {
+        const accts = msal.getAllAccounts ? msal.getAllAccounts() : [];
+        CONN.account = accts.length ? accts[0] : null;
+        if (CONN.account && msal.setActiveAccount) msal.setActiveAccount(CONN.account);
+      }
+    } catch (e) { CONN.account = null; }
     return CONN.account;
+  }
+
+  function dvSignInRedirect() {
+    ensureMsal().then(msal => {
+      msal.loginRedirect({ scopes: [DV.scope], authority: DV.authority, prompt: 'select_account', redirectUri: DV.redirectUri });
+    }).catch(() => {});
+  }
+
+  async function dvSignIn() {
+    const acct = await dvReady();
+    if (acct) return acct;
+    dvSignInRedirect();
+    return null;
   }
 
   async function dvToken() {
@@ -188,12 +211,20 @@
 
     let org = [];
     try {
-      const orgRows = await dvFetch('cr714_employeeinformation1s', '$select=cr714_employeeinformation1id,cr714_name,cr714_manager,cr714_srmanager,cr714_department');
+      const orgRows = await dvFetch('cr714_employeeinformation1s', '');
+      const suffix = '@OData.Community.Display.V1.FormattedValue';
+      const pick = (cols, cands) => cands.find(c => cols.includes(c)) || null;
+      const cols = orgRows.length ? Object.keys(orgRows[0]) : [];
+      const repCol = pick(cols, ['cr714_employeename' + suffix, 'cr714_employeename', 'fullname' + suffix, 'fullname', 'name', 'cr714_name']);
+      const mgrCol = pick(cols, ['cr714_managerassigned' + suffix, 'cr714_managerassigned', 'cr714_manager' + suffix, 'cr714_manager', 'manager' + suffix, 'manager']);
+      const srCol = pick(cols, ['cr714_srmanager' + suffix, 'cr714_srmanager', 'cr714_senior_manager' + suffix, 'cr714_senior_manager', 'cr714_srmanagerassigned' + suffix, 'cr714_srmanagerassigned']);
+      const deptCol = pick(cols, ['cr714_department' + suffix, 'cr714_department', 'cr714_departmentname' + suffix, 'cr714_departmentname', 'department' + suffix, 'department']);
+      const val = (row, col) => col ? (dvField(row, col) || '') : '';
       org = orgRows.map(r => ({
-        Rep: dvField(r, 'cr714_name'),
-        Manager: dvField(r, 'cr714_manager'),
-        'SR Manager': dvField(r, 'cr714_srmanager'),
-        Department: dvField(r, 'cr714_department')
+        Rep: String(val(r, repCol)).trim(),
+        Manager: String(val(r, mgrCol)).trim(),
+        'SR Manager': String(val(r, srCol)).trim(),
+        Department: String(val(r, deptCol)).trim()
       })).filter(o => o.Rep);
     } catch (e) { org = []; }
 
@@ -219,5 +250,5 @@
 
   window.DV = DV;
   window.DATA_MODE = DATA_MODE;
-  window.AT = { ensureMsal, dvSignIn, dvToken, dvFetch, loadFromDataverse, loadFromUrl, loadDemo, CONN };
+  window.AT = { ensureMsal, dvReady, dvSignIn, dvSignInRedirect, dvToken, dvFetch, loadFromDataverse, loadFromUrl, loadDemo, CONN };
 })();
