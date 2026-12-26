@@ -5,6 +5,7 @@
   const {
     API_BASE, dateKeyLocal, el, emptyTracker, longDateLabel, round2, shortDateLabel, state, trackerFor
   } = RT;
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
   const { entryHasData } = RT.trackerRules;
   const { renderAppStats, renderTracker, trackerDay, trackerForApp } = RT;
 
@@ -97,6 +98,7 @@
   }
 
   function postTracker(body) {
+    if (isGitHubPages) throw new Error('Server unavailable on GitHub Pages.');
     return fetch(`${API_BASE}/api/tracker`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(async response => {
@@ -137,6 +139,9 @@
     }
     renderTracker();
     renderAppStats();
+    if (payload?.teamHub && typeof RT.updateTeamHub === 'function') {
+      RT.updateTeamHub({ apps: state.apps, teamHub: payload.teamHub });
+    }
   }
 
   function announceTracker(message) {

@@ -3,6 +3,7 @@
   'use strict';
 
   const { API_BASE, clockTime, relativeTime, setText } = RT;
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
   const SEVERITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
   const SEVERITY_RANK = { high: 0, medium: 1, low: 2 };
   let initialized = false;
@@ -109,9 +110,27 @@
     metaParts.push(`#${request.id}`);
     item.append(makeNode('p', 'fix-request-meta', metaParts.join(' · ')));
 
-    if (request.details) item.append(makeNode('p', 'fix-request-details', request.details));
+    if (request.details) {
+      const detailText = String(request.details);
+      if (detailText.length > 280) {
+        const more = makeNode('details', 'fix-request-more');
+        more.append(makeNode('summary', '', 'Show full error details'));
+        more.append(makeNode('p', 'fix-request-details', detailText));
+        item.append(more);
+      } else {
+        item.append(makeNode('p', 'fix-request-details', detailText));
+      }
+    }
     if (request.status === 'done' && request.resolution) {
-      item.append(makeNode('p', 'fix-request-resolution', `Fix: ${request.resolution}`));
+      const resolutionText = `Fix: ${request.resolution}`;
+      if (resolutionText.length > 320) {
+        const more = makeNode('details', 'fix-request-more fix-request-more--resolution');
+        more.append(makeNode('summary', '', 'Show fix details'));
+        more.append(makeNode('p', 'fix-request-resolution', resolutionText));
+        item.append(more);
+      } else {
+        item.append(makeNode('p', 'fix-request-resolution', resolutionText));
+      }
     }
 
     const footer = makeNode('div', 'fix-request-foot');
@@ -143,6 +162,7 @@
   }
 
   async function refreshFixRequests() {
+    if (isGitHubPages) return;
     try {
       const response = await fetch(`${API_BASE}/api/fix-requests?t=${Date.now()}`, { cache: 'no-store' });
       if (!response.ok) return;
@@ -153,6 +173,7 @@
   }
 
   async function postRequest(body) {
+    if (isGitHubPages) throw new Error('Server unavailable on GitHub Pages.');
     const response = await fetch(`${API_BASE}/api/fix-requests`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

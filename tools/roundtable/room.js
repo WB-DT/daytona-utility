@@ -7,6 +7,7 @@
     currentHubScope, emptyTracker, formatCount, hubNotesInScope, hubScopeHasMore, hubScopeTotalCount, messageAuthor, monthKeyLocal,
     reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor, talkFilterRules
   } = RT;
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
 
   function buildSeats() {
     el.seats.replaceChildren();
@@ -395,6 +396,7 @@
   }
 
   function fetchNextHubPage(limit) {
+    if (isGitHubPages) return Promise.resolve({ loaded: 0, hasMore: false, noteCount: state.hubNotesTotal });
     if (state.hubNotesLoadPromise) return state.hubNotesLoadPromise;
     if (!state.hubNotesHasMore) return Promise.resolve({ loaded: 0, hasMore: false, noteCount: state.hubNotesTotal });
     const cursor = state.hubNotesCursor || state.hubNotes[state.hubNotes.length - 1]?.id || '';
@@ -474,6 +476,7 @@
   }
 
   async function loadFilteredHubNotes(params = '', { before = '', limit = ARCHIVE_PAGE, signal } = {}) {
+    if (isGitHubPages) return { notes: [], matchCount: 0, hasMore: false, nextBefore: '' };
     const base = typeof params === 'string' ? params.trim() : new URLSearchParams(params || {}).toString();
     const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 60) : ARCHIVE_PAGE;
     const parts = [];

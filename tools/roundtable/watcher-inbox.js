@@ -3,6 +3,7 @@
   'use strict';
 
   const { API_BASE, clockTime, relativeTime, setText } = RT;
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
   const EVENT_LABELS = { new: 'New', updated: 'Updated', reopened: 'Reopened' };
   const SEVERITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
   let initialized = false;
@@ -83,7 +84,13 @@
       els.mark.disabled = marking;
     }
     if (els.wrap) els.wrap.hidden = unreadEvents.length === 0;
-    if (els.empty) els.empty.hidden = unreadEvents.length > 0;
+    if (els.empty) {
+      const totalEvents = Number.isFinite(Number(inbox?.total)) ? Number(inbox.total) : 0;
+      setText(els.empty, unreadEvents.length === 0 && totalEvents > 0
+        ? `No new watcher events. ${totalEvents} event${totalEvents === 1 ? '' : 's'} recorded so far.`
+        : 'No new watcher events. New fix requests and status changes show here.');
+      els.empty.hidden = unreadEvents.length > 0;
+    }
     if (els.more) {
       const hiddenCount = Math.max(0, unread - unreadEvents.length);
       setText(els.more, hiddenCount > 0 ? `Showing the latest ${unreadEvents.length} of ${unread} new events. Run node tools/team-hub.mjs inbox --all to see every event.` : '');
@@ -107,6 +114,7 @@
   }
 
   async function markAllRead() {
+    if (isGitHubPages) return;
     if (marking) return;
     showError('');
     marking = true;

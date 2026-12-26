@@ -2,7 +2,8 @@
 (function (RT) {
   'use strict';
 
-  const { API_BASE, clockTime, formatCount, formatHours, formatMoney, hubProjectLabel, relativeTime, setAttr, setClass, setText, state } = RT;
+  const { API_BASE, clockTime, formatCount, formatHours, formatMoney, hubProjectLabel, relativeTime, setAttr, setClass, setText, state, talkFilterRules } = RT;
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
   const sessionKey = 'roundtable.teamHub.sessionId';
   let initialized = false;
   let renderSignature = '';
@@ -65,7 +66,8 @@
       els.apps.replaceChildren();
       return;
     }
-    setText(els.appsNote, `Live from ${apps.length} project tracker${apps.length === 1 ? '' : 's'} (today is ${stats.todayKey || 'today'}):`);
+    const chatCount = Number(stats?.conversationSavings?.count) || 0;
+    setText(els.appsNote, `Live from ${apps.length} project tracker${apps.length === 1 ? '' : 's'}${chatCount ? ` plus ${chatCount} chat conversation${chatCount === 1 ? '' : 's'}` : ''} (today is ${stats.todayKey || 'today'}):`);
     els.apps.hidden = false;
     els.apps.replaceChildren();
     for (const app of apps) {
@@ -79,8 +81,19 @@
     }
   }
 
+  function sessionState(session) {
+    const status = String(session.status || '').toLowerCase();
+    if (session.active) return { itemClass: ' is-active', stateClass: ' is-active', label: 'Active' };
+    if (status === 'waiting' || status === 'blocked') {
+      return { itemClass: ' is-waiting', stateClass: ' is-waiting', label: status === 'blocked' ? 'Blocked' : 'Waiting' };
+    }
+    if (status === 'idle') return { itemClass: '', stateClass: '', label: 'Idle' };
+    return { itemClass: '', stateClass: '', label: 'Recent' };
+  }
+
   function syncSessionItem(item, session) {
-    const nextClass = `team-hub-session${session.active ? ' is-active' : ''}`;
+    const state = sessionState(session);
+    const nextClass = `team-hub-session${state.itemClass}`;
     if (item.className !== nextClass) item.className = nextClass;
     if (session.id) item.dataset.sessionId = session.id;
     const dot = item.querySelector('.team-hub-session-dot');
@@ -96,9 +109,16 @@
     }
     const stateEl = item.querySelector('.team-hub-session-state');
     if (stateEl) {
-      const nextState = `team-hub-session-state${session.active ? ' is-active' : ''}`;
+      const nextState = `team-hub-session-state${state.stateClass}`;
       if (stateEl.className !== nextState) stateEl.className = nextState;
-      setText(stateEl, session.active ? 'Active' : 'Recent');
+      setText(stateEl, state.label);
+    }
+    const hours = Number(session.hoursSaved) || 0;
+    const savingsEl = item.querySelector('.team-hub-session-savings');
+    if (savingsEl) {
+      const hasSavings = hours > 0;
+      setText(savingsEl, hasSavings ? `Saved ${formatHours(hours)} · ${formatMoney(Number(session.costSavings) || 0)}` : '');
+      savingsEl.hidden = !hasSavings;
     }
     const idEl = item.querySelector('.team-hub-session-id');
     if (idEl) {
@@ -111,7 +131,7 @@
       updatedEl.hidden = !session.updatedAt;
     }
     const meta = item.querySelector('.team-hub-session-meta');
-    if (meta) meta.hidden = !session.id && !session.updatedAt;
+    if (meta) meta.hidden = !session.id && !session.updatedAt && !(hours > 0);
     const summary = item.querySelector('.team-hub-session-summary');
     if (summary) {
       setText(summary, session.summary || '');
@@ -120,17 +140,22 @@
   }
 
   function sessionItem(session) {
-    const item = makeNode('li', `team-hub-session${session.active ? ' is-active' : ''}`);
+    const state = sessionState(session);
+    const item = makeNode('li', `team-hub-session${state.itemClass}`);
     if (session.id) item.dataset.sessionId = session.id;
     const top = makeNode('div', 'team-hub-session-top');
     top.append(
       makeNode('span', `team-hub-session-dot${session.active ? ' is-active' : ''}`),
       makeNode('strong', 'team-hub-session-label'),
       makeNode('span', 'team-hub-role'),
-      makeNode('span', 'team-hub-session-state')
+      makeNode('span', `team-hub-session-state${state.stateClass}`)
     );
     const meta = makeNode('div', 'team-hub-session-meta');
-    meta.append(makeNode('span', 'team-hub-session-id'), makeNode('span', 'team-hub-session-updated'));
+    meta.append(
+      makeNode('span', 'team-hub-session-id'),
+      makeNode('span', 'team-hub-session-updated'),
+      makeNode('span', 'team-hub-session-savings')
+    );
     const summary = makeNode('p', 'team-hub-session-summary');
     item.append(top, meta, summary);
     syncSessionItem(item, session);
@@ -185,11 +210,28 @@
     select.value = options.some(item => item.id === current) ? current : '';
   }
 
+  function isWatcherNote(note) {
+    return talkFilterRules.isRoutineWatcherNote(note);
+  }
+
+  function notePreview(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= 150) return clean;
+    return `${clean.slice(0, 148).replace(/\s+\S*$/, '')}…`;
+  }
+
   function renderNotes(notes, total, apps = null) {
     if (!els.notes) return;
     const items = Array.isArray(notes) ? notes : [];
     const count = Number.isFinite(total) ? total : items.length;
-    const visible = items.slice(0, 12);
+    const limit = 12;
+    // Prefer human updates over routine watcher check-ins so the newest real chat
+    // text stays visible. Routine watcher logs remain in the full history and totals.
+    const meaningful = items.filter(note => !isWatcherNote(note));
+    const routine = items.filter(isWatcherNote);
+    const visible = [...meaningful.slice(0, limit)];
+    if (visible.length < limit) visible.push(...routine.slice(0, limit - visible.length));
+    visible.sort((a, b) => (Date.parse(b?.ts) || 0) - (Date.parse(a?.ts) || 0));
     setText(els.noteCount, `${count} note${count === 1 ? '' : 's'}${count > visible.length ? ` · latest ${visible.length}` : ''}`);
     if (els.notesWrap) els.notesWrap.hidden = visible.length === 0;
     if (els.notesEmpty) els.notesEmpty.hidden = visible.length > 0;
@@ -199,7 +241,7 @@
     els.notes.dataset.sig = sig;
     els.notes.replaceChildren();
     for (const note of visible) {
-      const item = makeNode('li', 'team-hub-note');
+      const item = makeNode('li', `team-hub-note${isWatcherNote(note) ? ' is-watcher' : ''}`);
       if (note.id) item.dataset.noteId = note.id;
       const head = makeNode('div', 'team-hub-note-head');
       head.append(makeNode('strong', 'team-hub-note-from', note.from || 'Teammate'));
@@ -210,7 +252,16 @@
       if (note.ts) setAttr(time, 'datetime', note.ts);
       head.append(time);
       item.append(head);
-      item.append(makeNode('p', 'team-hub-note-text', note.text || ''));
+      const noteText = String(note.text || '');
+      if (noteText.length > 320) {
+        const more = makeNode('details', 'team-hub-note-more');
+        const summary = makeNode('summary', '');
+        summary.append(document.createTextNode(notePreview(noteText)), makeNode('span', 'team-hub-note-more-label', ' Show full update'));
+        more.append(summary, makeNode('p', 'team-hub-note-text', noteText));
+        item.append(more);
+      } else {
+        item.append(makeNode('p', 'team-hub-note-text', noteText));
+      }
       els.notes.append(item);
     }
     if (scrollTop && els.notesWrap) els.notesWrap.scrollTop = scrollTop;
@@ -221,7 +272,8 @@
     if (!hub || typeof hub !== 'object') return;
     const apps = Array.isArray(payload.apps) ? payload.apps : (Array.isArray(state.apps) && state.apps.length ? state.apps : (hub.stats?.apps || []));
     syncProjectOptions(apps);
-    const notes = Array.isArray(hub.notes) ? hub.notes : [];
+    const allNotes = Array.isArray(hub.notes) ? hub.notes : [];
+    const notes = Array.isArray(hub.highlights) && hub.highlights.length ? hub.highlights : allNotes;
     const nextSignature = JSON.stringify([
       hub.updatedAt || '',
       hub.noteCount || 0,
@@ -254,6 +306,7 @@
   }
 
   async function refreshTeamHub() {
+    if (isGitHubPages) return;
     try {
       const response = await fetch(`${API_BASE}/api/team-hub?t=${Date.now()}`, { cache: 'no-store' });
       if (!response.ok) return;
@@ -265,6 +318,7 @@
 
   async function submitNote(event) {
     event.preventDefault();
+    if (isGitHubPages) { showError('Posting is only available with the local server running.'); return; }
     if (posting) return;
     const from = String(els.from?.value || '').trim();
     const role = String(els.role?.value || '').trim();
