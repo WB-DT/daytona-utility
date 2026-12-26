@@ -373,7 +373,7 @@
 
   function renderLeaderboard() {
     const { bounds, list, grand, poolCount } = buildLeaderboard();
-    $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
+    if (state.page === 'leaderboard') $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
     const selectedRep = state.filters.rep;
     const shown = selectedRep ? list.filter(item => item.rep === selectedRep) : list;
     const total = poolCount;
