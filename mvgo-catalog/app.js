@@ -328,8 +328,9 @@
 
   /* ---------- Leaderboard ---------- */
   function buildLeaderboard() {
-    const bounds = l2wBounds();
-    const pool = state.rows.filter(row => matchNonRep(row) && inRange(row, bounds.start, bounds.end));
+    const win = currentWindow();
+    const bounds = { start: win.start, end: win.end };
+    const pool = state.rows.filter(row => matchNonRep(row) && inRange(row, win.start, win.end));
     const byRep = new Map();
     for (const row of pool) {
       const name = row.Rep || 'Unassigned';
@@ -374,7 +375,7 @@
     $('leaderboardNote').textContent = '';
     const note = $('leaderboardNote');
     note.append(
-      el('strong', null, `Rolling 14 days: ${rangeLabel(bounds.start, bounds.end)}. `),
+      el('strong', null, `${rangeLabel(bounds.start, bounds.end)}. `),
       document.createTextNode('Reps are ranked by total catalog records in this window under the current filters.')
     );
 
@@ -393,7 +394,7 @@
     if (!shown.length) {
       const tr = el('tr');
       const td = el('td', 'empty-state', list.length
-        ? 'The selected rep has no catalog records in the rolling 14 days under the current filters.'
+        ? `The selected rep has no catalog records in ${rangeLabel(bounds.start, bounds.end)} under the current filters.`
         : `No catalog records in ${rangeLabel(bounds.start, bounds.end)} match the current filters.`);
       td.colSpan = 9;
       tr.append(td);
@@ -634,12 +635,11 @@
   function render() {
     if (!state.rows.length) return;
     const rows = rowsForScope({ date: true, rep: true });
-    const allDateRows = rowsForScope({ date: false, rep: true });
     updateStatus(rows);
     renderOverview(rows);
     renderLeaderboard();
     renderExport();
-    renderGuide(allDateRows);
+    renderGuide(rows);
   }
 
   function resetFilters() {
