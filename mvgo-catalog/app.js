@@ -736,12 +736,20 @@
     $('f-from').value = bounds.start;
     $('f-to').value = bounds.end;
     try {
-      const res = await fetch('test-data.json', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for test-data.json`);
-      const data = await res.json();
-      if (!Array.isArray(data.rows)) throw new Error('test-data.json has no rows list.');
+      let data;
+      if (typeof window.loadMVGOData === 'function') {
+        $('filterStatus').textContent = 'Loading live data from Dataverse…';
+        data = await window.loadMVGOData();
+      } else {
+        const res = await fetch('test-data.json', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status} for test-data.json`);
+        data = await res.json();
+      }
+      if (!Array.isArray(data.rows)) throw new Error('Data has no rows list.');
       state.rows = data.rows;
-      state.meta = { generatedAt: data.generatedAt, rowCount: data.rowCount };
+      state.meta = { generatedAt: data.generatedAt, rowCount: data.rowCount, sourceNote: (data.meta && data.meta.sourceNote) || '' };
+      const note = $('dataSourceNote');
+      if (note && state.meta.sourceNote) note.textContent = state.meta.sourceNote;
       buildSelects();
       render();
     } catch (error) {
