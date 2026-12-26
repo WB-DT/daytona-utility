@@ -5,7 +5,7 @@
   const {
     AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime,
     currentHubScope, emptyTracker, formatCount, hubNotesInScope, hubScopeHasMore, hubScopeTotalCount, messageAuthor, monthKeyLocal,
-    reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor
+    reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor, talkFilterRules
   } = RT;
 
   function buildSeats() {
@@ -115,6 +115,11 @@
 
   function shortBubbleText(text) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    const watch = clean.match(/^Round-table watch\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+UTC:\s*(.+)$/);
+    if (watch) {
+      const body = watch[1].replace(/\((\d+) files:[^)]*\)/g, '($1 files)');
+      return body.length <= 88 ? body : `${body.slice(0, 82).replace(/\s+\S*$/, '')}…`;
+    }
     if (clean.length <= 88) return clean;
     const firstSentence = clean.match(/^(.{24,86}?[.!?])(?:\s|$)/);
     if (firstSentence) return firstSentence[1];
@@ -232,13 +237,12 @@
   function showNewestUpdate() {
     clearNewUpdates();
     state.override = null;
-    state.activeIndex = 0;
     if (typeof RT.resetTalkFilters === 'function') RT.resetTalkFilters(false);
     restoreUnfilteredTalkView('keep', false);
-    state.activeIndex = 0;
+    state.activeIndex = typeof RT.firstDisplayedTalkIndex === 'function' ? RT.firstDisplayedTalkIndex(state.messages) : 0;
     if (!el.talkBoard.hidden) RT.closeStoryboard(false);
     RT.renderFeed('top');
-    RT.selectMessage(0);
+    RT.selectMessage(state.activeIndex);
     const first = el.talkList.querySelector('.talk-item');
     if (first) first.focus({ preventScroll: true });
   }
@@ -634,6 +638,7 @@
     if (payload?.teamHub && typeof payload.teamHub === 'object') mergeIncomingHubState(payload.teamHub);
     if (typeof RT.updateTeamHub === 'function') RT.updateTeamHub(payload);
     if (typeof RT.updateFixRequests === 'function') RT.updateFixRequests(payload);
+    if (typeof RT.updateWorkflows === 'function') RT.updateWorkflows(payload);
     if (typeof RT.updateWatcherInbox === 'function') RT.updateWatcherInbox(payload);
     if (typeof payload.pollMs === 'number' && payload.pollMs > 0) state.pollMs = payload.pollMs;
     state.apps = Array.isArray(payload.apps) ? payload.apps : [];
@@ -739,7 +744,7 @@
       setText(el.roomBadge, 'All clear');
       setClass(el.roomBadge, 'room-badge is-clear');
     }
-    setText(el.tableCount, app.openTotal > 0 ? `${app.openTotal} open items` : 'All clear');
+    setText(el.tableCount, app.openTotal > 0 ? `${app.openTotal} open item${app.openTotal === 1 ? '' : 's'}` : 'All clear');
     const reportsIn = app.agents.filter(agent => agent.status === 'report').length;
     const liveTotal = app.liveTotal || app.agents.reduce((sum, agent) => sum + (agent.counts?.live || 0), 0);
     const liveSuffix = liveTotal ? ` · ${liveTotal} live-test note${liveTotal === 1 ? '' : 's'}` : '';
@@ -775,9 +780,14 @@
     const previousActiveId = previousMessages[state.activeIndex]?.id || '';
     const changedFeed = nextSignature !== state.feedSignature || appChanged || hubFeedChanged;
     const newMessages = changedFeed && state.feedSignature && !appChanged
-      ? messages.filter(message => !previousIds.has(message.id))
+      ? messages.filter(message => !previousIds.has(message.id) && !talkFilterRules.isRoutineWatcherNote(message))
       : [];
-    const newHubMessages = changedFeed && state.feedSignature && !appChanged ? newHubMessageIds : [];
+    const newHubMessages = changedFeed && state.feedSignature && !appChanged
+      ? newHubMessageIds.filter(id => {
+          const note = currentScopedHubNotes.find(item => `hub:${item.id}` === id);
+          return !talkFilterRules.isRoutineWatcherNote(note);
+        })
+      : [];
     if (appChanged) {
       state.newIds = new Set();
     } else if (changedFeed) {
@@ -794,7 +804,9 @@
       if (appChanged) {
         state.override = null;
         state.visibleCount = INITIAL_WINDOW;
-        state.activeIndex = messages.length ? 0 : -1;
+        state.activeIndex = messages.length
+          ? (typeof RT.firstDisplayedTalkIndex === 'function' ? RT.firstDisplayedTalkIndex(messages) : 0)
+          : -1;
       } else {
         const activeIndexById = previousActiveId ? messages.findIndex(message => message.id === previousActiveId) : -1;
         if (activeIndexById >= 0) state.activeIndex = activeIndexById;
@@ -811,7 +823,7 @@
       const mode = appChanged || !previousMessages.length ? 'top' : 'anchor';
       RT.renderFeed(mode);
       if (!messages.length) state.activeIndex = -1;
-      else if (state.activeIndex < 0) state.activeIndex = 0;
+      else if (state.activeIndex < 0) state.activeIndex = typeof RT.firstDisplayedTalkIndex === 'function' ? RT.firstDisplayedTalkIndex(messages) : 0;
       updateActive(appChanged);
     }
 
@@ -857,14 +869,28 @@
     if (state.paused) return;
     const pollToken = ++state.pollSeq;
     try {
-      const response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Server returned ${response.status}`);
-      const payload = await response.json();
+      let response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
+      let payload;
+      if (response.ok) {
+        payload = await response.json();
+      } else {
+        // Fallback for the published (GitHub Pages) copy: read the static snapshot.
+        const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!pub.ok) throw new Error(`Server returned ${response.status}`);
+        payload = await pub.json();
+      }
       if (pollToken !== state.pollSeq) return;
       setOffline(false);
       applyState(payload);
     } catch (error) {
-      if (pollToken === state.pollSeq) setOffline(true);
+      // Last resort: try the published snapshot directly.
+      try {
+        const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (pub.ok) {
+          const payload = await pub.json();
+          if (pollToken === state.pollSeq) { setOffline(false); applyState(payload); }
+        } else if (pollToken === state.pollSeq) setOffline(true);
+      } catch { if (pollToken === state.pollSeq) setOffline(true); }
     } finally {
       schedulePoll();
     }
