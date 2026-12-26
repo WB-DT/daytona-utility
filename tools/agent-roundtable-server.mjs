@@ -70,9 +70,10 @@ function ceoAgrees(text) {
 }
 function qaAgrees(text) {
   const low = String(text || '').toLowerCase();
-  if (QA_POSITIVE_KEYWORDS.some(k => low.includes(k))) return true;
-  // QA agrees if it raises no blocker.
-  return !QA_BLOCKER_KEYWORDS.some(k => low.includes(k));
+  // Guard: only explicit positive agreement counts. The heuristic
+  // "no blocker words" fallback is disabled so workflows are not
+  // auto-completed by mistake.
+  return QA_POSITIVE_KEYWORDS.some(k => low.includes(k));
 }
 let lastCeoPostMs = 0;
 let lastQaPostMs = 0;
