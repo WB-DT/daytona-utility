@@ -61,8 +61,15 @@ const TEAM_HUB_SESSION_STALE_MS = 5 * 60 * 1000;
 const BOT_POST_COOLDOWN_MS = 5 * 60 * 1000;
 let lastBotPostMs = 0;
 const AGREE_WINDOW_MS = 60 * 1000;
+const AGREE_KEYWORDS = ['agree', 'agreed', 'approved', 'approve', 'yes', 'confirmed', 'confirm', 'proceed', 'go ahead', 'lgtm', 'ok to proceed', 'ship it'];
+function hasAgreementKeyword(text) {
+  const low = String(text || '').toLowerCase();
+  return AGREE_KEYWORDS.some(k => low.includes(k));
+}
 let lastCeoPostMs = 0;
 let lastQaPostMs = 0;
+let lastCeoAgreed = false;
+let lastQaAgreed = false;
 let agreementCount = 0;
 let lastAgreementMs = 0;
 function botPostAllowed() {
@@ -719,6 +726,27 @@ function appendTeamHubLog(entry) {
   }
 }
 
+function autoCompleteWorkflows() {
+  try {
+    const wfPath = workflowsFilePath();
+    syncWorkflowAutomation();
+    const { workflows } = readWorkflowsFile(wfPath);
+    for (const wf of workflows) {
+      if (wf.status === 'done') continue;
+      let guard = 0;
+      while (guard < 10) {
+        guard += 1;
+        const { workflow: current } = applyWorkflowAction(wfPath, [], 'advance', { id: wf.id });
+        if (!current || current.status === 'done') break;
+        const active = (current.stages || []).find(st => st.status === 'active' || st.status === 'pending');
+        if (!active) break;
+      }
+    }
+  } catch (error) {
+    console.error(`Could not auto-complete workflows: ${error.message}`);
+  }
+}
+
 function postBotTeamHubNote(from, role, text, project = '') {
   try {
     const now = new Date().toISOString();
@@ -737,10 +765,11 @@ function postBotTeamHubNote(from, role, text, project = '') {
     writeTeamHubFeed([entry, ...existing]);
     appendTeamHubLog({ id: entry.id, ts: now, kind: 'bot', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'bot' });
     const nowMs = Date.parse(now);
-    if (entry.from === 'CEO Bot') lastCeoPostMs = nowMs;
-    if (entry.from === 'QA Bot') lastQaPostMs = nowMs;
-    // Detect when CEO and QA both post within the agree window.
-    if (lastCeoPostMs && lastQaPostMs && Math.abs(lastCeoPostMs - lastQaPostMs) <= AGREE_WINDOW_MS) {
+    const agreed = hasAgreementKeyword(entry.text);
+    if (entry.from === 'CEO Bot') { lastCeoPostMs = nowMs; lastCeoAgreed = agreed; }
+    if (entry.from === 'QA Bot') { lastQaPostMs = nowMs; lastQaAgreed = agreed; }
+    // Detect when CEO and QA both post real agreement within the agree window.
+    if (lastCeoPostMs && lastQaPostMs && Math.abs(lastCeoPostMs - lastQaPostMs) <= AGREE_WINDOW_MS && lastCeoAgreed && lastQaAgreed) {
       if (nowMs - lastAgreementMs > AGREE_WINDOW_MS) {
         agreementCount += 1;
         lastAgreementMs = nowMs;
@@ -748,6 +777,7 @@ function postBotTeamHubNote(from, role, text, project = '') {
           agreementCount = 0;
           const instr = 'CEO and QA agreed twice. How to proceed: 1) Apply the agreed change. 2) Run checks. 3) Report results. I can take over your laptop to apply this if you approve.';
           postBotTeamHubNote('Buffy', 'Coordinator', instr);
+          autoCompleteWorkflows();
         }
       }
     }
