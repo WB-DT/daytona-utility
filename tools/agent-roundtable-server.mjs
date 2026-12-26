@@ -734,17 +734,21 @@ function appendTeamHubLog(entry) {
   }
 }
 
-function autoCompleteWorkflows() {
+function autoCompleteWorkflows(targetId) {
   try {
     const wfPath = workflowsFilePath();
     syncWorkflowAutomation();
     const { workflows } = readWorkflowsFile(wfPath);
-    for (const wf of workflows) {
-      if (wf.status === 'done') continue;
+    const activeOnes = workflows.filter(wf => wf.status !== 'done')
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const targets = targetId ? activeOnes.filter(wf => wf.id === targetId || wf.requestId === targetId) : (activeOnes.length ? [activeOnes[0]] : []);
+    for (const wf of targets) {
       let guard = 0;
       while (guard < 10) {
         guard += 1;
-        const { workflow: current } = applyWorkflowAction(wfPath, [], 'advance', { id: wf.id });
+        const result = applyWorkflowAction(wfPath, [], 'advance', { id: wf.id });
+        for (const note of (result.notes || [])) postWorkflowFeedNote(note);
+        const current = result.workflow;
         if (!current || current.status === 'done') break;
         const active = (current.stages || []).find(st => st.status === 'active' || st.status === 'pending');
         if (!active) break;
