@@ -61,10 +61,18 @@ const TEAM_HUB_SESSION_STALE_MS = 5 * 60 * 1000;
 const BOT_POST_COOLDOWN_MS = 5 * 60 * 1000;
 let lastBotPostMs = 0;
 const AGREE_WINDOW_MS = 60 * 1000;
-const AGREE_KEYWORDS = ['agree', 'agreed', 'approved', 'approve', 'yes', 'confirmed', 'confirm', 'proceed', 'go ahead', 'lgtm', 'ok to proceed', 'ship it'];
-function hasAgreementKeyword(text) {
+const CEO_AGREE_KEYWORDS = ['agree', 'agreed', 'approved', 'approve', 'proceed', 'accept', 'ship', 'go ahead', 'lgtm', 'yes', 'ok to proceed'];
+const QA_BLOCKER_KEYWORDS = ['no', 'fail', 'blocked', 'block', 'missing', 'not verified', 'issue', 'problem', 'broken', 'error'];
+const QA_POSITIVE_KEYWORDS = ['verified', 'passed', 'ok', 'confirmed', 'confirm', 'yes', 'looks good', 'no issues', 'approved', 'agree'];
+function ceoAgrees(text) {
   const low = String(text || '').toLowerCase();
-  return AGREE_KEYWORDS.some(k => low.includes(k));
+  return CEO_AGREE_KEYWORDS.some(k => low.includes(k));
+}
+function qaAgrees(text) {
+  const low = String(text || '').toLowerCase();
+  if (QA_POSITIVE_KEYWORDS.some(k => low.includes(k))) return true;
+  // QA agrees if it raises no blocker.
+  return !QA_BLOCKER_KEYWORDS.some(k => low.includes(k));
 }
 let lastCeoPostMs = 0;
 let lastQaPostMs = 0;
@@ -765,9 +773,9 @@ function postBotTeamHubNote(from, role, text, project = '') {
     writeTeamHubFeed([entry, ...existing]);
     appendTeamHubLog({ id: entry.id, ts: now, kind: 'bot', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'bot' });
     const nowMs = Date.parse(now);
-    const agreed = hasAgreementKeyword(entry.text);
-    if (entry.from === 'CEO Bot') { lastCeoPostMs = nowMs; lastCeoAgreed = agreed; }
-    if (entry.from === 'QA Bot') { lastQaPostMs = nowMs; lastQaAgreed = agreed; }
+    let agreed = false;
+    if (entry.from === 'CEO Bot') { lastCeoPostMs = nowMs; lastCeoAgreed = ceoAgrees(entry.text); agreed = lastCeoAgreed; }
+    if (entry.from === 'QA Bot') { lastQaPostMs = nowMs; lastQaAgreed = qaAgrees(entry.text); agreed = lastQaAgreed; }
     // Detect when CEO and QA both post real agreement within the agree window.
     if (lastCeoPostMs && lastQaPostMs && Math.abs(lastCeoPostMs - lastQaPostMs) <= AGREE_WINDOW_MS && lastCeoAgreed && lastQaAgreed) {
       if (nowMs - lastAgreementMs > AGREE_WINDOW_MS) {
