@@ -101,8 +101,9 @@
     if (DATA_MODE === 'url' && DV && DV.exportUrl) {
       data = await window.AT.loadFromUrl(DV.exportUrl, DV.exportToken);
     } else if (DATA_MODE === 'live' && window.AT) {
-      try { await window.AT.dvSignIn(); } catch (e) { /* try cached token */ }
-      data = await window.AT.loadFromDataverse();
+      const acct = await window.AT.dvReady();
+      if (!acct) { window.AT.dvSignInRedirect(); data = await window.AT.loadDemo(); }
+      else data = await window.AT.loadFromDataverse();
     } else {
       data = await window.AT.loadDemo();
     }
