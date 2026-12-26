@@ -15,9 +15,13 @@ import {
 import { isSafeAppId, normalizeScreenshots, resolveScreenshot, screenshotRuleText } from './roundtable-media.mjs';
 import {
   FIX_REQUESTS_FILE, FIX_REQUEST_INBOX_FILE, FIX_REQUEST_INBOX_READ_FILE,
-  applyFixRequestAction, fixRequestsState, readFixRequestInbox
+  applyFixRequestAction, fixRequestsState, readFixRequestsFile, readFixRequestInbox, requeueStaleFixRequests
 } from './roundtable-fix-requests.mjs';
 import { startFixRequestWatcher } from './watch-fix-requests.mjs';
+import { WORKFLOWS_FILE, applyWorkflowAction, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
+import {
+  CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, recordConversationWork, summarizeConversationSavings
+} from './team-hub-conversations.mjs';
 import talkFilterRules from './roundtable/talk-filter-rules.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -648,20 +652,33 @@ function readTeamHubSessionList() {
   return { sessions: [...byId.values()], mtimeMs };
 }
 
+function teamHubConversationSavingsPath() {
+  return join(teamHubDir(), CONVERSATION_SAVINGS_FILE);
+}
+
 function readTeamHubSessions() {
   const { sessions: rawSessions, mtimeMs } = readTeamHubSessionList();
+  const savings = summarizeConversationSavings(teamHubConversationSavingsPath(), { todayKey: localDateKey() });
+  const savingsById = new Map(savings.conversations.map(item => [item.id, item]));
   const now = Date.now();
   const sessions = rawSessions
     .map(session => {
       const updatedMs = session.updatedAt ? Date.parse(session.updatedAt) : NaN;
       const age = now - updatedMs;
       const fresh = Number.isFinite(age) && age >= -60000 && age <= TEAM_HUB_SESSION_STALE_MS;
+      const working = fresh && isWorkingConversationStatus(session.status);
+      const saved = savingsById.get(session.id);
       return {
         ...session,
         label: session.label || session.id,
         updatedAt: session.updatedAt || new Date(0).toISOString(),
-        active: fresh,
-        stale: !fresh
+        active: working,
+        working,
+        stale: !fresh,
+        hoursSaved: saved?.hoursSaved || 0,
+        costSavings: saved?.costSavings || 0,
+        todayHoursSaved: saved?.todayHoursSaved || 0,
+        todayCostSavings: saved?.todayCostSavings || 0
       };
     })
     .filter(session => session.status !== 'left')
@@ -685,6 +702,30 @@ function appendTeamHubLog(entry) {
     appendFileSync(logPath, `${JSON.stringify({ app: TEAM_HUB_ID, ts: new Date().toISOString(), ...entry })}\n`, 'utf8');
   } catch (error) {
     console.error(`Could not write team hub log: ${error.message}`);
+  }
+}
+
+function postBotTeamHubNote(from, role, text, project = '') {
+  try {
+    const now = new Date().toISOString();
+    const entry = {
+      id: makeLogId('bot'),
+      ts: now,
+      from: cleanHubLine(from, 60) || from,
+      role: cleanHubLine(role || 'Bot', 60) || 'Bot',
+      session: String(from).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+      ...(project ? { project: cleanHubLine(project, 60) } : {}),
+      text: cleanHubText(text, 2000),
+      source: 'bot'
+    };
+    if (!entry.text) return null;
+    const existing = readTeamHubFeed().notes;
+    writeTeamHubFeed([entry, ...existing]);
+    appendTeamHubLog({ id: entry.id, ts: now, kind: 'bot', from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'bot' });
+    return entry;
+  } catch (error) {
+    console.error(`Could not post bot team hub note: ${error.message}`);
+    return null;
   }
 }
 
@@ -734,11 +775,53 @@ function postFixRequestFeedNote(feed, action, request) {
   };
   const existing = readTeamHubFeed().notes;
   writeTeamHubFeed([entry, ...existing]);
+  recordConversationWork(teamHubConversationSavingsPath(), {
+    session: entry.session, label: entry.session, from: entry.from, role: entry.role, at: now
+  });
   appendTeamHubLog({
     id: entry.id, ts: now, kind: 'fix-request', action, fixRequestId: request.id,
     from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'fix-request'
   });
   return entry;
+}
+
+function workflowsFilePath() {
+  return join(teamHubDir(), WORKFLOWS_FILE);
+}
+
+function postWorkflowFeedNote(note) {
+  const now = new Date().toISOString();
+  const entry = {
+    id: makeLogId('wf'),
+    ts: now,
+    from: note.from,
+    role: note.role,
+    session: note.session,
+    text: note.text,
+    source: 'workflow'
+  };
+  const existing = readTeamHubFeed().notes;
+  writeTeamHubFeed([entry, ...existing]);
+  appendTeamHubLog({
+    id: entry.id, ts: now, kind: 'workflow', workflowId: note.workflowId, requestId: note.requestId,
+    stage: note.stage, from: entry.from, role: entry.role, text: entry.text, session: entry.session, source: 'workflow'
+  });
+  return entry;
+}
+
+// Reconcile the automated workflow file with the fix-request queue and post
+// each stage change as a Team Hub note. Called on the API, on polling and on a timer.
+function syncWorkflowAutomation() {
+  try {
+    requeueStaleFixRequests(fixRequestsFilePath());
+    const { requests } = readFixRequestsFile(fixRequestsFilePath());
+    const result = syncWorkflows({ filePath: workflowsFilePath(), requests });
+    for (const note of result.notes) postWorkflowFeedNote(note);
+    return result.state;
+  } catch (error) {
+    console.error(`Workflow automation error: ${error?.message || error}`);
+    return workflowState(workflowsFilePath());
+  }
 }
 
 function buildTeamHubStats(apps) {
@@ -780,7 +863,23 @@ function buildTeamHubStats(apps) {
       totals: appTotals
     });
   }
-  return { currency: 'USD', todayKey, today, totals, apps: perApp, updatedAt: latestUpdatedAt };
+  // Conversation savings cover every Team Hub chat, not only projects with a
+  // tracker. They update with each working chat update and refresh in the poll.
+  const conversations = summarizeConversationSavings(teamHubConversationSavingsPath(), { todayKey });
+  totals.hoursSaved = roundHubMetric(totals.hoursSaved + conversations.totals.hoursSaved);
+  totals.costSavings = roundHubMetric(totals.costSavings + conversations.totals.costSavings);
+  today.hoursSaved = roundHubMetric(today.hoursSaved + conversations.today.hoursSaved);
+  today.costSavings = roundHubMetric(today.costSavings + conversations.today.costSavings);
+  if (conversations.updatedAt && (!latestUpdatedAt || conversations.updatedAt > latestUpdatedAt)) latestUpdatedAt = conversations.updatedAt;
+  return {
+    currency: 'USD', todayKey, today, totals, apps: perApp, updatedAt: latestUpdatedAt,
+    conversationSavings: {
+      totals: conversations.totals,
+      today: conversations.today,
+      count: conversations.count,
+      conversations: conversations.conversations
+    }
+  };
 }
 
 function canonicalTeamHubProject(value) {
@@ -789,6 +888,37 @@ function canonicalTeamHubProject(value) {
   const low = clean.toLowerCase();
   const app = sortedDiscoveredApps().find(item => item.id.toLowerCase() === low || displayNameFor(item.id, item.meta).toLowerCase() === low);
   return app ? app.id : clean;
+}
+
+// The state poll sends only the newest notes, which routine watcher check-ins can
+// fill. Send the latest real chat notes too, plus the newest note per session and
+// sender, so the Team Hub panel and Bot crew still show meaningful chat text.
+function teamHubHighlightNotes(notes) {
+  const source = Array.isArray(notes) ? notes : [];
+  const picked = new Map();
+  const add = note => {
+    if (!note || !note.id || picked.has(note.id)) return;
+    picked.set(note.id, note);
+  };
+  source.filter(note => !talkFilterRules.isRoutineWatcherNote(note)).slice(0, 12).forEach(add);
+  const seenSessions = new Set();
+  const seenSenders = new Set();
+  for (const note of source) {
+    if (!note || talkFilterRules.isRoutineWatcherNote(note)) continue;
+    const session = String(note.session || '');
+    if (session && !seenSessions.has(session)) {
+      seenSessions.add(session);
+      add(note);
+    }
+    const sender = String(note.from || '').trim().toLowerCase();
+    if (sender && !seenSenders.has(sender)) {
+      seenSenders.add(sender);
+      add(note);
+    }
+  }
+  return [...picked.values()]
+    .sort((a, b) => (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0))
+    .slice(0, 48);
 }
 
 function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
@@ -824,6 +954,7 @@ function readTeamHub(apps = sortedDiscoveredApps(), { noteLimit = null } = {}) {
     updatedAt,
     noteCount: feed.total,
     notes,
+    highlights: teamHubHighlightNotes(feed.notes),
     notesLimit: hasLimit ? noteLimit : notes.length,
     notesHasMore: feed.total > notes.length,
     senders: feed.senders,
@@ -1087,6 +1218,9 @@ function scanApp(app) {
       })));
       events.push(...newEvents);
       eventHistory.set(appId, events.slice(-30));
+      const changeSummary = newEvents.map(event => event.text).join('; ');
+      postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: proceed with the detected change (' + changeSummary + '). Approve and continue.');
+      postBotTeamHubNote('QA Bot', 'QA', 'QA question: did we verify ' + changeSummary + '? Please confirm checks before release.');
     }
     const previousFeed = feedSnapshots.get(appId);
     if (previousFeed) {
@@ -1101,6 +1235,9 @@ function scanApp(app) {
           source: 'feed',
           ...(message.replyTo ? { replyTo: message.replyTo } : {})
         })));
+        const feedSummary = freshFeed.map(message => message.text).join('; ');
+        postBotTeamHubNote('CEO Bot', 'CEO', 'Decision: accept the new table talk (' + feedSummary + ') and keep moving.');
+        postBotTeamHubNote('QA Bot', 'QA', 'QA question: did the new talk (' + feedSummary + ') include verification?');
       }
     }
   }
@@ -1228,6 +1365,7 @@ function buildState() {
     apps,
     teamHub: readTeamHub(discovered, { noteLimit: TEAM_HUB_STATE_NOTE_LIMIT }),
     fixRequests: readFixRequestsState(),
+    workflows: syncWorkflowAutomation(),
     fixRequestInbox: readFixRequestInboxState()
   };
 }
@@ -1462,7 +1600,8 @@ const server = createServer(async (request, response) => {
       sendJson(response, 200, {
         ok: true, app: appId, date, removed, tracker,
         history: summarizeHistory(tracker),
-        combinedTracker
+        combinedTracker,
+        teamHub: readTeamHub(sortedDiscoveredApps())
       });
     } catch (error) {
       sendJson(response, error.status || 500, { error: String(error?.message || error) });
@@ -1534,6 +1673,9 @@ const server = createServer(async (request, response) => {
         };
         const existing = readTeamHubFeed().notes;
         writeTeamHubFeed([entry, ...existing]);
+        recordConversationWork(teamHubConversationSavingsPath(), {
+          session: entry.session, label: entry.session, from: entry.from, role: entry.role, at: now
+        });
         appendTeamHubLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, ...(entry.project ? { project: entry.project } : {}), text: entry.text, session: entry.session, source: 'team-hub' });
         sendJson(response, 201, { ok: true, entry, teamHub: readTeamHub(sortedDiscoveredApps()) });
         return;
@@ -1554,6 +1696,9 @@ const server = createServer(async (request, response) => {
         const existing = current.find(session => session.id === id) || null;
         if (status === 'left') {
           writeTeamHubSessions(current.filter(session => session.id !== id));
+          recordConversationWork(teamHubConversationSavingsPath(), {
+            session: id, label: existing?.label || id, role: existing?.role || '', at: now, working: false
+          });
           appendTeamHubLog({ id: makeLogId('presence'), ts: now, kind: 'hub-presence', session: id, status: 'left', source: 'team-hub' });
           sendJson(response, 200, { ok: true, left: true, session: { id, status: 'left' }, teamHub: readTeamHub(sortedDiscoveredApps()) });
           return;
@@ -1568,9 +1713,14 @@ const server = createServer(async (request, response) => {
         };
         const next = [session, ...current.filter(item => item.id !== id)].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
         writeTeamHubSessions(next);
+        recordConversationWork(teamHubConversationSavingsPath(), {
+          session: id, label: session.label, role: session.role, at: now,
+          working: isWorkingConversationStatus(status)
+        });
         appendTeamHubLog({ id: makeLogId('presence'), ts: now, kind: 'hub-presence', session: id, label: session.label, role: session.role, status: session.status, summary: session.summary, source: 'team-hub' });
         const hub = readTeamHub(sortedDiscoveredApps());
-        sendJson(response, 200, { ok: true, session: hub.sessions.find(item => item.id === id) || { ...session, active: true, stale: false }, teamHub: hub });
+        const working = isWorkingConversationStatus(status);
+        sendJson(response, 200, { ok: true, session: hub.sessions.find(item => item.id === id) || { ...session, active: working, working, stale: false }, teamHub: hub });
         return;
       }
       sendJson(response, 400, { error: 'Supported types are note and presence.' });
@@ -1593,12 +1743,43 @@ const server = createServer(async (request, response) => {
       const result = applyFixRequestAction(fixRequestsFilePath(), body.action || body.type || '', body);
       const entry = postFixRequestFeedNote(result.feed, result.action, result.request);
       const state = readFixRequestsState();
+      const workflows = syncWorkflowAutomation();
       sendJson(response, result.action === 'add' ? 201 : 200, {
         ok: true,
         action: result.action,
         request: result.request,
         entry,
         fixRequests: state,
+        workflows,
+        teamHub: readTeamHub(sortedDiscoveredApps())
+      });
+    } catch (error) {
+      sendJson(response, error.status || 500, { error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (pathname === '/api/workflows') {
+    if (request.method === 'GET') {
+      sendJson(response, 200, syncWorkflowAutomation());
+      return;
+    }
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { error: 'method not allowed' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(request, 30000);
+      requeueStaleFixRequests(fixRequestsFilePath());
+      const { requests } = readFixRequestsFile(fixRequestsFilePath());
+      const result = applyWorkflowAction(workflowsFilePath(), requests, body.action || body.type || '', body);
+      const entries = result.notes.map(note => postWorkflowFeedNote(note));
+      const state = syncWorkflowAutomation();
+      sendJson(response, 200, {
+        ok: true,
+        action: result.action,
+        workflow: result.workflow,
+        entries,
+        workflows: state,
         teamHub: readTeamHub(sortedDiscoveredApps())
       });
     } catch (error) {
@@ -1844,6 +2025,7 @@ let roundtableShuttingDown = false;
 const shutdown = () => {
   if (roundtableShuttingDown) return;
   roundtableShuttingDown = true;
+  clearInterval(workflowTimer);
   stopFixRequestWatcher();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 500).unref();
@@ -1857,6 +2039,10 @@ if (process.env.ROUNDTABLE_PARENT_PIPE === '1') {
   process.stdin.on('close', shutdown);
   process.stdin.on('error', shutdown);
 }
+
+const workflowTimer = setInterval(() => syncWorkflowAutomation(), 1000);
+workflowTimer.unref?.();
+syncWorkflowAutomation();
 
 server.listen(PORT, HOST, () => {
   const watcher = startFixRequestWatcher({
