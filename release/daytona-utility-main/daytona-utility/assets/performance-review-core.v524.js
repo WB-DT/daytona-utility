@@ -7295,21 +7295,34 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
       return bd-ad || fileName(a).localeCompare(fileName(b));
     });
   }
-  function ensurePicker(){
-    if (historyResetActive()) { clearHistoryPickerDom(); return null; }
-    let box = document.getElementById('historical-review-picker');
-    if (box) return box;
-    box = document.createElement('section'); box.id = 'historical-review-picker';
-    box.innerHTML = `<div class="history-picker-title"><i class="fas fa-history"></i> Historical review comparison</div><div class="history-picker-grid"><div class="field"><label for="historical-review-select">Historical review</label><select id="historical-review-select--legacy-copy-2" data-canonical-field="historical-review-select"><option value="">No historical reviews found</option></select></div><div class="field"><label>Comparison period</label><div id="historical-period-summary--legacy-copy-2" data-canonical-field="historical-period-summary" class="history-period-summary">Select a historical review.</div></div></div><div id="historical-picker-note--legacy-copy-2" data-canonical-field="historical-picker-note" class="history-picker-note">The selected document supplies the parsed row. Its following calendar month supplies the reporting-data row.</div>`;
-    const anchor = document.getElementById('sp-history-summary');
-    if (anchor?.parentNode) anchor.insertAdjacentElement('afterend', box); else document.querySelector('#panel-1 .form-grid')?.appendChild(box);
-    box.querySelector('select').addEventListener('change', async e => {
+  function bindPickerSelect(box){
+    if (!box || box.dataset.bound === '1') return;
+    const select = box.querySelector('select');
+    if (!select) return;
+    box.dataset.bound = '1';
+    select.addEventListener('change', async e => {
       state.selectedFileId = e.target.value;
-      const selected = state.files.find(f => fileId(f) === state.selectedFileId) || null;
+      let selected = state.files.find(f => fileId(f) === state.selectedFileId) || null;
+      if (!selected) {
+        const option = e.target.options[e.target.selectedIndex];
+        selected = normalizedFile({ fileId: state.selectedFileId, fileName: option ? option.textContent : state.selectedFileId });
+        state.files = state.files.concat(selected);
+      }
       if (!selected) return;
       state.selectedFile = selected; updatePeriodState(selected); renderPicker(); clearHistoricalSnapshot();
       await originalHistoryLoader?.(value('employee-name'));
     });
+  }
+  function ensurePicker(){
+    if (historyResetActive()) { clearHistoryPickerDom(); return null; }
+    let box = document.getElementById('historical-review-picker');
+    if (!box) {
+      box = document.createElement('section'); box.id = 'historical-review-picker';
+      box.innerHTML = `<div class="history-picker-title"><i class="fas fa-history"></i> Historical review comparison</div><div class="history-picker-grid"><div class="field"><label for="historical-review-select">Historical review</label><select id="historical-review-select--legacy-copy-2" data-canonical-field="historical-review-select"><option value="">No historical reviews found</option></select></div><div class="field"><label>Comparison period</label><div id="historical-period-summary--legacy-copy-2" data-canonical-field="historical-period-summary" class="history-period-summary">Select a historical review.</div></div></div><div id="historical-picker-note--legacy-copy-2" data-canonical-field="historical-picker-note" class="history-picker-note">The selected document supplies the parsed row. Its following calendar month supplies the reporting-data row.</div>`;
+      const anchor = document.getElementById('sp-history-summary');
+      if (anchor?.parentNode) anchor.insertAdjacentElement('afterend', box); else document.querySelector('#panel-1 .form-grid')?.appendChild(box);
+    }
+    bindPickerSelect(box);
     return box;
   }
   function clearHistoricalSnapshot(){

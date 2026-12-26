@@ -7396,21 +7396,34 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
       return bd-ad || fileName(a).localeCompare(fileName(b));
     });
   }
-  function ensurePicker(){
-    if (historyResetActive()) { clearHistoryPickerDom(); return null; }
-    let box = document.getElementById('historical-review-picker');
-    if (box) return box;
-    box = document.createElement('section'); box.id = 'historical-review-picker';
-    box.innerHTML = `<div class="history-picker-title"><i class="fas fa-history"></i> Historical review comparison</div><div class="history-picker-grid"><div class="field"><label for="historical-review-select">Historical review</label><select id="historical-review-select--legacy-copy-2" data-canonical-field="historical-review-select"><option value="">No historical reviews found</option></select></div><div class="field"><label>Comparison period</label><div id="historical-period-summary--legacy-copy-2" data-canonical-field="historical-period-summary" class="history-period-summary">Select a historical review.</div></div></div><div id="historical-picker-note--legacy-copy-2" data-canonical-field="historical-picker-note" class="history-picker-note">The selected document supplies the parsed row. Its following calendar month supplies the reporting-data row.</div>`;
-    const anchor = document.getElementById('sp-history-summary');
-    if (anchor?.parentNode) anchor.insertAdjacentElement('afterend', box); else document.querySelector('#panel-1 .form-grid')?.appendChild(box);
-    box.querySelector('select').addEventListener('change', async e => {
+  function bindPickerSelect(box){
+    if (!box || box.dataset.bound === '1') return;
+    const select = box.querySelector('select');
+    if (!select) return;
+    box.dataset.bound = '1';
+    select.addEventListener('change', async e => {
       state.selectedFileId = e.target.value;
-      const selected = state.files.find(f => fileId(f) === state.selectedFileId) || null;
+      let selected = state.files.find(f => fileId(f) === state.selectedFileId) || null;
+      if (!selected) {
+        const option = e.target.options[e.target.selectedIndex];
+        selected = normalizedFile({ fileId: state.selectedFileId, fileName: option ? option.textContent : state.selectedFileId });
+        state.files = state.files.concat(selected);
+      }
       if (!selected) return;
       state.selectedFile = selected; updatePeriodState(selected); renderPicker(); clearHistoricalSnapshot();
       await originalHistoryLoader?.(value('employee-name'));
     });
+  }
+  function ensurePicker(){
+    if (historyResetActive()) { clearHistoryPickerDom(); return null; }
+    let box = document.getElementById('historical-review-picker');
+    if (!box) {
+      box = document.createElement('section'); box.id = 'historical-review-picker';
+    box.innerHTML = `<div class="history-picker-title"><i class="fas fa-history"></i> Historical review comparison</div><div class="history-picker-grid"><div class="field"><label for="historical-review-select">Historical review</label><select id="historical-review-select--legacy-copy-2" data-canonical-field="historical-review-select"><option value="">No historical reviews found</option></select></div><div class="field"><label>Comparison period</label><div id="historical-period-summary--legacy-copy-2" data-canonical-field="historical-period-summary" class="history-period-summary">Select a historical review.</div></div></div><div id="historical-picker-note--legacy-copy-2" data-canonical-field="historical-picker-note" class="history-picker-note">The selected document supplies the parsed row. Its following calendar month supplies the reporting-data row.</div>`;
+    const anchor = document.getElementById('sp-history-summary');
+    if (anchor?.parentNode) anchor.insertAdjacentElement('afterend', box); else document.querySelector('#panel-1 .form-grid')?.appendChild(box);
+    }
+    bindPickerSelect(box);
     return box;
   }
   function clearHistoricalSnapshot(){
@@ -8679,7 +8692,7 @@ if(window.__v98CompactPreviousReviewMemory)return;window.__v98CompactPreviousRev
 var lastFile='';
 function clean(v){return String(v==null?'':v).replace(/\\r\\n|\\n|\\r/g,'\n').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim();}
 function compact(result){if(!result||typeof result!=='object')return null;var opp=clean(result.opportunitiesLastMonth||result.opportunities||'');return{text:clean(result.text||''),cells:Array.isArray(result.cells)?result.cells.slice():[],periods:Array.isArray(result.periods)?result.periods.map(function(p){return{heading:p.heading,page:p.page,pairs:Array.isArray(p.pairs)?p.pairs.slice():[]};}):[],opportunitiesLastMonth:opp,opportunities:opp};}
-var pendingOpportunity='';function applyOpportunity(value){value=clean(value);if(value.length<20)return false;pendingOpportunity=value;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.setAttribute('value',value);box.readOnly=true;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';box.dispatchEvent(new Event('input',{bubbles:true}));box.dispatchEvent(new Event('change',{bubbles:true}));window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;window.previousReviewSnapshot.opportunitiesLastMonth=value;return true;}
+var pendingOpportunity='';function applyOpportunity(value){value=clean(value);if(value.length<20)return false;pendingOpportunity=value;var box=document.getElementById('eom-opportunities-last-month');if(!box)return false;box.value=value;box.setAttribute('value',value);box.readOnly=false;box.dataset.source='previous-review-file';box.dataset.previousOpportunityLoaded='true';box.dispatchEvent(new Event('input',{bubbles:true}));box.dispatchEvent(new Event('change',{bubbles:true}));window.previousReviewOpportunitiesLastMonth=value;window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};window.previousReviewSnapshot.opportunities=value;window.previousReviewSnapshot.opportunitiesLastMonth=value;return true;}
 function finish(){
  var cell=window.__lastCellParseResult,eom=window.__lastEomParseResult,cellOpp=clean(cell&&(cell.opportunitiesLastMonth||cell.opportunities)),eomOpp=clean(eom&&(eom.opportunitiesLastMonth||eom.opportunities));var source=eomOpp&&!cellOpp?eom:(cell||eom);var small=compact(source);if(small){window.__lastCellParseResult=small;window.__lastEomParseResult=small;applyOpportunity(small.opportunitiesLastMonth);}
  /* Remove duplicate large parsed-review aliases after the authoritative snapshot exists. */
@@ -10523,7 +10536,7 @@ function queue(reason='autosave',delay=750){dirty=true;status('Saving locally…
 function restoreMap(name,o){const m=window[name];if(m?.clear&&m?.set){m.clear();Object.entries(o||{}).forEach(([k,v])=>m.set(k,v))}else window[name]=new Map(Object.entries(o||{}))}
 async function restore(id){const r=await get(id);if(!r||!ownerAliases().has(r.ownerId))throw new Error('Saved review not found for this user.');if(window.__portalSubmitInFlightV529||document.body.classList.contains('final-success-active'))throw new Error('Submission in progress; saved review restore skipped.');if(r.ownerId!==owner()){r.ownerId=owner();await put(r)}restoring=true;window.__portalRestoringV529=true;try{activeId=id;sessionStorage.setItem(ACTIVE,id);localStorage.setItem(ACTIVE,id);Object.values(r.form?.fields||{}).forEach(f=>{const e=f.id?$(f.id):f.name?document.querySelector(`[name="${CSS.escape(f.name)}"]`):null;if(!e)return;if(e.isContentEditable)e.innerHTML=f.html||'';else if(f.type==='checkbox'||f.type==='radio')e.checked=!!f.checked;else e.value=f.value??'';e.dispatchEvent(new Event('change',{bubbles:true}))});restoreMap('__sideBySideRatingEdits',r.sideBySide?.ratings);restoreMap('__sideBySideValueEdits',r.sideBySide?.values);restoreMap('__sideBySidePreviousValueEdits',r.sideBySide?.previous);restoreMap('__sideBySideLabelEdits',r.sideBySide?.labels);window.__removedSideBySideKeys=new Set(r.sideBySide?.removed||[]);
  const rt=r.runtime||{};window.previousReviewSnapshot=rt.previousReviewSnapshot||window.previousReviewSnapshot||{fileName:'',metrics:{}};window.parsedPreviousReview=rt.parsedPreviousReview||window.parsedPreviousReview;window.previousReviewData=rt.previousReviewData||window.previousReviewData;window.lastParsedPreviousReview=rt.lastParsedPreviousReview||window.lastParsedPreviousReview;window.currentMonthMetrics=rt.currentMonthMetrics||window.currentMonthMetrics||{};window.__parsedKpiRows=rt.parsedKpiRows||window.__parsedKpiRows||[];window.__parsedKpiLabels=rt.parsedKpiLabels||window.__parsedKpiLabels||[];
- const opportunities=clean(rt.opportunitiesLastMonth||rt.previousReviewOpportunitiesLastMonth||window.previousReviewSnapshot?.opportunities);if(opportunities){const box=$('eom-opportunities-last-month');if(box){box.value=opportunities;box.setAttribute('value',opportunities);box.readOnly=true;box.dataset.source='saved-review-cache'}window.previousReviewOpportunitiesLastMonth=opportunities;window.previousReviewSnapshot.opportunities=opportunities;window.previousReviewSnapshot.opportunitiesLastMonth=opportunities}
+ const opportunities=clean(rt.opportunitiesLastMonth||rt.previousReviewOpportunitiesLastMonth||window.previousReviewSnapshot?.opportunities);if(opportunities){const box=$('eom-opportunities-last-month');if(box){box.value=opportunities;box.setAttribute('value',opportunities);box.readOnly=false;box.dataset.source='saved-review-cache'}window.previousReviewOpportunitiesLastMonth=opportunities;window.previousReviewSnapshot.opportunities=opportunities;window.previousReviewSnapshot.opportunitiesLastMonth=opportunities}
  window.__activeSavedReview=r;if(window.previousReviewSnapshot)window.dispatchEvent(new CustomEvent('previous-review-parsed',{detail:window.previousReviewSnapshot}));window.dispatchEvent(new CustomEvent('saved-review-restored',{detail:r}));bc?.postMessage({type:'open',reviewId:id,tab:TAB});status(`Restored ${new Date(r.savedAt).toLocaleString()}`);return r}finally{window.__portalRestoringV529=false;restoring=false}}
 async function markSubmitted(id){await save('before-submit');const r=await get(activeId);r.status='submitted';r.confirmationId=clean(id)||r.reviewId;r.confirmationIdLower=r.confirmationId.toLowerCase();r.submittedAt=r.savedAt=new Date().toISOString();r.expiresAt=r.purgeAfter=null;r.revision++;await put(r);window.__activeSavedReview=r;render();return r}
 async function signed(id,file){if(!file)throw new Error('Select a signed review.');const r=await get(id);if(!r)throw new Error('Saved review not found.');r.signedReview={fileName:file.name,contentType:file.type,size:file.size,blob:new Blob([await file.arrayBuffer()],{type:file.type}),uploadedAt:new Date().toISOString()};r.status='completed';r.completedAt=r.savedAt=new Date().toISOString();r.expiresAt=r.purgeAfter=null;r.revision++;await put(r);render();return r}
