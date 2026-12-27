@@ -1217,15 +1217,16 @@ try {
     const statsAct = statsPayload.apps.find(app => app.id === 'act-managers');
     statsAct.history = JSON.parse(JSON.stringify(statsAct.history));
     statsAct.history.totals.work += 1;
+    const expectedStatsWork = fmtCount(statsAct.history.totals.work);
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(statsPayload) }));
-    await page.waitForFunction(() => document.querySelector('#app-stats-body tr[data-app="act-managers"] td:nth-child(2)')?.textContent === '17', null, { timeout: 6000 });
+    await page.waitForFunction(expected => document.querySelector('#app-stats-body tr[data-app="act-managers"] td:nth-child(2)')?.textContent === expected, expectedStatsWork, { timeout: 6000 });
     const statsDataUpdate = await page.evaluate(() => ({
       activeApp: document.activeElement?.dataset?.app || '',
       activeClass: document.activeElement?.className || '',
       inTable: Boolean(document.activeElement?.closest?.('#app-stats-body')),
       workCell: document.querySelector('#app-stats-body tr[data-app="act-managers"] td:nth-child(2)')?.textContent || ''
     }));
-    check('Stats by app rebuild keeps focus on the same project link', statsDataUpdate.activeApp === 'act-managers' && statsDataUpdate.activeClass === 'app-stat-link' && statsDataUpdate.inTable && statsDataUpdate.workCell === '17', JSON.stringify(statsDataUpdate));
+    check('Stats by app rebuild keeps focus on the same project link', statsDataUpdate.activeApp === 'act-managers' && statsDataUpdate.activeClass === 'app-stat-link' && statsDataUpdate.inTable && statsDataUpdate.workCell === expectedStatsWork, JSON.stringify({ ...statsDataUpdate, expectedStatsWork }));
     check('Stats by app focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
