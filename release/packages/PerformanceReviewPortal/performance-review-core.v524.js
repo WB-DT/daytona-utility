@@ -1238,12 +1238,10 @@ if(!window.KPIObserverHub){
       if (kind === 'ready') {
           el.classList.add('last-review-ready');
           window.setConnectionStatus('archive', 'ok', 'Archive: Found', message || 'Prior review search completed and matching archive results were found.');
-      }
-      if (kind === 'warning') {
+      } else if (kind === 'warning') {
           el.classList.add('last-review-warning');
           window.setConnectionStatus('archive', 'warning', 'Archive: Not Found', message || 'Prior review search completed, but no matching archive result was found.');
-      }
-      if (kind === 'error') {
+      } else if (kind === 'error') {
           el.classList.add('last-review-warning');
           window.setConnectionStatus('archive', 'error', label || 'Archive: Unavailable', message || 'Archive search failed. Check the connection and try again.');
       }
@@ -2646,7 +2644,6 @@ if(!window.KPIObserverHub){
             () => {
               if (lookupGeneration !== window.__employeeLookupGeneration) return;
               try { window.__historyRequestController?.abort?.(); } catch (_) {}
-              window.setConnectionStatus?.('archive','warning','Archive: Timed Out','Archive lookup exceeded 30 seconds. Continue the review or retry the lookup.');
               setLastReviewStatus('error', 'Prior review search timed out', 'Archive: Timed Out');
             }
           );
@@ -7434,7 +7431,6 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
   function ensurePicker(){
     if (historyResetActive()) { clearHistoryPickerDom(); return null; }
     let box = document.getElementById('historical-review-picker');
-    const created = !box;
     if (!box) {
       box = document.createElement('section'); box.id = 'historical-review-picker';
       box.innerHTML = `<div class="history-picker-title"><i class="fas fa-history"></i> Historical review comparison</div><div class="history-picker-grid"><div class="field"><label for="historical-review-select">Historical review</label><select id="historical-review-select--legacy-copy-2" data-canonical-field="historical-review-select"><option value="">No historical reviews found</option></select></div><div class="field"><label>Comparison period</label><div id="historical-period-summary--legacy-copy-2" data-canonical-field="historical-period-summary" class="history-period-summary">Select a historical review.</div></div></div><div id="historical-picker-note--legacy-copy-2" data-canonical-field="historical-picker-note" class="history-picker-note">The selected document supplies the parsed row. Its following calendar month supplies the reporting-data row.</div>`;
@@ -8753,7 +8749,7 @@ if(window.__v101IsolatedPage2Editors)return;window.__v101IsolatedPage2Editors=tr
 var IDS=['eom-opportunities-month','eom-opportunities-year','eom-smart-plan','eom-best-practices','eom-employee-voice'];
 var editors=new Map();
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
-function frameHtml(value,placeholder){return '<!doctype html><html><head><meta charset="utf-8"><style>html,body{height:100%;margin:0}body{box-sizing:border-box;padding:11px 12px;font:14px/1.5 Arial,Segoe UI,sans-serif;color:#111827;background:#fff;white-space:pre-wrap;overflow:auto;outline:0;overflow-wrap:anywhere}body:empty:before{content:attr(data-placeholder);color:#6b7280;pointer-events:none}@media(prefers-color-scheme:dark){body{color:#e5e7eb;background:#111827}body:empty:before{color:#9ca3af}}</style></head><body contenteditable="true" spellcheck="true" data-placeholder="'+esc(placeholder)+'">'+esc(value)+'</body></html>';}
+function frameHtml(value,placeholder){return '<!doctype html><html><head><meta charset="utf-8"><style>html,body{height:100%;margin:0;background:transparent}body{box-sizing:border-box;padding:11px 12px;font:14px/1.5 Arial,Segoe UI,sans-serif;color:#111827;background:transparent;white-space:pre-wrap;overflow:auto;outline:0;overflow-wrap:anywhere}body:empty:before{content:attr(data-placeholder);color:#6b7280;pointer-events:none}html.v101-dark body{color:#f8fafc}html.v101-dark body:empty:before{color:#9ca3af}</style></head><body contenteditable="true" spellcheck="true" data-placeholder="'+esc(placeholder)+'">'+esc(value)+'</body></html>';}
 function create(source){
  if(!source)return;
  var f=document.getElementById(source.id+'-isolated-editor');
@@ -8761,15 +8757,17 @@ function create(source){
  source.dataset.v101IsolatedSource='true';source.tabIndex=-1;source.setAttribute('aria-hidden','true');
  var entry={source:source,frame:f};editors.set(source.id,entry);
  var bind=function(){var d=doc(entry),b=d&&d.body;if(!b||b.dataset.v343Sync==='true')return;b.dataset.v343Sync='true';b.addEventListener('input',function(){source.value=read(entry);source.dataset.userEdited='true';source.dispatchEvent(new Event('input',{bubbles:true}));});};
- f.addEventListener('load',bind);
+ f.addEventListener('load',function(){bind();syncTheme();});
  bind();
+ syncTheme();
 }
 function doc(entry){try{return entry.frame.contentDocument;}catch(_){return null;}}
+function syncTheme(){var dark=document.documentElement.classList.contains('dark');editors.forEach(function(entry){var d=doc(entry);if(d&&d.documentElement)d.documentElement.classList.toggle('v101-dark',dark);});}
 function read(entry){var d=doc(entry),b=d&&d.body;return b?b.innerText.replace(/\r\n?/g,'\n').trimEnd():entry.source.value;}
 function write(entry,value){var d=doc(entry),b=d&&d.body;if(b&&b.innerText!==String(value||''))b.innerText=String(value||'');}
 function flush(){editors.forEach(function(entry){entry.source.value=read(entry);});window.__isolatedPage2CommittedAt=Date.now();return Array.from(editors.keys()).reduce(function(o,id){o[id]=editors.get(id).source.value;return o;},{});}
 function restore(){editors.forEach(function(entry){write(entry,entry.source.value);});}
-function install(){IDS.forEach(function(id){create(document.getElementById(id));});setTimeout(restore,0);document.documentElement.dataset.page2Editors='isolated-v101';}
+function install(){IDS.forEach(function(id){create(document.getElementById(id));});syncTheme();if(window.MutationObserver){new MutationObserver(syncTheme).observe(document.documentElement,{attributes:true,attributeFilter:['class']});}window.addEventListener('theme-changed',syncTheme);window.addEventListener('theme-toggled',syncTheme);setTimeout(restore,0);document.documentElement.dataset.page2Editors='isolated-v101';}
 /* Flush before every navigation/export/save boundary. No work occurs while typing. */
 document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#btn-next-panel2,#btn-show-panel3,[data-panel="3"],#btn-export-review-docx,#btn-export-review-docx-top,#btn-submit-final'))flush();},true);
 var originalGo=window.__legacyV439GoToPanel3;if(typeof originalGo==='function'){window.__legacyV439GoToPanel3=function(){flush();return originalGo.apply(this,arguments);};}
@@ -11375,7 +11373,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
       }).join('');
     }
-    return '<div class="prd-period-card"><div class="prd-table-scroll"><table class="prd-kpi-table"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
+    return '<div class="prd-period-card"><div class="prd-table-scroll" role="region" aria-label="Performance scorecard table" tabindex="0"><table class="prd-kpi-table"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
       '<tr><th scope="row" class="prd-kpi-period"><span>Last month</span><strong>' + esc(lastMonth) + '</strong></th>' + cellsFor('previous') + '</tr>' +
       '<tr><th scope="row" class="prd-kpi-period"><span>This month</span><strong>' + esc(period) + '</strong></th>' + cellsFor('current') + '</tr>' +
       '</tbody></table></div></div>';
@@ -11396,7 +11394,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     copy.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
     copy.querySelectorAll('input,button,select,textarea').forEach(function (el) { el.remove(); });
     copy.classList.add('prd-report-table');
-    return '<div class="prd-table-scroll">' + copy.outerHTML + '</div>';
+    return '<div class="prd-table-scroll" role="region" aria-label="Supporting report table" tabindex="0">' + copy.outerHTML + '</div>';
   }
 
   function collect() {
@@ -11448,7 +11446,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   function pageOneHtml(data, total) {
     var managerLine = data.manager + (data.supervisor ? ' / ' + data.supervisor : '');
     var legend = '<div class="prd-legend"><span>' + ratingChip('EE') + ' Exceeds expectations</span><span>' + ratingChip('ME') + ' Meets expectations</span><span>' + ratingChip('BE') + ' Below expectations</span><span>Trend: ↑ improving · → steady · ↓ needs attention</span></div>';
-    return '<section class="prd-sheet" id="page3-doc-page-1" aria-label="Review page 1">' +
+    return '<section class="prd-sheet" id="page3-doc-page-1" aria-label="Review record">' +
       '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Performance review record</div></div><div class="prd-doc-kind"><strong>' + esc(data.typeLabel) + '</strong>' + esc(data.period) + ' · Performance record</div></div>' +
       '<h1 class="prd-title">' + esc(data.title) + '</h1>' +
       '<p class="prd-deck">A concise record of performance, coaching and agreed next steps for ' + esc(data.name) + '.</p>' +
@@ -11464,16 +11462,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       scorecardCard(data.rows, data.period) +
       legend +
       '<div class="prd-summary-strip"><div><b>' + data.counts.EE + '</b><span>Exceeds</span></div><div><b>' + data.counts.ME + '</b><span>Meets</span></div><div><b>' + data.counts.BE + '</b><span>Below</span></div></div>' +
-      pageFoot(data, 1, total) +
-      '</section>';
-  }
-
-  function pageTwoHtml(data, total) {
-    return '<section class="prd-sheet" id="page3-doc-page-2" aria-label="Review page 2">' +
-      '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Coaching and sign-off record</div></div><div class="prd-doc-kind"><strong>Coaching record</strong>' + esc(data.name) + ' · ' + esc(data.period) + '</div></div>' +
-      '<h2 class="prd-sheet-title">Coaching, commitments and sign-off</h2>' +
-      '<p class="prd-deck">The actions below are the agreed focus for the next review cycle.</p>' +
-      '<div class="prd-section-head"><h2>Performance conversation</h2><p>Observed opportunities and the agreed action plan.</p></div>' +
+      '<div class="prd-section-head prd-coaching-head"><h2>Coaching, commitments and sign-off</h2><p>Observed opportunities and the agreed action plan.</p></div>' +
       '<div class="prd-qual-grid">' + data.qualitative.map(function (item) { return narrativeCard(item.title, item.value); }).join('') + '</div>' +
       '<div class="prd-rating-block">' + ratingBox('Overall rating', data.overallRating) + ratingBox('Attendance rating', data.attendanceRating) + '</div>' +
       '<div class="prd-statement"><strong>Statement of understanding.</strong> I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.</div>' +
@@ -11482,7 +11471,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       '<tr><th scope="row">Manager signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
       '<tr><th scope="row">Witness signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
       '</tbody></table>' +
-      pageFoot(data, 2, total) +
+      pageFoot(data, 1, total) +
       '</section>';
   }
 
@@ -11506,7 +11495,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var host = document.getElementById(HOST_ID);
     if (!host) return;
     var data = collect();
-    host.innerHTML = pageOneHtml(data, 2) + pageTwoHtml(data, 2);
+    host.innerHTML = pageOneHtml(data, 2);
     host.dataset.renderSource = 'actual-review-data';
     host.dataset.renderedAt = new Date().toISOString();
   }
@@ -11626,7 +11615,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       children: Array.isArray(runs) ? runs : [runs]
     };
     if (opt.keepNext) options.keepNext = true;
-    if (opt.pageBreakBefore) options.pageBreakBefore = true;
     if (opt.border) options.border = opt.border;
     if (opt.tabStops) options.tabStops = opt.tabStops;
     return new x.Paragraph(options);
@@ -11634,12 +11622,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   function t(x, value, opt) {
     opt = opt || {};
     var run = { text: text(value), bold: !!opt.bold, size: opt.size || 18, color: opt.color || C.ink, font: opt.font || 'Segoe UI' };
-    if (opt.italics) run.italics = true;
     if (opt.spacing) run.characterSpacing = opt.spacing;
     return new x.TextRun(run);
   }
   function gap(x, size) {
-    return new x.Paragraph({ spacing: { before: 0, after: 0, line: 120 }, children: [new x.TextRun({ text: '', size: size || 8 })] });
+    return new x.Paragraph({ spacing: { before: 0, after: 0, line: 100 }, children: [new x.TextRun({ text: '', size: Math.max(2, (size || 6) / 2) })] });
   }
   function ratingRun(x, code, size) {
     if (!code) return t(x, '—', { bold: true, size: size || 13, color: C.foot });
@@ -11656,7 +11643,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       borders: opt.borders || box(C.line, 4)
     };
     if (opt.width) options.width = { size: opt.width, type: 'dxa' };
-    if (opt.span) options.columnSpan = opt.span;
     if (opt.fill) options.shading = { fill: opt.fill, type: 'clear' };
     return new x.TableCell(options);
   }
@@ -11688,42 +11674,42 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       cell(x, [
         p(x, [t(x, leftTitle, { bold: true, size: 16, color: C.gold, spacing: 36 })]),
         p(x, [t(x, leftSub, { size: 15, color: C.muted })], { before: 30 })
-      ], { width: half, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 150, left: 0, right: 140 } }),
+      ], { width: half, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 70, left: 0, right: 140 } }),
       cell(x, [
         p(x, [t(x, rightStrong, { bold: true, size: 16, color: C.navy, spacing: 16 })], { align: 'right' }),
         p(x, [t(x, rightSub, { size: 15, color: C.muted, spacing: 12 })], { before: 30, align: 'right' })
-      ], { width: wide, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 150, left: 140, right: 0 } })
+      ], { width: wide, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 70, left: 140, right: 0 } })
     ])], [half, wide]);
   }
   function sheetTitle(x, value) {
-    return p(x, [t(x, value, { bold: true, size: 36, color: C.navy, font: 'Georgia' })], { before: 160, after: 40, keepNext: true });
+    return p(x, [t(x, value, { bold: true, size: 32, color: C.navy, font: 'Georgia' })], { before: 50, after: 10, keepNext: true });
   }
   function deck(x, value) {
-    return p(x, [t(x, value, { size: 17, color: C.muted })], { after: 240 });
+    return p(x, [t(x, value, { size: 16, color: C.muted })], { after: 110 });
   }
   function sectionHead(x, title, note, width) {
     var half = Math.floor(width / 2), wide = width - half;
     var lineBottom = { top: nil(), left: nil(), right: nil(), bottom: border(C.navy, 12) };
     return table(x, [row(x, [
-      cell(x, [p(x, [t(x, title, { bold: true, size: 24, color: C.navy, font: 'Georgia' })])], { width: half, borders: lineBottom, margins: { top: 0, bottom: 60, left: 0, right: 140 } }),
-      cell(x, [p(x, [t(x, note, { size: 15, color: C.muted })], { align: 'right' })], { width: wide, borders: lineBottom, margins: { top: 0, bottom: 60, left: 140, right: 0 } })
+      cell(x, [p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })])], { width: half, borders: lineBottom, margins: { top: 0, bottom: 40, left: 0, right: 140 } }),
+      cell(x, [p(x, [t(x, note, { size: 14, color: C.muted })], { align: 'right' })], { width: wide, borders: lineBottom, margins: { top: 0, bottom: 40, left: 140, right: 0 } })
     ])], [half, wide]);
   }
   function band(x, width) {
     return table(x, [row(x, [cell(x, [
       p(x, [
-        t(x, '01', { bold: true, size: 16, color: 'F0D9A6', spacing: 16 }),
-        t(x, '  SUBJECT / DRIVING FACTOR: PRODUCTIVITY AND QUALITY PERFORMANCE OVERVIEW', { bold: true, size: 16, color: C.white, spacing: 12 })
+        t(x, '01', { bold: true, size: 15, color: 'F0D9A6', spacing: 16 }),
+        t(x, '  SUBJECT / DRIVING FACTOR: PRODUCTIVITY AND QUALITY PERFORMANCE OVERVIEW', { bold: true, size: 15, color: C.white, spacing: 12 })
       ])
-    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 90, bottom: 90, left: 140, right: 140 } })])], [width]);
+    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 45, bottom: 45, left: 110, right: 110 } })])], [width]);
   }
   function expectBox(x, width) {
     return table(x, [row(x, [cell(x, [
       p(x, [
-        t(x, 'Summary of expectations.', { bold: true, size: 17, color: C.navy }),
-        t(x, ' This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.', { size: 17, color: C.soft })
+        t(x, 'Summary of expectations.', { bold: true, size: 16, color: C.navy }),
+        t(x, ' This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.', { size: 16, color: C.soft })
       ])
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 140, right: 140 } })])], [width]);
+    ], { width: width, fill: C.pale, borders: box(C.line, 4), margins: { top: 50, bottom: 50, left: 110, right: 110 } })])], [width]);
   }
   function identityTable(x, data, width) {
     var widths = [Math.round(width * 0.15), Math.round(width * 0.35), Math.round(width * 0.15), 0];
@@ -11737,10 +11723,10 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     ];
     var rows = pairs.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 13, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 80, bottom: 80, left: 100, right: 90 } }),
-        cell(x, [p(x, [t(x, dash(pair[1]), { bold: true, size: 18, color: C.deep })])], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 80, bottom: 80, left: 110, right: 90 } }),
-        cell(x, [p(x, [t(x, upper(pair[2]), { bold: true, size: 13, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 80, bottom: 80, left: 100, right: 90 } }),
-        cell(x, [p(x, [t(x, dash(pair[3]), { bold: true, size: 18, color: C.deep })])], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 80, bottom: 80, left: 110, right: 90 } })
+        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 36, bottom: 36, left: 90, right: 70 } }),
+        cell(x, [p(x, [t(x, dash(pair[1]), { bold: true, size: 17, color: C.deep })])], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 36, bottom: 36, left: 100, right: 80 } }),
+        cell(x, [p(x, [t(x, upper(pair[2]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 36, bottom: 36, left: 90, right: 70 } }),
+        cell(x, [p(x, [t(x, dash(pair[3]), { bold: true, size: 17, color: C.deep })])], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 36, bottom: 36, left: 100, right: 80 } })
       ]);
     });
     return table(x, rows, widths);
@@ -11755,19 +11741,19 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var widths = [labelW].concat(kpiW);
     var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 10, color: C.white })], { line: 210 })], {
       width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-      margins: { top: 60, bottom: 60, left: 55, right: 55 }
+      margins: { top: 30, bottom: 30, left: 45, right: 45 }
     })];
     rows.forEach(function (item, i) {
       headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 10, color: C.white })], { line: 210 })], {
         width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-        margins: { top: 60, bottom: 60, left: 45, right: 45 }
+        margins: { top: 30, bottom: 30, left: 35, right: 35 }
       }));
     });
     function periodRow(title, label, which) {
       var cells = [cell(x, [
-        p(x, [t(x, upper(title), { bold: true, size: 9, color: C.periodLabel, spacing: 12 })], { after: 20 }),
+        p(x, [t(x, upper(title), { bold: true, size: 9, color: C.periodLabel, spacing: 12 })], { after: 10 }),
         p(x, [t(x, label, { bold: true, size: 14, color: C.navy, font: 'Georgia' })])
-      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 70, bottom: 70, left: 55, right: 55 } })];
+      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 32, bottom: 32, left: 45, right: 45 } })];
       rows.forEach(function (item, i) {
         var value = which === 'previous' ? item.previous : item.current;
         var rating = which === 'previous' ? item.previousRating : item.currentRating;
@@ -11775,9 +11761,9 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
         var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
         cells.push(cell(x, [
-          p(x, [t(x, dash(value), { bold: true, size: 16, color: C.metric })], { after: 20 }),
-          p(x, [t(x, arrow, { bold: true, size: 13, color: arrowColor }), t(x, ' ', { size: 10 }), ratingRun(x, rating, 12)], { line: 200 })
-        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 70, bottom: 80, left: 45, right: 45 } }));
+          p(x, [t(x, dash(value), { bold: true, size: 15, color: C.metric })], { after: 10 }),
+          p(x, [t(x, arrow, { bold: true, size: 12, color: arrowColor }), t(x, ' ', { size: 9 }), ratingRun(x, rating, 11)], { line: 180 })
+        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 32, bottom: 32, left: 35, right: 35 } }));
       });
       return row(x, cells);
     }
@@ -11785,20 +11771,20 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function legend(x) {
     return p(x, [
-      t(x, 'EE', { bold: true, size: 14, color: C.green }), t(x, ' Exceeds expectations', { size: 14, color: C.muted }),
-      t(x, '     ME', { bold: true, size: 14, color: C.amber }), t(x, ' Meets expectations', { size: 14, color: C.muted }),
-      t(x, '     BE', { bold: true, size: 14, color: C.red }), t(x, ' Below expectations', { size: 14, color: C.muted }),
-      t(x, '     Trend: ↑ improving · → steady · ↓ needs attention', { size: 14, color: C.muted })
-    ], { before: 140, after: 80 });
+      t(x, 'EE', { bold: true, size: 13, color: C.green }), t(x, ' Exceeds expectations', { size: 13, color: C.muted }),
+      t(x, '     ME', { bold: true, size: 13, color: C.amber }), t(x, ' Meets expectations', { size: 13, color: C.muted }),
+      t(x, '     BE', { bold: true, size: 13, color: C.red }), t(x, ' Below expectations', { size: 13, color: C.muted }),
+      t(x, '     Trend: ↑ improving · → steady · ↓ needs attention', { size: 13, color: C.muted })
+    ], { before: 50, after: 15 });
   }
   function summaryStrip(x, counts, width) {
     var widths = splitWidths(width, 3);
     var labels = [['EE', 'Exceeds'], ['ME', 'Meets'], ['BE', 'Below']];
     var cells = labels.map(function (pair, i) {
       return cell(x, [
-        p(x, [t(x, String(counts[pair[0]] || 0), { bold: true, size: 26, color: C.navy })], { line: 230 }),
-        p(x, [t(x, upper(pair[1]), { bold: true, size: 13, color: C.muted, spacing: 12 })], { before: 10 })
-      ], { width: widths[i], fill: C.pale, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 120, right: 120 } });
+        p(x, [t(x, String(counts[pair[0]] || 0), { bold: true, size: 24, color: C.navy })], { line: 220 }),
+        p(x, [t(x, upper(pair[1]), { bold: true, size: 12, color: C.muted, spacing: 12 })], { before: 5 })
+      ], { width: widths[i], fill: C.pale, borders: box(C.line, 4), margins: { top: 38, bottom: 38, left: 100, right: 100 } });
     });
     return table(x, [row(x, cells)], widths);
   }
@@ -11809,11 +11795,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function qualCardCell(x, item, width) {
     var lines = qualLines(item.value);
-    var children = [p(x, [t(x, upper(item.title), { bold: true, size: 14, color: C.navy, spacing: 14 })], { after: 60 })];
-    if (!lines.length) children.push(p(x, [t(x, '—', { size: 15, color: C.foot })]));
-    else lines.forEach(function (line) { children.push(p(x, [t(x, '• ' + line, { size: 15, color: C.soft })], { after: 20, line: 240 })); });
+    var children = [p(x, [t(x, upper(item.title), { bold: true, size: 13, color: C.navy, spacing: 14 })], { after: 25 })];
+    if (!lines.length) children.push(p(x, [t(x, '—', { size: 14, color: C.foot })]));
+    else lines.forEach(function (line) { children.push(p(x, [t(x, '• ' + line, { size: 14, color: C.soft })], { after: 8, line: 220 })); });
     return cell(x, children, {
-      width: width, vAlign: 'top', margins: { top: 100, bottom: 100, left: 130, right: 130 },
+      width: width, vAlign: 'top', margins: { top: 42, bottom: 42, left: 100, right: 100 },
       borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.gold, 18), right: border(C.line, 4) }
     });
   }
@@ -11832,22 +11818,22 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function ratingBoxCell(x, label, code, width) {
     var runs = [];
-    if (code) runs.push(t(x, code, { bold: true, size: 20, color: code === 'EE' ? C.green : code === 'BE' ? C.red : C.amber }));
-    else runs.push(t(x, '—', { bold: true, size: 20, color: C.foot }));
-    runs.push(t(x, '  ' + (code ? RATING_SENTENCE[code] : 'Not rated'), { bold: true, size: 20, color: C.navy, font: 'Georgia' }));
+    if (code) runs.push(t(x, code, { bold: true, size: 18, color: code === 'EE' ? C.green : code === 'BE' ? C.red : C.amber }));
+    else runs.push(t(x, '—', { bold: true, size: 18, color: C.foot }));
+    runs.push(t(x, '  ' + (code ? RATING_SENTENCE[code] : 'Not rated'), { bold: true, size: 18, color: C.navy, font: 'Georgia' }));
     return cell(x, [
-      p(x, [t(x, upper(label), { bold: true, size: 14, color: C.muted, spacing: 14 })], { after: 50 }),
-      p(x, runs, { line: 240 })
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 100, bottom: 100, left: 130, right: 130 } });
+      p(x, [t(x, upper(label), { bold: true, size: 13, color: C.muted, spacing: 14 })], { after: 20 }),
+      p(x, runs, { line: 220 })
+    ], { width: width, fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 42, bottom: 42, left: 100, right: 100 } });
   }
   function statement(x, width) {
     return table(x, [row(x, [cell(x, [
       p(x, [
-        t(x, 'Statement of understanding.', { bold: true, size: 17, color: C.navy }),
-        t(x, ' I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.', { size: 17, color: C.soft })
-      ], { line: 250 })
+        t(x, 'Statement of understanding.', { bold: true, size: 16, color: C.navy }),
+        t(x, ' I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.', { size: 16, color: C.soft })
+      ], { line: 230 })
     ], {
-      width: width, fill: C.white, margins: { top: 110, bottom: 110, left: 140, right: 140 },
+      width: width, fill: C.white, margins: { top: 46, bottom: 46, left: 110, right: 110 },
       borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.navy, 18), right: border(C.line, 4) }
     })])], [width]);
   }
@@ -11857,11 +11843,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var labels = [['Employee signature', 'Date'], ['Manager signature', 'Date'], ['Witness signature', 'Date']];
     var rows = labels.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 13, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 90 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 90 } }),
-        cell(x, [p(x, [t(x, upper(pair[1]), { bold: true, size: 13, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 90, right: 80 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 90, right: 80 } })
-      ], { height: 500 });
+        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), margins: { top: 35, bottom: 35, left: 90, right: 80 } }),
+        cell(x, [p(x, [t(x, ' ')])], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 35, bottom: 35, left: 90, right: 80 } }),
+        cell(x, [p(x, [t(x, upper(pair[1]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), margins: { top: 35, bottom: 35, left: 80, right: 70 } }),
+        cell(x, [p(x, [t(x, ' ')])], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 35, bottom: 35, left: 80, right: 70 } })
+      ], { height: 320 });
     });
     return table(x, rows, widths);
   }
@@ -11911,45 +11897,37 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   function pageOne(x, data, width) {
     var children = [];
     children.push(brandline(x, 'PERFORMANCE REVIEW', 'Performance review record', data.typeLabel, data.period + ' · Performance record', width));
-    children.push(gap(x));
+    children.push(gap(x, 1));
     children.push(sheetTitle(x, data.title));
     children.push(deck(x, 'A concise record of performance, coaching and agreed next steps for ' + data.name + '.'));
     children.push(identityTable(x, data, width));
-    children.push(gap(x));
+    children.push(gap(x, 1));
     children.push(band(x, width));
     children.push(expectBox(x, width));
-    children.push(gap(x));
+    children.push(gap(x, 2));
     children.push(sectionHead(x, 'Performance scorecard', 'Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.', width));
-    children.push(gap(x));
+    children.push(gap(x, 1));
     children.push(scorecardTable(x, data.period, data.rows, width));
     children.push(legend(x));
     children.push(summaryStrip(x, data.counts || {}, width));
-    children.push(p(x, [new x.PageBreak()]));
-    return children;
-  }
-  function pageTwo(x, data, width) {
-    var children = [];
-    children.push(brandline(x, 'PERFORMANCE REVIEW', 'Coaching and sign-off record', 'Coaching record', data.name + ' · ' + data.period, width));
-    children.push(gap(x));
-    children.push(sheetTitle(x, 'Coaching, commitments and sign-off'));
-    children.push(deck(x, 'The actions below are the agreed focus for the next review cycle.'));
-    children.push(sectionHead(x, 'Performance conversation', 'Observed opportunities and the agreed action plan.', width));
-    children.push(gap(x));
+    children.push(gap(x, 4));
+    children.push(sectionHead(x, 'Coaching, commitments and sign-off', 'Observed opportunities and the agreed action plan.', width));
+    children.push(gap(x, 1));
     var grid = qualGrid(x, data.qualitative || [], width);
     if (grid) children.push(grid);
-    children.push(gap(x, 2));
+    children.push(gap(x, 1));
     var widths = splitWidths(width, 2);
     children.push(table(x, [row(x, [
       ratingBoxCell(x, 'Overall rating', data.overallRating, widths[0]),
       ratingBoxCell(x, 'Attendance rating', data.attendanceRating, widths[1])
     ])], widths));
-    children.push(gap(x, 2));
+    children.push(gap(x, 1));
     children.push(statement(x, width));
-    children.push(gap(x, 2));
+    children.push(gap(x, 1));
     children.push(signatureTable(x, width));
     return children;
   }
-  function pageThree(x, data, reports, width) {
+  function reportsPage(x, data, reports, width) {
     var children = [];
     children.push(brandline(x, 'PERFORMANCE REVIEW', 'Supporting reports', 'Reporting data', data.name + ' · ' + data.period, width));
     children.push(gap(x));
@@ -12002,7 +11980,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         }
       },
       footers: { default: makeFooter(x, data, PORTRAIT_W) },
-      children: pageOne(x, data, PORTRAIT_W).concat(pageTwo(x, data, PORTRAIT_W))
+      children: pageOne(x, data, PORTRAIT_W)
     }];
     if (reports.length) {
       sections.push({
@@ -12013,7 +11991,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
           }
         },
         footers: { default: makeFooter(x, data, LANDSCAPE_W) },
-        children: pageThree(x, data, reports, LANDSCAPE_W)
+        children: reportsPage(x, data, reports, LANDSCAPE_W)
       });
     }
     return new x.Document({
@@ -12034,7 +12012,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var blob = await x.Packer.toBlob(doc);
     if (!(blob instanceof Blob) || blob.size < 1024) throw new Error('The generated DOCX package is empty or incomplete.');
     blob.__v529Native = true;
-    blob.__v529Audit = { tablesChanged: 0, optionalReports: { loginRemoved: 0, avayaRemoved: 0 }, kpiTable: 0 };
     var employee = safeName(data.name === '—' ? '' : data.name) || 'Employee';
     var period = safeName(data.period === '—' ? '' : data.period) || 'Performance Review';
     var name = employee + ' - ' + period + '.docx';

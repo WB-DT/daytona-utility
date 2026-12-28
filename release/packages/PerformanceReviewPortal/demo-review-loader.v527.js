@@ -36,6 +36,7 @@
     'ext-action-plan': 'smartActionPlan',
     'ext-employee-voice': ['employeeVoice']
   };
+  var DEMO_RATINGS = { BE: 'below', EE: 'exceeds', ME: 'meets' };
   var state = {
     active: false,
     surface: null,
@@ -554,6 +555,7 @@
     ensureEmployeeFields();
     applyFieldEdits();
     fillKpis(state.data);
+    fillRatings(state.data, false);
   }
 
   // Demo mode owns KPI values while it is active, so one event-driven refresh
@@ -615,6 +617,31 @@
         dispatch(node, 'change');
       }
       syncIsolatedEditor(id);
+    });
+  }
+
+  function fillRatings(data, force) {
+    if (!data || !data.ratings) return;
+    [['eom-overall-rating', data.ratings.overall], ['eom-attendance-rating', data.ratings.attendance]].forEach(function (pair) {
+      var node = document.getElementById(pair[0]);
+      if (!node) return;
+      if (node.dataset.demoUserEdited === '1' || node.dataset.userEdited === 'true') return;
+      var value = DEMO_RATINGS[String(pair[1] || '').toUpperCase()];
+      if (!value) return;
+      if (!Array.prototype.slice.call(node.options).some(function (option) { return option.value === value; })) return;
+      if (!force && node.value) return;
+      if (node.value !== value) {
+        node.value = value;
+        dispatch(node, 'input');
+        dispatch(node, 'change');
+        if (node.value !== value) {
+          // A restore listener put the old value back. Demo data owns an unedited field.
+          node.value = value;
+          dispatch(node, 'change');
+        }
+      }
+      if (typeof window.colorRating === 'function') window.colorRating(node);
+      if (node.getAttribute('aria-invalid') === 'true') node.removeAttribute('aria-invalid');
     });
   }
 
@@ -724,6 +751,7 @@
       await fillSetup(state.data);
       fillQualitative(state.data);
       refreshDemoFields();
+      fillRatings(state.data, true);
       show();
       return;
     }
@@ -740,6 +768,7 @@
       // Keep this early pass: the app's first row render depends on it.
       fillKpis(state.data);
       fillQualitative(state.data);
+      fillRatings(state.data, true);
       await wait(350);
       fillKpis(state.data);
       show();
@@ -821,7 +850,10 @@
     }, true);
   });
   window.addEventListener('saved-review-restored', function () {
-    if (state.active) restoreQualitative(state.data);
+    if (state.active) {
+      restoreQualitative(state.data);
+      fillRatings(state.data, false);
+    }
   }, true);
   window.addEventListener('load', function () {
     if (state.active) restoreQualitative(state.data);

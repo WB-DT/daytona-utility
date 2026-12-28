@@ -48,7 +48,7 @@ checks = {
         marker in HTML
         for marker in ("Sample Company", "Jordan Avery", "Fictional demo data only", "Supporting sample reports", "Fictional demo record")
     ),
-    "html_structure": len(re.findall(r'class="sheet"', HTML)) == 3
+    "html_structure": len(re.findall(r'class="sheet"', HTML)) == 2
     and table_rows(HTML, "login-report-table") == 20
     and table_rows(HTML, "avaya-report-table") == 20,
     "docx_markers": all(

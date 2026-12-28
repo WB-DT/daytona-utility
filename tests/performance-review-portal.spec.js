@@ -438,7 +438,7 @@ test.describe("Performance Review Portal", () => {
         kpiHostVisible: Boolean(host && host.getClientRects().length > 0),
       };
     }), { timeout: 8000 }).toEqual({
-      pages: 2,
+      pages: 1,
       docVisible: true,
       docData: true,
       oldShellHidden: true,
@@ -891,7 +891,7 @@ test.describe("Performance Review Portal", () => {
     await expect.poll(() => page.evaluate(() => {
       const doc = document.getElementById("page3-actual-review-document");
       return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
-    }), { timeout: 8000 }).toBe(2);
+    }), { timeout: 8000 }).toBe(1);
 
     // Edit a Page 3 KPI value so print and export must show live data.
     const edited = await page.evaluate(async () => {
@@ -1017,7 +1017,7 @@ test.describe("Performance Review Portal", () => {
     });
     await clickControl(page, "#btn-next-panel2");
     await expect.poll(() => page.evaluate(() => Boolean(document.getElementById("panel-3")?.getClientRects().length)), { timeout: 15000 }).toBe(true);
-    await expect.poll(() => page.evaluate(() => document.querySelectorAll("#page3-actual-review-document .prd-sheet").length), { timeout: 8000 }).toBe(2);
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll("#page3-actual-review-document .prd-sheet").length), { timeout: 8000 }).toBe(1);
 
     await page.evaluate(() => {
       const login = Array.from({ length: 6 }, (_, index) => ({
