@@ -1,0 +1,127 @@
+# BevLytiq Sales Hub (Dataverse-connected copy)
+
+Single-file sales hub for W.B. Mason Beverage Service inside sales reps and managers. It keeps the original demo pipeline and adds a live connection to Dataverse `org23279050.crm.dynamics.com`.
+
+## Files
+
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 196,885 bytes, sha256 `f6c216512d0bcebf18196d05b108f8158f0af0003dbb66bce26d37dcb534c8b3`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28)
+- `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
+- `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
+- `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
+- `bevlytiq-sales-hub/tools/make_fixture.py` — rebuilds the fake fixtures
+- `bevlytiq-sales-hub/tools/guide.json` — tour spec for the guide deck and video
+- `bevlytiq-sales-hub/mock-data.json`, `mock-data-logmode.json` — fake test data (deal mode and log mode)
+- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (30 tests) with fake MSAL and fake Dataverse
+- Guide outputs: `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides), `guide/bevlytiq/preview.html`, `guide/bevlytiq/demo.webm`, `guide/bevlytiq/steps.json`, `guide/bevlytiq/sections.json`
+- Reports: `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `RELEASE.md`, `security-report.md`, `threat-model.md`, `static-analysis.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`, `fresh-eyes-report.md`, `power-user-report.md`, `chaos-report.md`, `mobile-report.md`, `PLAN.md`
+- Round table: `test-results/bevlytiq-sales-hub/roundtable/` (`app.json`, `live-log.jsonl`, before/after screenshots)
+- Release package: `release/bevlytiq-sales-hub-1.0.0-2026-12-18/` and `release/bevlytiq-sales-hub-1.0.0-2026-12-18.zip` (with `.sha256` sidecar and `MANIFEST.txt`)
+
+## Origin and sign-in
+
+- Sign-in only completes on the registered redirect URI (full app URL): `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`
+- Azure / Entra app registration: add `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html` as a **Single-page application** redirect URI on client `afe649b6-9c70-4b1a-8592-78588284c8ee` (tenant `9a7c474b-f702-4ae4-a2f9-b72a1e117401`). The repo-root Pages address alone is not enough because this app lives at that file; `DV_REDIRECT` in the app is the same full URL.
+- Authority (tenant): `https://login.microsoftonline.com/9a7c474b-f702-4ae4-a2f9-b72a1e117401`
+- Client ID: `afe649b6-9c70-4b1a-8592-78588284c8ee` (public browser app; no secret in the file)
+- Scope: `https://org23279050.crm.dynamics.com/user_impersonation`
+- Published (2026-12-28): `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html` — `BevLytiq_Sales_Hub.html` at the root of `main` in `WB-DT/daytona-utility` (GitHub Pages serves the repo root). The workspace build is `release/daytona-utility-main/BevLytiq_Sales_Hub.html`.
+- On a local server (`http://127.0.0.1:...`) the app runs and demo mode works, but Microsoft sign-in will not complete because that origin is not registered. The connection dialog says this.
+- No env vars are needed; the app has no server side and no secrets to set.
+
+## Live data check (2026-12-28)
+
+Checked in live-stub mode (fake MSAL session; Dataverse Web API answered with the three table shapes in the fixtures):
+- Deals and tasks: every field shown for a deal or task comes from `cr714_beveragelog` in live mode: the `cr714_payload` JSON (title, account, contact, stage, value, products, tasks, notes, dates and the other payload fields) plus the mapped native columns; a row without a payload keeps the mapped native columns.
+- Identity and role: `cr714_employeeinformation1` supplies the signed-in user's name, email, role, flags and reporting line; role and rep scope (Rep sees own rows, Manager sees all) follow that table.
+- `cr714_employeetable_crm_sync` is loaded and shown in the Data connection dialog and sync list only (display table; no deal fields come from it).
+- Writes: mapped native columns are written; the payload column `cr714_payload` is saved when present.
+- Not from Dataverse (app logic, not data fields): price book/catalog (`CAT`), guardrail rules (`RULES`), BSA text and the Flow 2 folder map, dropdown lists, and user UI settings kept in browser `localStorage`. Demo mode still uses the built-in fictional sample data.
+- No live tenant sign-in was possible here, so real column names and writes stay L1-L5 "Needs live test" (`TEST-REPORT.md`).
+
+## Look changes approved in round 4 (2026-12-27)
+The user approved T5-T7 from `FIX-ORDER.md`:
+- The demo pill reads **Demo data** on desktop and phone (before: "Saved on this device" on desktop, a dot on the phone); tooltip "Sample data saved in this browser on this device. Use Export data to back it up..."; aria-label "Data connection: Demo data".
+- The phone pill shows the visible connection status label in every state ("Demo data", "Dataverse live", ...).
+- Phone touch targets are at least 44 x 44 px (pill, avatar, Back, Mark done, stage chips, Add/Edit, title buttons, stepper, price input, tel links; modal chips, inputs and buttons at <=600 px). Visual circles stay 30 px (avatar) and 24 px (Mark done). Settings role buttons and Guided switch, Quick add, New opportunity and Mark as lost sheets: 0 controls under 44 px at 390 px (flag-fix pass 2026-12-28).
+
+The demo view is therefore not pixel-identical to the supplied HTML for these three items. Everything else keeps the supplied look.
+
+## Dataverse tables (Power Query sources)
+
+| Source | What the app does |
+|---|---|
+| `cr714_beveragelog` | Loads all rows. Detects deal rows (payload JSON) or activity-log rows grouped by account. Writes edits with PATCH; new deals with POST. |
+| `cr714_employeeinformation1` | Resolves the signed-in user's role (manager/director/supervisor flags, title, or reporting lines). Reps see their own rows; managers see all rows. |
+| `cr714_employeetable_crm_sync` | Loads the CRM sync roster and shows row count and status in the Data connection dialog. Display only: it does not set role or data scope. |
+
+The real schema of `cr714_beveragelog` is not in this repo, so the engine asks Dataverse for entity metadata at run time: entity set name, writable attributes, option set labels to codes, max lengths, and a payload column (for example `cr714_payload`). It stores the full app deal object as JSON there and also fills mapped native columns. If no payload column exists, mapped native columns still save and other fields stay in a browser overlay. If metadata access is denied, candidate entity set names are tried and only the payload column is written.
+
+## What the three tables must provide (mapping gaps)
+
+The supplied data is three tables only. The app maps what it can to native columns and keeps the full deal as JSON in a payload column. Items marked **payload or overlay** have no native column that the app can rely on.
+
+**cr714_beveragelog - deal rows**
+- **Payload column** (detected by name, e.g. `cr714_payload`, `cr714_appjson`, ...; Memo/string, writable): stores the whole deal object: `type`, `parentId`, `mode`, `termMonths`, `stage`, `owner`, `created`, `updated`, `stageAt`, `f`, `equipment` (each line: id, qty, sku, desc, price, subsidized, install), `pricing` floors, `history`, `notes`, `signer`, `approval`, `lost`, `executedAt`, and the deal's `tasks` (id, kind, title, due, done, created, doneAt).
+- **Mapped native columns** (written as well, and read when no payload exists): accountName, accountNumber, contactName, tele, email, repName, stage, mode, termMonths, type, notes, equipment (short text `name x qty; ...`). Candidate logical names are in `bevlytiq-sales-hub/src/02-normalize.js` (`LOG_FIELDS`); add the real names there if they differ.
+- **Payload or overlay only:** 17 more fields in `f` have no native column: `billingAddress, shippingAddress, city, state, zip, employees, ext, floor, room, hours, startDate, repPhone, branchManager, accountExec, ocsSpecialist, salesRep, csr`. The same applies to per-line equipment price/subsidized/install, `pricing`, `history`, `tasks`, `signer`, `approval`, `lost`, `executedAt`, `stageAt`, `parentId`.
+- **Option columns:** `stage`, `mode` and `type` must be Choice columns whose labels match the app labels ("Lead, Quoting, Pending Approval, Sent for E-Sign, Closed-Won, Closed-Lost"; "Rental, Demo, Lease-Purchase, Sale"; "New, Enhancement, Win-Back"). If a label does not match, the native option value is skipped (the payload still saves). On read, unknown stage labels are keyword-mapped (for example "Quote in Progress" -> Quoting); labels with no match go to Lead and show a note.
+- **Name guesses to confirm:** `cr714_status` is a candidate for `stage`; `cr714_type` for both deal `type` and `activityType`. If the table uses those columns for something else, remove them from the wrong list in `LOG_FIELDS`.
+- **Activity-log shape** (table with no payload column, one row per activity): needs `activityType`, `note`, `activityDate`, `followUpDate`, `accountName`, `repName`. Rows group by account + rep; the latest row of a group is PATCHed on save. Rich fields stay in the browser overlay.
+- **Without a payload column:** the overlay is browser-local (one device), is not shared between users, and is cleared on sign-out.
+
+**cr714_employeeinformation1**
+- Read for identity and role: `name` or `repName` (at least one is needed), `email` (needed to match the Microsoft sign-in reliably), `title`, `manager` / `supervisors` / `srManager`, flags `managerFlag`, `srManagerFlag`, `supervisorFlag`, `directorFlag`, `status`, and `statecode` (inactive rows are ignored).
+- Role is Manager if a manager, director, senior manager or supervisor flag is set, the title contains manager/director/supervisor/lead/vp/president/head, or the person has direct reports by name; else Rep. If the signed-in user is not in the table, all rows show as a Rep with a scope note.
+
+**cr714_employeetable_crm_sync**
+- Display only: row count and status in the Data connection dialog. It does not set role or data scope. No fields are mapped or used.
+
+**Data that has no table at all (stays in the app or the browser)**
+- Price book and equipment catalog, tier/floor/bundle/min-spend rules, approval guardrails: hard-coded in the app.
+- BSA Word template fields and the Flow 2 payload mapping: hard-coded in the app.
+- User settings (help level, guided mode, name in demo, view and list choices): browser localStorage. In live mode name and role come from the employee table.
+- Accounts list and rollups are computed from deals (no account table). Tasks and history live in the deal payload. Import and Export work on the browser only.
+- If any of these must be shared or editable by the team, they need new Dataverse tables or columns and a mapping change.
+
+## Run locally
+
+```bash
+python -m http.server 4455 --bind 127.0.0.1 --directory release/daytona-utility-main
+# open http://127.0.0.1:4455/BevLytiq_Sales_Hub.html
+```
+
+Or point any static server at `release/daytona-utility-main`. Demo mode works at any static origin. There is no payload asset (no `act-payload:` images); the app is one file.
+
+## Test
+
+```bash
+npx playwright test tests/bevlytiq-sales-hub.spec.js --reporter=line
+```
+
+The suite starts its own local server, injects a fake MSAL session and answers Dataverse calls from the fixtures. It never calls the real tenant. Last result (publish-pass build `f6c21651…`, 2026-12-28): **30 passed twice in a row** (16.3 s, 16.6 s), plus one run of the suite with the app file and spec unpacked from the release zip: 30 passed (19.5 s; see `REGRESSION.md`). Earlier on the round-4 build + review pass + flag-fix pass: 29 passed twice in a row (13.1 s, 13.7 s), plus one run with the app file and spec unpacked from the release zip: 29 passed (13.4 s). The 2026-12-28 review pass cut duplicate code and checks, fixed the modal textarea height rule, and replaced the old 27-test spec that the first round-4 zip had shipped. The 2026-12-28 flag-fix pass raised the Settings role buttons and Guided switch and the two dialog checkboxes to 44 px on phones. Review-pass build: 29 passed twice (16.7 s, 15.8 s) + unpacked run 29 passed (16.3 s). Round-3 build: 27 passed twice (16.0 s, 12.0 s); auditor re-run 27 passed (15.7 s). Red run on the round-3 build: 4 failed (old pill text, 24/30 px targets).
+
+## Guide deck and video
+
+```bash
+python -m http.server 4477 --bind 127.0.0.1 --directory release/daytona-utility-main
+GUIDE=bevlytiq-sales-hub/tools/guide.json node tools/guide_deck.mjs
+python tools/build_guide_pptx.py guide/bevlytiq/steps.json
+```
+
+Captured in demo mode at 1500 x 950: 11 steps, 12 zoomed reference sections, `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides, speaker notes on every slide), `guide/bevlytiq/preview.html` and `guide/bevlytiq/demo.webm`. Regenerated on 2026-12-27 from the round-4 build (the header pill reads "Demo data" in the captures).
+
+## Rebuild the app after editing the engine
+
+```bash
+python bevlytiq-sales-hub/tools/build_app.py
+python bevlytiq-sales-hub/tools/make_fixture.py   # only if the fixtures change
+```
+
+`build_app.py` replaces the engine block inside the current `BevLytiq_Sales_Hub.html` and writes the same bytes when the inputs are unchanged.
+
+## Reports and release
+
+- `TEST-REPORT.md` — merged persona findings, status and coverage.
+- `FIX-ORDER.md` — fixed tasks (T1-T7: T1-T4 in round 3, T5-T7 in round 4 after the user said yes on 2026-12-27), later suggestions (T8-T14), live-test notes (L1-L5).
+- `RELEASE.md` and `DIRECTOR-LOG.md` — release gate, package manifest/checksum, unpacked smoke test.
+- `security-report.md`, `static-analysis.md`, `threat-model.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`.

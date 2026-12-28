@@ -1,0 +1,45 @@
+# Mobile report — BevLytiq Sales Hub
+
+Persona: phone user (`app-horde-mobile`). Round-4 build (T5-T7 fixed, 2026-12-27; review pass and flag-fix pass 2026-12-28): `1.0.0-dataverse-2026-12-18`, sha256 `28e7f14e659f0926a3dda63cd82ec4a1461e3b2a8f15cb2eef3fb3548ff16d47` (196,824 bytes). Round-3 build (findings below were recorded there, 2026-12-18): sha256 `f1cb62bea8c12ecef54edcf3473e6672c29de146fe81848bd0617e902450b7a3` (195,018 bytes). Viewports: 390 x 844 (touch), 844 x 390 (landscape), 320 x 568 (small phone), 640 x 450 (200 % zoom width). Local static server, headless Chromium, demo mode, fictional sample data. Date: 2026-12-18; 2026-12-28 (review pass); 2026-12-28 (touch-target review).
+
+**Final build (2026-12-28):** sha256 `28e7f14e659f0926a3dda63cd82ec4a1461e3b2a8f15cb2eef3fb3548ff16d47`, 196,824 bytes. Test run for this review: 29 passed (14.3 s); the fix round had 29 passed twice (13.1 s, 13.7 s). The app hash did not change during the review; a temp spec copy was used to check the old markup, then deleted.
+
+**No live tenant test was run.** The phone checks use a local static server, headless Chromium, demo mode and the fake fixtures. L1-L5 need a real tenant and are not covered here.
+
+## Findings
+
+| ID | Type | Severity | Area | Steps | Expected | Actual | Evidence |
+|---|---|---|---|---|---|---|---|
+| MO-1 | A11y | Medium | Settings button name | 390 px -> run axe on Today, Pipeline or Data connection | Accessible name contains the visible text (WCAG 2.5.3) | Before: avatar button showed "JR" but `aria-label="Settings"`; axe flagged `label-content-name-mismatch` (serious) on every mobile screen. | axe node `.av`. **Fixed:** `aria-label="JR, Settings"`; axe 0 serious/critical on mobile screens; merged as T1 in `TEST-REPORT.md`. |
+| MO-2 | Bug | Medium | Consumable dialog | 390 px -> deal -> Consumables Add -> price `-5`, minimum `-100` -> Add | Negative values clamped/rejected | Before: stored `-5` / `-100` and showed negative money values. | Probe stored pricing. **Fixed:** clamped to 0; test added; merged as T3 in `TEST-REPORT.md`. |
+| MO-3 | A11y | Medium | Headings / landmark | 390 px Today and deal | One `h1` per screen, ordered headings, one main landmark | Before: top bar title was `h2`; Today's greeting was `h1` after it; deal/pipeline had no `h1`; mobile content had no `<main>`. | Probe heading lists; axe `page-has-heading-one`, `landmark-one-main`. **Fixed:** top bar is `h1`, Today greeting `h2`, subheadings expose level 2, mobile content is `<main>`; merged as T2 in `TEST-REPORT.md`. |
+| MO-4 | UI | Low | Touch targets | 390 x 844 (same at 320): measure all visible controls | Targets at least 44 x 44 px | Data-connection pill 24 x 24; Settings avatar 30 x 30; Mark done 24 x 24 (six on Today, plus deal tasks); Back 26 x 40; stage filter chips 34 px high (64-93 wide); deal Add buttons 68 x 32 (two); Edit details 89 x 32. | Probe bounding boxes (round 3). **Fixed (round 4, user approved T7):** 0 visible controls under 44 x 44 px at 390 and 320 px — pill 83 x 44, avatar 44 x 44 (circle stays 30 px), Mark done 44 x 44 (circle stays 24 px), Back 44 x 44, chips 70 x 44, Add 68 x 44, Edit details 97 x 44, title buttons 44 high, stepper 44 x 44, price input 104 x 44; More and Edit details sheets 0 controls under 44 px at 390. Review pass 2026-12-28: Settings sheet role buttons 45 x 34 / 77 x 34, Guided switch 266 x 20 and the New opportunity / Mark as lost checkboxes 17-18 px were outside T7's list and smaller. Flag-fix pass 2026-12-28: those flags are fixed — Settings role buttons 45 x 44 / 77 x 44, Guided switch 266 x 44, `#mx-q` and `#mx-lw` 44 x 44 (18 px box), all sheets 0 controls under 44 px at 390 px. Test `mobile touch targets: phone views and sheets are at least 44 x 44 px`. |
+| MO-5 | UX | Low | Rotation state | 390 x 844 Pipeline -> rotate to 844 x 390 -> rotate back | Same screen after rotating | At 844 px wide the app switches to the desktop shell; rotating back lands on mobile Today (0 `.mcard`), because desktop and mobile keep separate tab state. | Probe: body `v-desktop` then `narrow`, cards 0. **Later suggestion (T11); not fixed.** |
+| MO-6 | UX | Low | Status label | 390 px demo header | Visible connection state | Connection pill is a dot only; state is in `aria-label` and opens Data connection. | Probe (round 3): pill text "" and aria-label "Data connection: Demo data". **Fixed (round 4, user approved T5):** the phone pill shows the visible text "Demo data" (83 x 44) and "Dataverse live" after sign-in; tested by `demo pill: ...` and `mobile 390 px: ...`. |
+
+Note on MO-4 (round 4): the user approved T7 on 2026-12-27, so the compact sizes were replaced by 44 x 44 px minimum targets in `#mob` CSS (and 44 px for modal chips, inputs and buttons at <=600 px). Visual circles stay small where asked (avatar 30 px via a transparent border, Mark done 24 px via `::before`). The phone top bar is 69 px high; no sideways scroll at 390 or 320 px (title 223 px at 390, 153 px at 320). Round-3 history: the supplied look had an 8 px gap between the tiny pill and the avatar, so 44 px hit boxes would have overlapped or moved pixels; the compact sizes were kept as a product decision until the user approved T7.
+
+Note on MO-4 (touch-target review, 2026-12-28): the extended test still fails on the old checkbox markup — a copy with the old `#mx-q` (17 x 18 px) fails at the New opportunity sheet — so the size rule catches the old build. The test's two toggle assertions also pass on that old copy, because a click anywhere on the wrapping `<label>` toggles the input; they guard the toggle, not the 44 px target. If you want them to guard the fix, add a size check beside them. Current build: 0 controls under 44 x 44 px on every sheet listed in the test.
+
+## What fits and works
+- **Touch targets (round 4):** 0 visible controls under 44 x 44 px on Today, Pipeline, deal, Accounts, Account detail and Approvals at 390 px, on Pipeline and deal at 320 px, and in the More and Edit details sheets at 390 px (see MO-4). The flag-fix pass added the Settings, Quick add, New opportunity and Mark as lost sheets; the extended test covers all of them at 390 px plus 320 px Pipeline and deal.
+- **No sideways scroll:** overflow 0 on Today, Pipeline, Accounts, Approvals and the deal view at 390, 320 and 640 px (re-checked on the round-4 build at 390 and 320 px: overflow 0); 844 x 390 uses the desktop shell with overflow 0, header 632/632 px, sidebar scrolls (509 px content in a 390 px viewport) so the footer is reachable by scrolling.
+- **Dialogs:** Data connection sheet fits at 390 (y 318, height 526, Close at y 786 inside 844) and 320 (y 34, height 534, Close at y 530 inside 568); scrolls inside; Close visible; Escape closes.
+- **Sticky bars:** after scrolling Pipeline to the bottom, the last card (bottom 738 at 390; 462 at 320) stays above the bottom tab bar (top 785 at 390; 509 at 320).
+- **First screen:** logo/brand, pill with the text "Demo data", avatar, greeting, 3 stat buttons, Next moves list, hint box fit; no overlap (round 4: title 223 px at 390, 153 px at 320, top bar 69 px).
+- **Long text:** long account/task text wraps or clips inside its card; no horizontal scroll introduced in the long-input probe.
+- **Deal view:** Back button visible; stage, value, quick actions, next step, equipment, totals, contact, tasks fit.
+- **Hover-only actions:** none needed. Board drag on desktop is pointer-only, but on the phone the deal page's next-step buttons and More sheet give the same actions.
+- **Console:** 0 page errors on all mobile flows.
+
+## Not tried (need a real device)
+- On-screen keyboard covering fields / scrolling the focused field into view (the app deliberately does not auto-focus inputs on phones).
+- Real touch gestures, notch/status-bar safe areas and 200 % text-size OS zoom (640 px width was used for the zoom-width check).
+- Slow 3G throttling and real Dataverse latency.
+- Live tenant sign-in and Dataverse reads/writes (L1-L5): no live tenant test was run.
+
+## After round 4 (user approved T5-T7; flag-fix pass 2026-12-28)
+1. The three worst screens from round 3 (deal detail / task list, phone top bar, Pipeline stage chips) are fixed: the T7 screens measured at least 44 x 44 px at 390 and 320 px, and the phone pill shows its state text. Outside that list (flagged 2026-12-28) and fixed in the flag-fix pass 2026-12-28: Settings sheet role buttons and Guided switch, New opportunity checkbox and Mark as lost checkbox (all 44 x 44 px at 390 px; 18 px box for the checkboxes).
+2. Still open as later suggestions: rotation keeps separate tab state (MO-5 / T11); the phone title has less room now that the pill shows text (truncated with an ellipsis at 223 px on 390 and 153 px on 320).
+3. Not tried (needs a real device): on-screen keyboard, safe areas, slow 3G latency, live tenant (L1-L5).
+4. Final build 2026-12-28: sha256 `28e7f14e…`, 196,824 bytes; suite 29 passed (14.3 s).

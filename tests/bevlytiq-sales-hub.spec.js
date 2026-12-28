@@ -32,7 +32,7 @@ test("static: build tag, CSP, MSAL SRI and the three Power Query sources are wir
   expect(html).toContain("9a7c474b-f702-4ae4-a2f9-b72a1e117401");
   expect(html).toContain("const DV_ORG='https://org23279050.crm.dynamics.com';");
   expect(html).toContain("DV_ORG+'/user_impersonation'");
-  expect(html).toContain("https://WB-DT.github.io/daytona-utility/");
+  expect(html).toContain("https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html");
   ["cr714_beveragelog", "cr714_employeeinformation1", "cr714_employeetable_crm_sync"].forEach((t) => expect(html).toContain(t));
   expect(html).not.toMatch(/client_secret|clientSecret|BEGIN PRIVATE KEY/i);
   expect((html.match(/<script\b/g) || []).length).toBe(1);
@@ -63,6 +63,21 @@ test("demo mode: no banner, the demo pill reads \"Demo data\" and opens sign-in 
   await expect(dlg.getByRole("button", { name: "Sign in to Dataverse" })).toBeVisible();
   await dlg.getByRole("button", { name: "Close" }).click();
   expect(errors).toEqual([]);
+});
+
+test("published origin: the full Pages app URL is the registered origin and shows no local-origin warning", async ({ page }) => {
+  await H.stubMsal(page, { account: null });
+  await H.stubNetwork(page, baseUrl, H.dealFixture());
+  const published = "https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html";
+  await page.route(published, (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: fs.readFileSync(H.APP_FILE, "utf8") }));
+  await page.goto(published, { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#desk .dh .sync")).toHaveText("Demo data");
+  await page.locator("#desk .dh .sync").click();
+  const dlg = page.locator("#modal .dlg");
+  await expect(dlg.getByRole("heading", { name: "Data connection" })).toBeVisible();
+  await expect(dlg).toContainText("You are viewing sample data saved in this browser");
+  await expect(dlg).not.toContainText("Sign-in origin");
+  await dlg.getByRole("button", { name: "Close" }).click();
 });
 
 test("keyboard: Enter on the demo pill opens Data connection focused on Sign in; Escape returns focus to the pill", async ({ page }) => {
