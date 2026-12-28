@@ -78,9 +78,15 @@
     return agentName(targetAgent);
   }
 
+  const isGitHubPages = /github\.io$/i.test(location.hostname || '');
   function screenshotUrl(message, src) {
     const appId = message.projectId || state.appId;
     if (!appId || appId === 'all' || !src) return '';
+    const file = String(src).split('/').pop();
+    if (isGitHubPages) {
+      // Static copy committed under roundtable-published/media so images load online.
+      return `./roundtable-published/media/${encodeURIComponent(appId)}/${encodeURIComponent(file)}?v=${storyOpenSeq}`;
+    }
     return `${API_BASE}/api/media?app=${encodeURIComponent(appId)}&path=${encodeURIComponent(src)}&v=${storyOpenSeq}`;
   }
 
