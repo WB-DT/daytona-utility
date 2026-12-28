@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   FIX_REQUESTS_FILE, FIX_REQUEST_WATCH_FILE, FIX_REQUEST_INBOX_FILE,
-  parseFixRequestsPayload, formatFixRequestEvent
+  parseFixRequestsPayload, formatFixRequestEvent, requeueStaleFixRequests
 } from './roundtable-fix-requests.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -205,6 +205,11 @@ function emitRequest(request, event, detectedAt, args) {
 }
 
 function pollOnce(args, state) {
+  try {
+    requeueStaleFixRequests(args.file);
+  } catch {
+    // A read-only or missing queue is reported by readQueue below.
+  }
   const queue = readQueue(args.file);
   if (!queue.ok) return { ok: false, reason: queue.reason, events: [] };
   const currentIds = new Set(queue.requests.map(request => request.id));

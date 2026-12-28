@@ -19,6 +19,7 @@
     if (status === 'live' || active) return 'Reporting now';
     if (status === 'recent') return 'Recent';
     if (status === 'idle') return 'Idle';
+    if (status === 'blocked') return 'Blocked';
     return 'Waiting';
   }
 
@@ -94,7 +95,13 @@
       if (bots.length) groups.push({ id: app.id, title: app.name, kind: 'project', bots });
     });
 
-    const hubNotes = Array.isArray(hub.notes) ? hub.notes : [];
+    const hubNotes = Array.isArray(hub.notes) ? [...hub.notes] : [];
+    const seenHubNoteIds = new Set(hubNotes.map(note => note && note.id).filter(Boolean));
+    (Array.isArray(hub.highlights) ? hub.highlights : []).forEach(note => {
+      if (!note || !note.id || seenHubNoteIds.has(note.id)) return;
+      seenHubNoteIds.add(note.id);
+      hubNotes.push(note);
+    });
     const sessions = Array.isArray(hub.sessions) ? hub.sessions : [];
     const sessionIds = new Set(sessions.map(session => session.id));
     const hubEntries = sessions.map(session => {
@@ -102,13 +109,19 @@
       const responses = hubNotes
         .filter(note => note.session === session.id || (!note.session && String(note.from || '').toLowerCase() === lowerLabel))
         .map(note => ({ id: note.id, ts: note.ts, kind: 'team-hub', text: note.text, source: 'team-hub' }));
+      const rawStatus = String(session.status || '').toLowerCase();
+      const sessionStatus = session.active
+        ? 'live'
+        : (['waiting', 'blocked', 'idle'].includes(rawStatus)
+            ? rawStatus
+            : statusFromResponses(normalizeResponses(responses)));
       return makeEntry({
         id: session.id,
         name: session.label || session.id,
         role: session.role || 'Team Hub chat',
         color: '#7A5C2E',
         active: Boolean(session.active),
-        status: session.active ? 'live' : statusFromResponses(normalizeResponses(responses)),
+        status: sessionStatus,
         responses,
         source: 'team-hub'
       });
@@ -219,6 +232,8 @@
     details.style.setProperty('--bot-color', bot.color);
     details.dataset.botKey = key;
     details.dataset.botId = bot.id;
+    details.dataset.botStatus = bot.status;
+    details.dataset.botSource = bot.source;
     details.dataset.responsesSig = responsesSignature(bot);
     details.open = openKeys.has(key);
     details.addEventListener('toggle', () => {
@@ -256,6 +271,8 @@
 
   function updateBotCard(details, bot) {
     details.style.setProperty('--bot-color', bot.color);
+    details.dataset.botStatus = bot.status;
+    details.dataset.botSource = bot.source;
     const summary = details.querySelector('.bot-card-summary');
     if (!summary) return;
     const avatar = summary.querySelector('.bot-avatar');

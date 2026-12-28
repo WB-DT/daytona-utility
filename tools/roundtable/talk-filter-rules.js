@@ -158,8 +158,12 @@
     return Boolean(scope) && scope !== 'all' && scope !== 'team-hub';
   }
 
+  function isRoutineWatcherNote(note) {
+    return String(note?.session || '') === 'buffy-watch' || /round-table watcher/i.test(String(note?.role || ''));
+  }
+
   return {
     normalizeQuery, normalizeKey, projectTagMatches, projectForTag, projectLabel, projectMatchesScope,
-    filterMessageFromHubNote, messageMatchesFilters, hasActiveFilters
+    filterMessageFromHubNote, messageMatchesFilters, hasActiveFilters, isRoutineWatcherNote
   };
 });

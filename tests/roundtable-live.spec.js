@@ -46,7 +46,7 @@ test.beforeAll(async () => {
   tempRoot = mkdtempSync(join(tmpdir(), "roundtable-live-check-"));
   cpSync(join(ROOT, "agent-roundtable.html"), join(tempRoot, "agent-roundtable.html"));
   mkdirSync(join(tempRoot, "tools"), { recursive: true });
-  for (const rel of ["agent-roundtable-server.mjs", "xlsx-export.mjs", "roundtable-tracker.mjs", "roundtable-media.mjs", "roundtable-log.mjs", "team-hub.mjs", "roundtable-fix-requests.mjs", "watch-fix-requests.mjs"]) {
+  for (const rel of ["agent-roundtable-server.mjs", "xlsx-export.mjs", "roundtable-tracker.mjs", "roundtable-media.mjs", "roundtable-log.mjs", "team-hub.mjs", "team-hub-conversations.mjs", "roundtable-fix-requests.mjs", "roundtable-workflows.mjs", "watch-fix-requests.mjs"]) {
     cpSync(join(ROOT, "tools", rel), join(tempRoot, "tools", rel));
   }
   cpSync(join(ROOT, "tools", "roundtable"), join(tempRoot, "tools", "roundtable"), { recursive: true });
@@ -99,10 +99,17 @@ test("all six agents report live updates and tracker graphics refresh automatica
     const seat = page.locator(`.seat[data-agent="${agent}"]`);
     const horde = page.locator(`.horde-member[data-app="workforce"][data-agent="${agent}"]`);
     const talkItem = page.locator(`.talk-item[data-agent="${agent}"]`).filter({ hasText: text }).first();
+    const previousBubbleName = await page.locator("#bubble-name").textContent();
 
     await expect(talkItem, `${agent} live update appears in Table talk`).toBeVisible({ timeout: 8000 });
+    const newButton = page.locator("#talk-new");
+    await expect(newButton, `${agent} live update shows the new updates button`).toBeVisible({ timeout: 8000 });
+    await expect(newButton).toHaveText("Show 1 new update");
+    await expect(page.locator("#bubble-name"), "new update keeps the current bubble note").toHaveText(previousBubbleName || "", { timeout: 8000 });
+    await newButton.click();
     await expect(page.locator("#bubble-name"), `${agent} name shows in speech bubble`).toHaveText(name, { timeout: 8000 });
     await expect(page.locator("#bubble-text")).toContainText(text);
+    await expect(newButton).toBeHidden();
     await expect(seat, `${agent} seat shows live reporting`).toHaveClass(/is-live/);
     await expect(seat.locator(".seat-stat")).toContainText("live");
     await expect(seat).toHaveAttribute("title", new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -144,6 +151,7 @@ test("all six agents report live updates and tracker graphics refresh automatica
 
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const todayLabel = now.toLocaleDateString([], { month: "short", day: "numeric" });
   const monthKey = today.slice(0, 7);
 
   const beforeKpi = await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent();
@@ -180,9 +188,9 @@ test("all six agents report live updates and tracker graphics refresh automatica
   const savingsNote = page.locator("#chart-savings-note");
   await expect(savingsNote).toContainText(`$${expectedSavings.toLocaleString("en-US")} this month`, { timeout: 8000 });
   await expect(page.locator("#chart-savings svg.chart-svg")).toBeVisible();
-  await expect(page.locator('#chart-savings svg rect.bar title').filter({ hasText: "$75 saved" })).toHaveCount(1);
+  await expect(page.locator('#chart-savings svg rect.bar title').filter({ hasText: `${todayLabel}: $75 saved` })).toHaveCount(1);
   await expect(page.locator("#chart-activity svg.chart-svg")).toBeVisible();
-  await expect(page.locator('#chart-activity svg rect.bar title').filter({ hasText: "Work items: 3" })).toHaveCount(1);
+  await expect(page.locator('#chart-activity svg rect.bar title').filter({ hasText: `${todayLabel} — Work items: 3` })).toHaveCount(1);
   await expect(page.locator("#chart-mix svg.mix-donut")).toBeVisible();
   await expect(page.locator("#tracker-tbody tr").filter({ hasText: "Playwright live graphics check" })).toHaveCount(1);
   await expect(page.locator("#live-label")).toContainText("Live · every 1.5 s");

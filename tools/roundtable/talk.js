@@ -296,6 +296,34 @@
     return talkFilterRules.hasActiveFilters(filters);
   }
 
+  function isRoutineWatcher(message) {
+    return talkFilterRules.isRoutineWatcherNote(message);
+  }
+
+  function orderedTalkEntries(messages = state.messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    const meaningful = [];
+    const routine = [];
+    list.forEach((message, index) => {
+      if (!message) return;
+      const entry = { message, index, routine: isRoutineWatcher(message) };
+      (entry.routine ? routine : meaningful).push(entry);
+    });
+    return [...meaningful, ...routine];
+  }
+
+  function firstDisplayedTalkIndex(messages = state.messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    let firstAny = -1;
+    for (let index = 0; index < list.length; index += 1) {
+      const message = list[index];
+      if (!message) continue;
+      if (firstAny < 0) firstAny = index;
+      if (!isRoutineWatcher(message)) return index;
+    }
+    return firstAny;
+  }
+
   function hubNotesUnloaded() {
     const scopeTotal = hubScopeTotalCount();
     if (scopeTotal !== null) return Math.max(0, scopeTotal - hubNotesInScope(state.hubNotes).length);
@@ -325,15 +353,8 @@
 
   function archiveNeedsOlderHubNotes() {
     if (!hubScopeHasMore()) return false;
-    let boundary = -1;
-    for (let index = state.messages.length - 1; index >= 0; index -= 1) {
-      if (state.messages[index]?.agent === 'team-hub') {
-        boundary = index;
-        break;
-      }
-    }
-    if (boundary < 0) return true;
-    return state.visibleCount + ARCHIVE_PAGE > boundary;
+    const ordered = orderedTalkEntries(state.messages);
+    return state.visibleCount + ARCHIVE_PAGE > ordered.length;
   }
 
   function filterNeedsOlderHubNotes(filters = talkFilterState()) {
@@ -662,7 +683,7 @@
     const indexes = filteredTalkIndexes(state.messages, filters);
     if (!state.override) {
       if (!active) {
-        if (lastFilterActive || state.activeIndex < 0) state.activeIndex = indexes.length ? 0 : -1;
+        if (lastFilterActive || state.activeIndex < 0) state.activeIndex = firstDisplayedTalkIndex(state.messages);
       } else if (!indexes.length) {
         state.activeIndex = -1;
       } else if (!indexes.includes(state.activeIndex)) {
@@ -692,7 +713,7 @@
     }
     if (!render) return;
     if (typeof RT.restoreUnfilteredTalkView === 'function') RT.restoreUnfilteredTalkView('keep', false);
-    if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
+    if (!state.override) state.activeIndex = firstDisplayedTalkIndex(state.messages);
     renderFeed('top');
     if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
   }
@@ -700,7 +721,7 @@
   function clearTalkFilters() {
     resetTalkFilters(false);
     if (typeof RT.restoreUnfilteredTalkView === 'function') RT.restoreUnfilteredTalkView('keep', false);
-    if (!state.override) state.activeIndex = state.messages.length ? 0 : -1;
+    if (!state.override) state.activeIndex = firstDisplayedTalkIndex(state.messages);
     renderFeed('top');
     if (!state.override && typeof RT.updateActive === 'function') RT.updateActive(false);
     const target = el.talkSearch || el.liveToggle;
@@ -767,15 +788,16 @@
     }
     lastFilterActive = filterActive;
     const filteredIndexes = filterActive ? filteredTalkIndexes(allMessages, filters) : [];
+    const orderedEntries = orderedTalkEntries(allMessages);
     const totalNotes = totalTalkCount(allMessages);
     let visibleCount = 0;
-    if (!filterActive && allMessages.length) {
-      visibleCount = Math.min(Math.max(1, state.visibleCount), allMessages.length);
+    if (!filterActive && orderedEntries.length) {
+      visibleCount = Math.min(Math.max(1, state.visibleCount), orderedEntries.length);
       state.visibleCount = visibleCount;
     }
     const entries = filterActive
-      ? filteredIndexes.map(index => ({ message: allMessages[index], index }))
-      : allMessages.slice(0, visibleCount).map((message, index) => ({ message, index }));
+      ? filteredIndexes.map(index => ({ message: allMessages[index], index, routine: false }))
+      : orderedEntries.slice(0, visibleCount);
     const matches = entries.length;
     let matchTotal = matches;
     if (filterActive) {
@@ -803,7 +825,7 @@
     if (el.talkFilterClear) el.talkFilterClear.hidden = !filterActive;
     setAttr(el.talkList, 'aria-label', filterActive
       ? `Filtered conversation, newest first. ${matches >= matchTotal ? `${matchTotal} matching ${noteWord(matchTotal)}` : `${matches} of ${matchTotal} matching notes`}.`
-      : 'Conversation, newest first. Scroll down to open older updates.');
+      : 'Conversation, team updates first, then routine watcher check-ins. Scroll down to open older updates.');
 
     const unloadedOnly = !allMessages.length && !filterActive && totalNotes > 0;
     if (!allMessages.length && !unloadedOnly && !filterActive) {
@@ -833,12 +855,24 @@
     }
     el.talkEmpty.hidden = true;
     const fragment = document.createDocumentFragment();
+    const firstNewId = focusedMore && entries[visibleBefore] ? entries[visibleBefore].message.id : '';
     let previousDay = '';
-    entries.forEach(({ message, index }, position) => {
+    let previousRoutine = false;
+    entries.forEach(({ message, index, routine }, position) => {
       const dayKey = message.ts ? dateKeyLocal(new Date(message.ts)) : '';
+      if (!filterActive && routine && !previousRoutine) {
+        const routineDivider = document.createElement('li');
+        routineDivider.className = 'talk-routine-divider';
+        const routineLabel = document.createElement('span');
+        routineLabel.textContent = 'Routine watcher check-ins';
+        routineDivider.appendChild(routineLabel);
+        fragment.appendChild(routineDivider);
+        previousDay = dayKey;
+      }
+      previousRoutine = Boolean(routine);
       if (dayKey && dayKey !== previousDay) {
         const divider = document.createElement('li');
-        divider.className = 'talk-day';
+        divider.className = routine ? 'talk-routine-day' : 'talk-day';
         divider.dataset.day = dayKey;
         const dayLabel = document.createElement('span');
         dayLabel.textContent = talkDayLabel(message.ts);
@@ -854,6 +888,7 @@
       button.dataset.messageId = message.id;
       button.dataset.agent = message.agent;
       if (message.projectId) button.dataset.app = message.projectId;
+      if (isRoutineWatcher(message)) button.classList.add('is-watcher');
       if (state.newIds.has(message.id)) button.classList.add('is-new');
       const previous = position > 0 ? entries[position - 1] : null;
       if (previous && previous.index === index - 1 && previous.message.agent === message.agent && (previous.message.author || '') === (message.author || '') && (previous.message.session || '') === (message.session || '')) button.classList.add('is-followup');
@@ -994,8 +1029,13 @@
       if (fallback) fallback.focus({ preventScroll: true });
     } else if (focusedMore) {
       const moreAgain = el.talkList.querySelector('#talk-more');
-      const fallback = moreAgain || el.talkList.querySelector(`.talk-item[data-index="${visibleBefore}"]`) || el.talkList.querySelector('.talk-item');
-      if (fallback) fallback.focus({ preventScroll: true });
+      const firstNew = firstNewId ? [...el.talkList.querySelectorAll('.talk-item')].find(item => item.dataset.messageId === firstNewId) : null;
+      if (moreAgain) moreAgain.focus({ preventScroll: true });
+      else if (firstNew) firstNew.focus();
+      else {
+        const fallback = el.talkList.querySelector('.talk-item');
+        if (fallback) fallback.focus({ preventScroll: true });
+      }
     }
     updateActiveTalkItem(false);
   }
@@ -1003,6 +1043,8 @@
   async function revealOlder() {
     if (talkFiltersActive() || state.hubNotesLoading) return;
     if (archiveNeedsOlderHubNotes() && typeof RT.loadOlderHubNotes === 'function') {
+      const moreBefore = el.talkList.querySelector('#talk-more');
+      const moreTopBefore = moreBefore ? moreBefore.getBoundingClientRect().top : null;
       const result = await RT.loadOlderHubNotes(ARCHIVE_PAGE);
       if (!result || !result.loaded) {
         if (result?.error) el.liveRegion.textContent = 'Could not load older notes. Check the local server and try again.';
@@ -1012,10 +1054,18 @@
       state.visibleCount += ARCHIVE_PAGE;
       if (typeof RT.rebuildTalkFromHubCache === 'function') RT.rebuildTalkFromHubCache('keep');
       else renderFeed('keep');
+      if (moreTopBefore !== null) {
+        const moreAfter = el.talkList.querySelector('#talk-more');
+        if (moreAfter) {
+          const shift = moreAfter.getBoundingClientRect().top - moreTopBefore;
+          if (Math.abs(shift) > 1) el.talkList.scrollTop += shift;
+        }
+      }
       return;
     }
-    if (state.visibleCount >= state.messages.length) return;
-    state.visibleCount = Math.min(state.messages.length, state.visibleCount + ARCHIVE_PAGE);
+    const ordered = orderedTalkEntries(state.messages);
+    if (state.visibleCount >= ordered.length) return;
+    state.visibleCount = Math.min(ordered.length, state.visibleCount + ARCHIVE_PAGE);
     renderFeed('keep');
   }
 
@@ -1046,5 +1096,5 @@
   }
 
 
-  Object.assign(RT, { sortNewestFirst, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard, initTalkFilters, resetTalkFilters, talkFiltersActive, talkFilterState, messageMatchesTalkFilters, refreshTalkFilter });
+  Object.assign(RT, { sortNewestFirst, orderedTalkEntries, firstDisplayedTalkIndex, renderFeed, revealOlder, updateActiveTalkItem, openStoryboard, closeStoryboard, initTalkBoard, initTalkFilters, resetTalkFilters, talkFiltersActive, talkFilterState, messageMatchesTalkFilters, refreshTalkFilter });
 })(window.RoundTable);

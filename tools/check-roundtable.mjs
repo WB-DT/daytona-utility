@@ -13,6 +13,12 @@ import { chromium } from 'playwright';
 import {
   combineTrackers, entryHasData, normalizeTrackerEntry, summarizeHistory, totalsOf
 } from './roundtable-tracker.mjs';
+import {
+  CONVERSATION_WINDOW_MS, localDateKey, recordConversationWork, summarizeConversationSavings
+} from './team-hub-conversations.mjs';
+import {
+  fixRequestsState, normalizeFixStatus
+} from './roundtable-fix-requests.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -90,7 +96,7 @@ async function fetchAllHubNotes(base, filterQuery = '') {
 }
 
 // Browser modules parse and have no duplicate top-level function declarations.
-const modulePaths = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
+const modulePaths = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
 for (const name of modulePaths) {
   const source = readFileSync(join(ROOT, 'tools', 'roundtable', name), 'utf8');
   let parses = true;
@@ -137,7 +143,7 @@ try {
   tempRoot = mkdtempSync(join(tmpdir(), 'roundtable-check-'));
   cpSync(join(ROOT, 'agent-roundtable.html'), join(tempRoot, 'agent-roundtable.html'));
   mkdirSync(join(tempRoot, 'tools'), { recursive: true });
-  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs', 'team-hub.mjs', 'roundtable-fix-requests.mjs', 'watch-fix-requests.mjs']) {
+  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs', 'team-hub.mjs', 'team-hub-conversations.mjs', 'roundtable-fix-requests.mjs', 'roundtable-workflows.mjs', 'watch-fix-requests.mjs']) {
     cpSync(join(ROOT, 'tools', rel), join(tempRoot, 'tools', rel));
   }
   cpSync(join(ROOT, 'tools', 'roundtable'), join(tempRoot, 'tools', 'roundtable'), { recursive: true });
@@ -147,7 +153,7 @@ try {
     cpSync(from, to, { recursive: true });
   }
   // The live server owns watcher state; the isolated copy must start clean.
-  for (const name of ['fix-request-watch.lock', 'fix-request-watch.json', 'fix-request-inbox.jsonl', 'fix-request-inbox-read.json', 'fix-requests.json']) {
+  for (const name of ['fix-request-watch.lock', 'fix-request-watch.json', 'fix-request-inbox.jsonl', 'fix-request-inbox-read.json', 'fix-requests.json', 'workflows.json', 'conversation-savings.json', 'conversation-savings.json.tmp']) {
     rmSync(join(tempRoot, 'test-results', 'team-hub', 'roundtable', name), { force: true });
   }
   // Seed older Team Hub notes so the full history reaches Table talk beyond the newest 60.
@@ -181,6 +187,38 @@ try {
     source: 'team-hub'
   });
   writeFileSync(seedFeedPath, `${JSON.stringify({ ...seedFeed, schema: 1, updatedAt: new Date().toISOString(), messages: seededMessages }, null, 2)}\n`);
+  // Conversation savings and fix-request auto-queue unit rules.
+  {
+    const conversationUnitFile = join(tempRoot, 'conversation-unit.json');
+    const convBase = Date.parse('2026-12-15T10:00:00.000Z');
+    const unitEvent = (offsetMs, extra = {}) => recordConversationWork(conversationUnitFile, {
+      session: 'chat-unit', label: 'Unit chat', role: 'QA', at: convBase + offsetMs, ...extra
+    });
+    const unitFirst = unitEvent(0);
+    const unitCapped = unitEvent(7 * 60 * 1000);
+    const unitWaiting = unitEvent(8 * 60 * 1000, { working: false });
+    const unitResumed = unitEvent(18 * 60 * 1000);
+    const unitAfterResume = unitEvent(20 * 60 * 1000);
+    const unitWatcher = recordConversationWork(conversationUnitFile, {
+      session: 'buffy-watch', label: 'Round-table watch', role: 'Watcher', from: 'Watcher', at: convBase + 21 * 60 * 1000
+    });
+    const unitDay = localDateKey(new Date(convBase + 20 * 60 * 1000));
+    const unitSummary = summarizeConversationSavings(conversationUnitFile, { todayKey: unitDay });
+    check('conversation savings cap working time, pause while waiting and skip watcher sessions', unitFirst?.activeMs === 0 && unitCapped?.activeMs === CONVERSATION_WINDOW_MS && unitWaiting?.activeMs === CONVERSATION_WINDOW_MS && unitResumed?.activeMs === CONVERSATION_WINDOW_MS && unitAfterResume?.activeMs === CONVERSATION_WINDOW_MS + 120000 && unitWatcher === null && unitSummary.conversations.length === 1 && unitSummary.conversations[0]?.id === 'chat-unit' && !unitSummary.conversations.some(item => item.id === 'buffy-watch') && unitSummary.conversations[0]?.days?.[unitDay] === 420000 && unitSummary.totals.hoursSaved === 0.12 && unitSummary.totals.costSavings === 6 && unitSummary.today.hoursSaved === 0.12 && unitSummary.today.costSavings === 6, JSON.stringify({ unitFirst, unitCapped, unitWaiting, unitResumed, unitAfterResume, unitSummary }));
+
+    const requeueUnitFile = join(tempRoot, 'fix-requeue-unit.json');
+    const requeueNow = Date.now();
+    writeFileSync(requeueUnitFile, JSON.stringify({ schema: 1, requests: [
+      { id: 'unit-stale', ts: new Date(requeueNow - 3 * 60 * 60 * 1000).toISOString(), updatedAt: new Date(requeueNow - 40 * 60 * 1000).toISOString(), severity: 'high', title: 'Stale claim', status: 'in_progress', claimedBy: 'Old agent', claimedAt: new Date(requeueNow - 40 * 60 * 1000).toISOString() },
+      { id: 'unit-fresh', ts: new Date(requeueNow - 20 * 60 * 1000).toISOString(), updatedAt: new Date(requeueNow - 5 * 60 * 1000).toISOString(), severity: 'medium', title: 'Fresh claim', status: 'in_progress', claimedBy: 'Active agent', claimedAt: new Date(requeueNow - 5 * 60 * 1000).toISOString() },
+      { id: 'unit-waiting', ts: new Date(requeueNow - 10 * 60 * 1000).toISOString(), updatedAt: new Date(requeueNow - 10 * 60 * 1000).toISOString(), severity: 'low', title: 'Waiting alias', status: 'waiting' }
+    ] }));
+    const requeuedUnit = fixRequestsState(requeueUnitFile, '', requeueNow);
+    const unitStale = requeuedUnit.requests.find(item => item.id === 'unit-stale');
+    const unitFresh = requeuedUnit.requests.find(item => item.id === 'unit-fresh');
+    const unitAlias = requeuedUnit.requests.find(item => item.id === 'unit-waiting');
+    check('waiting statuses map to the open queue and stale claims requeue while fresh claims stay in progress', normalizeFixStatus('waiting') === 'open' && normalizeFixStatus('queued') === 'open' && normalizeFixStatus('pending') === 'open' && normalizeFixStatus('stale') === 'open' && unitStale?.status === 'open' && unitStale?.claimedBy === '' && unitStale?.claimedAt === null && typeof unitStale?.requeuedAt === 'string' && /stale/i.test(unitStale?.requeueReason || '') && unitFresh?.status === 'in_progress' && unitFresh?.claimedBy === 'Active agent' && unitAlias?.status === 'open' && requeuedUnit.counts.open === 2 && requeuedUnit.counts.inProgress === 1, JSON.stringify({ unitStale, unitFresh, unitAlias, counts: requeuedUnit.counts }));
+  }
   scratchDir = join(tempRoot, 'test-results', scratchId);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -224,7 +262,7 @@ try {
   const allTotals = sumTrackerDays(state.tracker);
   const allTracker = await getJson(`${base}/api/tracker?app=all`);
   check('tracker API returns combined tracker and history', JSON.stringify(allTracker.body.tracker) === JSON.stringify(expectedCombined) && allTracker.body.history.length === 3);
-  const assets = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
+  const assets = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
   for (const asset of assets) {
     const response = await fetch(`${base}/tools/roundtable/${asset}`);
     check(`asset ${asset} serves with nosniff`, response.status === 200 && response.headers.get('x-content-type-options') === 'nosniff' && (response.headers.get('content-type') || '').startsWith(asset.endsWith('.css') ? 'text/css' : 'text/javascript'));
@@ -320,6 +358,57 @@ try {
     const afterCliLeave = (await getJson(`${base}/api/team-hub`)).body.sessions;
     check('team hub CLI leave removes the session from state', cliLeave.status === 0 && !afterCliLeave.some(item => item.id === 'chat-cli') && afterCliLeave.some(item => item.id === 'chat-check'), JSON.stringify({ status: cliLeave.status, sessions: afterCliLeave.map(item => item.id) }));
 
+    const waitingPresence = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait-test', label: 'Waiting chat', role: 'QA', status: 'waiting', summary: 'Waiting on input' }) });
+    const waitingState = (await getJson(`${base}/api/team-hub`)).body.sessions.find(item => item.id === 'chat-wait-test');
+    check('team hub keeps waiting sessions visible but not active', waitingPresence.status === 200 && waitingPresence.body.session?.status === 'waiting' && waitingPresence.body.session?.active === false && waitingPresence.body.session?.working === false && waitingPresence.body.session?.stale === false && waitingState?.status === 'waiting' && waitingState?.active === false && waitingState?.stale === false, JSON.stringify({ response: waitingPresence.body.session, listed: waitingState }));
+    await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait-test', status: 'left' }) });
+
+    const cliWaiting = runCli('presence', '--id', 'chat-cli-wait', '--label', 'CLI waiting', '--role', 'QA', '--status', 'waiting', '--summary', 'Waiting in CLI');
+    let cliWaitingJson = {};
+    try { cliWaitingJson = JSON.parse(cliWaiting.stdout); } catch { cliWaitingJson = {}; }
+    const cliWaitingState = (await getJson(`${base}/api/team-hub`)).body.sessions.find(item => item.id === 'chat-cli-wait');
+    check('team hub CLI waiting presence is not active', cliWaiting.status === 0 && cliWaitingJson.session?.status === 'waiting' && cliWaitingJson.session?.active === false && cliWaitingJson.session?.working === false && cliWaitingState?.status === 'waiting' && cliWaitingState?.active === false, JSON.stringify({ status: cliWaiting.status, stderr: cliWaiting.stderr, response: cliWaitingJson.session, listed: cliWaitingState }));
+    runCli('leave', '--id', 'chat-cli-wait');
+
+    // Conversation savings update as work happens for all conversations.
+    const savingsPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'conversation-savings.json');
+    const savingsNow = Date.now();
+    const savingsToday = localDateKey(new Date(savingsNow));
+    const seedSavings = (id, label, role) => ({
+      id, label, role, activeMs: 0,
+      lastAt: new Date(savingsNow - 10 * 60 * 1000).toISOString(), lastWorking: true,
+      days: {}, updatedAt: new Date(savingsNow - 10 * 60 * 1000).toISOString()
+    });
+    writeFileSync(savingsPath, `${JSON.stringify({ schema: 1, updatedAt: new Date(savingsNow).toISOString(), conversations: { 'chat-check': seedSavings('chat-check', 'Check chat', 'QA') } }, null, 2)}\n`);
+    const savingsPost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Savings Bot', role: 'QA', text: 'Savings accrual check', session: 'chat-check' }) });
+    const savingsLedger = JSON.parse(readFileSync(savingsPath, 'utf8'));
+    const savingsHub = savingsPost.body.teamHub;
+    const savingsSession = savingsHub?.sessions?.find(item => item.id === 'chat-check');
+    check('conversation savings accrue capped working time and return live hub totals', savingsPost.status === 201 && savingsLedger.conversations?.['chat-check']?.activeMs === CONVERSATION_WINDOW_MS && savingsLedger.conversations?.['chat-check']?.days?.[savingsToday] === CONVERSATION_WINDOW_MS && savingsHub?.stats?.conversationSavings?.totals?.hoursSaved === 0.08 && savingsHub?.stats?.conversationSavings?.totals?.costSavings === 4 && savingsHub?.stats?.conversationSavings?.count === 1 && savingsHub?.stats?.totals?.hoursSaved === round2(expectedAllTotals.hoursSaved + 0.08) && savingsHub?.stats?.totals?.costSavings === round2(expectedAllTotals.costSavings + 4) && savingsHub?.stats?.today?.costSavings === round2(expectedTodayTotals.costSavings + 4) && savingsSession?.costSavings === 4 && savingsSession?.hoursSaved === 0.08 && savingsSession?.active === true, JSON.stringify({ ledger: savingsLedger.conversations?.['chat-check'], conversationSavings: savingsHub?.stats?.conversationSavings?.totals, totals: savingsHub?.stats?.totals, session: savingsSession }));
+
+    const secondConversation = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Second Chat', role: 'UX', text: 'First update from another chat', session: 'chat-second' }) });
+    const ledgerSecond = JSON.parse(readFileSync(savingsPath, 'utf8'));
+    check('every conversation joins the savings ledger while the first update starts its clock at zero', secondConversation.status === 201 && ledgerSecond.conversations?.['chat-second']?.activeMs === 0 && ledgerSecond.conversations?.['chat-second']?.lastWorking === true && secondConversation.body.teamHub?.stats?.conversationSavings?.count === 2 && secondConversation.body.teamHub?.stats?.conversationSavings?.totals?.costSavings === 4, JSON.stringify({ entry: ledgerSecond.conversations?.['chat-second'], conversationSavings: secondConversation.body.teamHub?.stats?.conversationSavings?.totals, count: secondConversation.body.teamHub?.stats?.conversationSavings?.count }));
+
+    const watcherSavings = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Round-table watcher', role: 'Watcher', text: 'Routine watcher savings exclusion check', session: 'buffy-watch' }) });
+    const ledgerWatcher = JSON.parse(readFileSync(savingsPath, 'utf8'));
+    check('watcher notes are excluded from conversation savings', watcherSavings.status === 201 && !ledgerWatcher.conversations?.['buffy-watch'] && watcherSavings.body.teamHub?.stats?.conversationSavings?.count === 2 && watcherSavings.body.teamHub?.stats?.conversationSavings?.totals?.hoursSaved === 0.08 && watcherSavings.body.teamHub?.stats?.conversationSavings?.totals?.costSavings === 4, JSON.stringify({ ledgerKeys: Object.keys(ledgerWatcher.conversations || {}), conversationSavings: watcherSavings.body.teamHub?.stats?.conversationSavings }));
+
+    const cliSavingsLedger = JSON.parse(readFileSync(savingsPath, 'utf8'));
+    cliSavingsLedger.conversations['chat-cli-savings'] = seedSavings('chat-cli-savings', 'CLI savings chat', 'QA');
+    writeFileSync(savingsPath, `${JSON.stringify(cliSavingsLedger, null, 2)}\n`);
+    const cliSavingsPost = runCli('post', '--from', 'CLI Savings', '--role', 'QA', '--text', 'CLI savings accrual check', '--session', 'chat-cli-savings');
+    const ledgerAfterCliPost = JSON.parse(readFileSync(savingsPath, 'utf8'));
+    check('Team Hub CLI post accrues conversation savings in the shared ledger', cliSavingsPost.status === 0 && ledgerAfterCliPost.conversations?.['chat-cli-savings']?.activeMs === CONVERSATION_WINDOW_MS && ledgerAfterCliPost.conversations?.['chat-cli-savings']?.days?.[savingsToday] === CONVERSATION_WINDOW_MS, JSON.stringify({ status: cliSavingsPost.status, stderr: cliSavingsPost.stderr, entry: ledgerAfterCliPost.conversations?.['chat-cli-savings'] }));
+    const cliSavingsStatus = runCli('status');
+    let cliSavingsStatusJson = {};
+    try { cliSavingsStatusJson = JSON.parse(cliSavingsStatus.stdout); } catch { cliSavingsStatusJson = {}; }
+    const cliSavingsHub = (await getJson(`${base}/api/team-hub`)).body;
+    const expectedConvHours = round2((2 * CONVERSATION_WINDOW_MS) / 3600000);
+    const expectedConvCost = round2(expectedConvHours * 50);
+    const cliSavingsSession = cliSavingsStatusJson.sessions?.find(item => item.id === 'chat-check');
+    check('Team Hub CLI status includes conversation savings for every conversation and matches the server', cliSavingsStatus.status === 0 && cliSavingsStatusJson.stats?.conversationSavings?.totals?.hoursSaved === expectedConvHours && cliSavingsStatusJson.stats?.conversationSavings?.totals?.costSavings === expectedConvCost && cliSavingsStatusJson.stats?.conversationSavings?.conversations?.some(item => item.id === 'chat-cli-savings' && item.activeMs === CONVERSATION_WINDOW_MS) && cliSavingsStatusJson.stats?.totals?.hoursSaved === round2(expectedAllTotals.hoursSaved + expectedConvHours) && cliSavingsStatusJson.stats?.totals?.costSavings === round2(expectedAllTotals.costSavings + expectedConvCost) && cliSavingsSession?.hoursSaved === 0.08 && cliSavingsSession?.costSavings === 4 && JSON.stringify(cliSavingsStatusJson.stats?.totals) === JSON.stringify(cliSavingsHub.stats?.totals) && JSON.stringify(cliSavingsStatusJson.stats?.today) === JSON.stringify(cliSavingsHub.stats?.today), JSON.stringify({ status: cliSavingsStatus.status, stderr: cliSavingsStatus.stderr, conversationSavings: cliSavingsStatusJson.stats?.conversationSavings?.totals, totals: cliSavingsStatusJson.stats?.totals, hubTotals: cliSavingsHub.stats?.totals, session: cliSavingsSession }));
+
     // Fix requests: severity-sorted queue, API, auto chat notes and CLI workflow.
     const fixPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'fix-requests.json');
     rmSync(fixPath, { force: true });
@@ -340,7 +429,7 @@ try {
 
     const addedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'urgent', title: 'Fix <b>button</b> <script>window.__fixApiXss=1</script>', details: 'Save <img src=x onerror=window.__fixApiXss=1> drops note', app: 'ACT', from: 'QA', session: 'chat-fix' }) });
     const addedFixId = addedFix.body.request?.id || '';
-    const fixFeedAfterAdd = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    const fixFeedAfterAdd = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === addedFix.body.entry?.id);
     check('fix request API adds a sanitized high request and posts a chat note', addedFix.status === 201 && addedFixId.startsWith('fix-') && addedFix.body.request?.severity === 'high' && addedFix.body.request?.title === 'Fix button' && addedFix.body.request?.details === 'Save drops note' && addedFix.body.request?.app === 'ACT' && addedFix.body.request?.from === 'QA' && addedFix.body.request?.status === 'open' && addedFix.body.fixRequests?.counts?.active === 5 && addedFix.body.fixRequests?.counts?.highOpen === 3 && fixFeedAfterAdd?.id === addedFix.body.entry?.id && fixFeedAfterAdd?.from === 'QA' && fixFeedAfterAdd?.session === 'chat-fix' && fixFeedAfterAdd?.text.startsWith('New fix request [HIGH] Fix button (ACT) — Save drops note'), JSON.stringify({ status: addedFix.status, request: addedFix.body.request, note: fixFeedAfterAdd }));
     const savedFix = JSON.parse(readFileSync(fixPath, 'utf8'));
     check('fix request API saves the queue and appends the hub log', savedFix.requests.some(item => item.id === addedFixId) && readFileSync(logPath, 'utf8').includes(addedFixId) && readFileSync(logPath, 'utf8').includes('"kind":"fix-request"'), JSON.stringify({ saved: savedFix.requests.map(item => item.id) }));
@@ -368,11 +457,11 @@ try {
     check('fix request API rejects invalid input', badFixSeverity.status === 400 && badFixTitle.status === 400 && badFixId.status === 400 && unknownFix.status === 404 && badFixAction.status === 400 && malformedFix.status === 400, JSON.stringify({ severity: badFixSeverity.status, title: badFixTitle.status, id: badFixId.status, unknown: unknownFix.status, action: badFixAction.status, malformed: malformedFix.status }));
 
     const claimedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'fix-high-old', by: 'Buffy' }) });
-    const claimNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    const claimNote = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === claimedFix.body.entry?.id);
     check('fix request API claim marks work in progress and posts a chat note', claimedFix.status === 200 && claimedFix.body.request?.status === 'in_progress' && claimedFix.body.request?.claimedBy === 'Buffy' && claimedFix.body.fixRequests?.counts?.inProgress === 1 && claimNote?.from === 'Buffy' && claimNote?.role === 'Agent' && claimNote?.text === 'Picked up fix request [HIGH] High older [fix-high-old]', JSON.stringify({ request: claimedFix.body.request, note: claimNote }));
 
     const doneFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'done', id: 'fix-high-old', by: 'Buffy', note: 'Checked the record <b>list</b>' }) });
-    const doneNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    const doneNote = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === doneFix.body.entry?.id);
     check('fix request API done stores the result and posts a chat note', doneFix.status === 200 && doneFix.body.request?.status === 'done' && doneFix.body.request?.resolution === 'Checked the record list' && typeof doneFix.body.request?.completedAt === 'string' && doneFix.body.fixRequests?.counts?.done === 1 && doneFix.body.fixRequests?.counts?.active === 4 && doneFix.body.fixRequests?.requests?.[0]?.id === 'fix-high-new' && doneFix.body.fixRequests?.requests?.at(-1)?.id === 'fix-high-old' && doneNote?.text === 'Fixed fix request [HIGH] High older — Checked the record list [fix-high-old]', JSON.stringify({ request: doneFix.body.request, note: doneNote }));
     const claimDone = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'fix-high-old' }) });
     check('fix request API refuses to claim a done request', claimDone.status === 409, JSON.stringify(claimDone.body));
@@ -384,7 +473,7 @@ try {
     try { cliFix = JSON.parse(cliAddFix.stdout); } catch { cliFix = {}; }
     const cliFixId = cliFix.request?.id || '';
     const cliFixState = (await getJson(`${base}/api/fix-requests`)).body;
-    const cliFixNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
+    const cliFixNote = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === cliFix.entry?.id);
     check('fix request CLI adds a request and posts a shared note', cliAddFix.status === 0 && cliFixId.startsWith('fix-') && cliFix.request?.severity === 'low' && cliFix.request?.from === 'QA CLI' && cliFix.request?.session === 'chat-cli-fix' && cliFixState.requests.some(item => item.id === cliFixId) && cliFixNote?.text === 'New fix request [LOW] CLI low fix (portal) — From CLI [' + cliFixId + ']' && cliFixNote?.from === 'QA CLI', JSON.stringify({ status: cliAddFix.status, stderr: cliAddFix.stderr, request: cliFix.request, note: cliFixNote }));
     const cliClaimFix = runCli('request-claim', '--id', cliFixId, '--by', 'Buffy');
     let cliClaim = {};
@@ -393,8 +482,9 @@ try {
     const cliDoneFix = runCli('request-done', '--id', cliFixId, '--note', 'CLI check passed');
     let cliDone = {};
     try { cliDone = JSON.parse(cliDoneFix.stdout); } catch { cliDone = {}; }
-    const cliDoneNote = (await getJson(`${base}/api/team-hub`)).body.notes[0];
-    check('fix request CLI completes a request with a result note', cliDoneFix.status === 0 && cliDone.request?.status === 'done' && cliDone.request?.resolution === 'CLI check passed' && cliDoneNote?.text === 'Fixed fix request [LOW] CLI low fix (portal) — CLI check passed [' + cliFixId + ']', JSON.stringify({ status: cliDoneFix.status, stderr: cliDoneFix.stderr, request: cliDone.request, note: cliDoneNote }));
+    const cliDoneHub = (await getJson(`${base}/api/team-hub`)).body;
+    const cliDoneNote = cliDoneHub.notes.find(note => note.id === cliDone.entry?.id);
+    check('fix request CLI completes a request with a result note', cliDoneFix.status === 0 && cliDone.request?.status === 'done' && cliDone.request?.resolution === 'CLI check passed' && cliDoneNote?.text === 'Fixed fix request [LOW] CLI low fix (portal) — CLI check passed [' + cliFixId + ']', JSON.stringify({ status: cliDoneFix.status, stderr: cliDoneFix.stderr, request: cliDone.request, note: cliDoneNote, entryId: cliDone.entry?.id, noteCount: cliDoneHub.notes?.length, newest: (cliDoneHub.notes || []).slice(0, 3).map(note => note.id + ' ' + note.text.slice(0, 40)) }));
     const cliFixList = runCli('requests');
     let cliFixListJson = {};
     try { cliFixListJson = JSON.parse(cliFixList.stdout); } catch { cliFixListJson = {}; }
@@ -406,6 +496,51 @@ try {
     try { cliNextJson = JSON.parse(cliNext.stdout); } catch { cliNextJson = {}; }
     const nextExpected = (await getJson(`${base}/api/fix-requests`)).body.counts.nextId;
     check('fix request CLI lists active priority order and next request', cliFixList.status === 0 && cliFixListJson.requests?.length > 0 && cliFixListJson.requests.every(item => item.status !== 'done') && cliFixListJson.requests[0]?.id === 'fix-high-old' && cliFixAll.status === 0 && cliFixAllJson.requests?.some(item => item.id === cliFixId && item.status === 'done') && cliNext.status === 0 && cliNextJson.request?.id === nextExpected && cliNextJson.request?.id === 'fix-high-old', JSON.stringify({ status: cliFixList.status, active: cliFixListJson.requests?.map(item => item.id), allDone: cliFixAllJson.requests?.filter(item => item.status === 'done').map(item => item.id), next: cliNextJson.request?.id, nextExpected }));
+
+    // Automated workflows: every fix request becomes a five-stage workflow driven by request state.
+    const wfPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'workflows.json');
+    const wfAdded = addedFix.body.workflows?.workflows?.find(item => item.requestId === addedFixId);
+    const wfClaimed = claimedFix.body.workflows?.workflows?.find(item => item.requestId === 'fix-high-old');
+    const wfDone = doneFix.body.workflows?.workflows?.find(item => item.requestId === 'fix-high-old');
+    const wfReopened = reopenedFix.body.workflows?.workflows?.find(item => item.requestId === 'fix-high-old');
+    const stagesOf = workflow => (workflow?.stages || []).map(stage => stage.status).join(',');
+    check('workflow starts automatically for a new fix request with Triage done and Plan active', Boolean(wfAdded) && wfAdded.status === 'active' && stagesOf(wfAdded) === 'done,active,pending,pending,pending' && wfAdded.currentStage?.id === 'plan' && wfAdded.currentStage?.role === 'Architect' && wfAdded.progress === 20 && existsSync(wfPath) && readFileSync(wfPath, 'utf8').includes(addedFixId), JSON.stringify({ wfAdded, counts: addedFix.body.workflows?.counts }));
+    check('workflow advances to Build when a fix request is claimed', wfClaimed?.status === 'active' && stagesOf(wfClaimed) === 'done,done,active,pending,pending' && wfClaimed.currentStage?.id === 'build' && wfClaimed.currentStage?.owner === 'Buffy' && wfClaimed.owner === 'Buffy' && wfClaimed.progress === 40, JSON.stringify(wfClaimed));
+    check('workflow completes all stages when the fix request is done', wfDone?.status === 'done' && stagesOf(wfDone) === 'done,done,done,done,done' && wfDone.progress === 100 && typeof wfDone.completedAt === 'string' && wfDone.stages.find(stage => stage.id === 'build')?.note.includes('Checked the record list'), JSON.stringify(wfDone));
+    check('workflow restarts Plan when a done request is reopened', wfReopened?.status === 'active' && stagesOf(wfReopened) === 'done,active,pending,pending,pending' && wfReopened.currentStage?.id === 'plan' && wfReopened.completedAt === null && wfReopened.progress === 20, JSON.stringify(wfReopened));
+    const wfHubNotes = (await getJson(`${base}/api/team-hub`)).body.notes.filter(note => note.session === 'workflow-fix-high-old');
+    const wfStartNotes = (await getJson(`${base}/api/team-hub`)).body.notes.filter(note => note.session === `workflow-${addedFixId}`);
+    check('workflow stage changes post live Team Hub notes with stage roles', wfHubNotes.some(note => note.role === 'Workflow · Plan' && note.text.includes('Plan ready for [HIGH]')) && wfHubNotes.some(note => note.role === 'Workflow · Build' && note.from === 'Buffy' && note.text.includes('Build complete')) && wfHubNotes.some(note => note.role === 'Workflow · Verify' && note.text.includes('Verify passed')) && wfHubNotes.some(note => note.role === 'Workflow · Report' && note.text.includes('Workflow complete')) && wfHubNotes.some(note => note.text.includes('Workflow reopened')) && wfStartNotes.some(note => note.role === 'Workflow · Plan' && note.text.includes('Workflow started')), JSON.stringify({ hubNotes: wfHubNotes.map(note => note.role), startNotes: wfStartNotes.map(note => note.role) }));
+    const wfApi = await getJson(`${base}/api/workflows`);
+    const wfState = (await getJson(`${base}/api/state`)).body.workflows;
+    const wfNote = await getJson(`${base}/api/workflows`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'note', id: addedFixId, by: 'Flow Checker', text: 'Checked the button layout' }) });
+    const wfNoteFeed = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === wfNote.body.entries?.[0]?.id);
+    const wfBadAction = await getJson(`${base}/api/workflows`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'explode', id: addedFixId }) });
+    const wfUnknown = await getJson(`${base}/api/workflows`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'note', id: 'missing-wf', text: 'x' }) });
+    check('workflow API and state expose workflows, accept live notes and reject bad input', wfApi.status === 200 && wfApi.body.counts?.total >= 5 && wfApi.body.counts?.stagesTotal === wfApi.body.counts?.total * 5 && wfState?.workflows?.some(item => item.requestId === addedFixId) && wfNote.status === 200 && wfNote.body.workflow?.latestEvent === 'Flow Checker: Checked the button layout' && wfNoteFeed?.text === 'Checked the button layout' && wfNoteFeed?.from === 'Flow Checker' && wfBadAction.status === 400 && wfUnknown.status === 404, JSON.stringify({ api: wfApi.body.counts, stateCount: wfState?.workflows?.length, note: { status: wfNote.status, latest: wfNote.body.workflow?.latestEvent, feed: wfNoteFeed?.text }, bad: wfBadAction.status, unknown: wfUnknown.status }));
+    const cliWorkflows = runCli('workflows');
+    let cliWorkflowsJson = {};
+    try { cliWorkflowsJson = JSON.parse(cliWorkflows.stdout); } catch { cliWorkflowsJson = {}; }
+    const cliWorkflowNote = runCli('workflow-note', '--id', addedFixId, '--by', 'CLI Bot', '--text', 'CLI progress note');
+    let cliWorkflowNoteJson = {};
+    try { cliWorkflowNoteJson = JSON.parse(cliWorkflowNote.stdout); } catch { cliWorkflowNoteJson = {}; }
+    const cliWfFeed = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === cliWorkflowNoteJson.entries?.[0]?.id);
+    check('team hub CLI lists workflows and adds a live workflow note', cliWorkflows.status === 0 && cliWorkflowsJson.id === 'workflows' && cliWorkflowsJson.workflows?.some(item => item.requestId === addedFixId) && cliWorkflowNote.status === 0 && cliWorkflowNoteJson.workflow?.latestEvent === 'CLI Bot: CLI progress note' && cliWfFeed?.text === 'CLI progress note' && cliWfFeed?.from === 'CLI Bot' && cliWfFeed?.role === 'Workflow · Plan', JSON.stringify({ listStatus: cliWorkflows.status, listCount: cliWorkflowsJson.workflows?.length, noteStatus: cliWorkflowNote.status, note: cliWorkflowNoteJson.workflow?.latestEvent, feed: cliWfFeed }));
+
+    // Auto-queue: the live API requeues waiting aliases and stale claims, but keeps fresh claims.
+    const fixQueueSnapshot = readFileSync(fixPath, 'utf8');
+    const autoQueueNow = Date.now();
+    writeFileSync(fixPath, JSON.stringify({ schema: 1, updatedAt: new Date(autoQueueNow).toISOString(), requests: [
+      { id: 'fix-stale-claim', ts: new Date(autoQueueNow - 2 * 60 * 60 * 1000).toISOString(), updatedAt: new Date(autoQueueNow - 40 * 60 * 1000).toISOString(), severity: 'high', title: 'Stale claim', status: 'in_progress', claimedBy: 'Old agent', claimedAt: new Date(autoQueueNow - 40 * 60 * 1000).toISOString() },
+      { id: 'fix-fresh-claim', ts: new Date(autoQueueNow - 20 * 60 * 1000).toISOString(), updatedAt: new Date(autoQueueNow - 5 * 60 * 1000).toISOString(), severity: 'medium', title: 'Fresh claim', status: 'in_progress', claimedBy: 'Active agent', claimedAt: new Date(autoQueueNow - 5 * 60 * 1000).toISOString() },
+      { id: 'fix-waiting-alias', ts: new Date(autoQueueNow - 10 * 60 * 1000).toISOString(), updatedAt: new Date(autoQueueNow - 10 * 60 * 1000).toISOString(), severity: 'low', title: 'Waiting alias', status: 'waiting' }
+    ] }));
+    const autoQueuedFix = await getJson(`${base}/api/fix-requests`);
+    const apiStale = autoQueuedFix.body.requests.find(item => item.id === 'fix-stale-claim');
+    const apiFresh = autoQueuedFix.body.requests.find(item => item.id === 'fix-fresh-claim');
+    const apiWaiting = autoQueuedFix.body.requests.find(item => item.id === 'fix-waiting-alias');
+    check('fix request API auto-queues waiting entries and stale claims but keeps fresh claims', autoQueuedFix.status === 200 && apiStale?.status === 'open' && apiStale?.claimedBy === '' && apiStale?.claimedAt === null && typeof apiStale?.requeuedAt === 'string' && /stale/i.test(apiStale?.requeueReason || '') && apiFresh?.status === 'in_progress' && apiFresh?.claimedBy === 'Active agent' && typeof apiFresh?.claimedAt === 'string' && apiWaiting?.status === 'open' && autoQueuedFix.body.counts.open === 2 && autoQueuedFix.body.counts.inProgress === 1 && autoQueuedFix.body.counts.active === 3, JSON.stringify({ stale: apiStale, fresh: apiFresh, waiting: apiWaiting, counts: autoQueuedFix.body.counts }));
+    writeFileSync(fixPath, fixQueueSnapshot);
 
     const watchQueue = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-queue.json');
     const watchState = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-state.json');
@@ -431,6 +566,15 @@ try {
     writeFileSync(watchLock, JSON.stringify({ pid: 999999, token: 'stale-lock', source: 'check' }));
     const watchStale = runWatch('--once', '--file', watchQueue, '--state', watchState, '--inbox', watchInbox);
     check('fix request watcher refuses a second live instance and clears a stale lock', watchLocked.status !== 0 && watchLocked.stderr.includes('Another fix-request watcher is already running') && watchStale.status === 0 && !existsSync(watchLock), JSON.stringify({ locked: watchLocked.stderr, stale: watchStale.stdout, staleRemoved: !existsSync(watchLock) }));
+
+    const autoRequeueQueue = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-requeue-queue.json');
+    const autoRequeueState = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-requeue-state.json');
+    const autoRequeueInbox = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-requeue-inbox.jsonl');
+    const staleWatchMs = Date.now() - 40 * 60 * 1000;
+    writeFileSync(autoRequeueQueue, JSON.stringify({ schema: 1, updatedAt: new Date().toISOString(), requests: [{ id: 'watch-stale', ts: new Date(staleWatchMs - 60000).toISOString(), updatedAt: new Date(staleWatchMs).toISOString(), severity: 'high', title: 'Stale watcher claim', status: 'in_progress', claimedBy: 'Old agent', claimedAt: new Date(staleWatchMs).toISOString() }] }));
+    const autoRequeueRun = runWatch('--once', '--file', autoRequeueQueue, '--state', autoRequeueState, '--inbox', autoRequeueInbox);
+    const autoRequeueAfter = JSON.parse(readFileSync(autoRequeueQueue, 'utf8'));
+    check('fix request watcher returns stale claims to the queue automatically', autoRequeueRun.status === 0 && autoRequeueRun.stdout.includes('[NEW] HIGH watch-stale') && autoRequeueAfter.requests?.[0]?.status === 'open' && autoRequeueAfter.requests?.[0]?.claimedBy === '' && typeof autoRequeueAfter.requests?.[0]?.requeuedAt === 'string' && /stale/i.test(autoRequeueAfter.requests?.[0]?.requeueReason || ''), JSON.stringify({ stdout: autoRequeueRun.stdout, stderr: autoRequeueRun.stderr, request: autoRequeueAfter.requests?.[0] }));
 
     const retryQueue = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-retry-queue.json');
     const retryState = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'watch-retry-state.json');
@@ -486,13 +630,17 @@ try {
   try {
     mkdirSync(join(scratchDir, 'roundtable', 'agents'), { recursive: true });
     writeFileSync(join(scratchDir, 'roundtable', 'app.json'), JSON.stringify({ displayName: 'Round Table Check' }));
+    // The other projects' trackers come from live test-results data, so read the
+    // current combined total instead of hardcoding it.
+    const beforeSave = await getJson(`${base}/api/tracker?app=all`);
+    const combinedWorkBefore = beforeSave.body.tracker.days['2026-12-15'].work;
     const save = await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, date: '2026-12-15', entry: { work: 3, hoursSaved: 1.5, costSavings: 75, notes: 'check save' } }) });
-    check('save returns tracker, history, and combinedTracker', save.status === 200 && save.body.history.totals.work === 3 && save.body.combinedTracker.days['2026-12-15'].work === 24 && save.body.combinedTracker.days['2026-12-15'].notes.includes('Round Table Check: check save'));
+    check('save returns tracker, history, combinedTracker and refreshed Team Hub totals', save.status === 200 && save.body.history.totals.work === 3 && save.body.combinedTracker.days['2026-12-15'].work === combinedWorkBefore + 3 && save.body.combinedTracker.days['2026-12-15'].notes.includes('Round Table Check: check save') && typeof save.body.teamHub?.stats?.totals?.costSavings === 'number' && save.body.teamHub?.stats?.conversationSavings?.count >= 2, JSON.stringify({ combinedWorkBefore, combinedWork: save.body.combinedTracker.days['2026-12-15'].work, teamHubTotals: save.body.teamHub?.stats?.totals, conversationCount: save.body.teamHub?.stats?.conversationSavings?.count }));
     const conflict = await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, date: '2026-12-15', baseUpdatedAt: 'wrong', entry: { work: 9 } }) });
     check('stale save is rejected with 409', conflict.status === 409);
     const afterSave = await getJson(`${base}/api/tracker?app=${scratchId}`);
     const clear = await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: scratchId, date: '2026-12-15', delete: true, baseUpdatedAt: afterSave.body.tracker.days['2026-12-15'].updatedAt }) });
-    check('clear returns empty history and restored combined total', clear.status === 200 && clear.body.history.daysLogged === 0 && clear.body.combinedTracker.days['2026-12-15'].work === 21);
+    check('clear returns empty history and restored combined total', clear.status === 200 && clear.body.history.daysLogged === 0 && clear.body.combinedTracker.days['2026-12-15'].work === combinedWorkBefore, JSON.stringify({ combinedWorkBefore, combinedWork: clear.body.combinedTracker.days['2026-12-15'].work }));
     writeFileSync(join(scratchDir, 'roundtable', 'agents', 'debug.md'), [
       '# Debug report',
       '',
@@ -689,6 +837,32 @@ try {
       items: document.querySelectorAll('.talk-item').length
     }));
     check('Table talk starts with the newest 60 Team Hub notes and an archive button', initialArchive.hubLoaded === 60 && initialArchive.hubHasMore && !initialArchive.oldestHub && initialArchive.items === 4 && initialArchive.more === 'Load 20 older updates' && initialArchive.summary === `${archiveExpectedTotal} notes` && archiveRequests.length === pageArchiveRequestsBefore, JSON.stringify({ initialArchive, archiveExpectedTotal, requests: archiveRequests.length }));
+    const openingTalk = await page.evaluate(() => {
+      const rt = window.RoundTable;
+      const items = [...document.querySelectorAll('#talk-list .talk-item')];
+      const first = items[0];
+      const ordered = rt.orderedTalkEntries(rt.state.messages);
+      const flags = ordered.map(entry => entry.routine);
+      const firstRoutine = flags.indexOf(true);
+      const lastMeaningful = flags.lastIndexOf(false);
+      return {
+        items: items.length,
+        watchers: items.filter(item => item.classList.contains('is-watcher')).length,
+        roles: items.map(item => item.querySelector('.talk-role')?.textContent || ''),
+        activeId: document.querySelector('.talk-item.is-active')?.dataset.messageId || '',
+        firstId: first?.dataset.messageId || '',
+        activeIndex: rt.state.activeIndex,
+        firstIndex: Number(first?.dataset.index),
+        bubbleName: document.getElementById('bubble-name')?.textContent || '',
+        firstName: first?.querySelector('.talk-name')?.textContent || '',
+        orderedCount: ordered.length,
+        messageCount: rt.state.messages.length,
+        routineCount: flags.filter(Boolean).length,
+        firstRoutine,
+        lastMeaningful
+      };
+    });
+    check('Table talk opens on meaningful team updates before routine watcher check-ins', openingTalk.items === 4 && openingTalk.watchers === 0 && openingTalk.roles.every(role => !role.toLowerCase().includes('watcher')) && openingTalk.activeId === openingTalk.firstId && openingTalk.activeIndex === openingTalk.firstIndex && openingTalk.bubbleName === openingTalk.firstName && openingTalk.orderedCount === openingTalk.messageCount && openingTalk.routineCount > 0 && openingTalk.firstRoutine > 0 && openingTalk.lastMeaningful < openingTalk.firstRoutine, JSON.stringify(openingTalk));
     const scrollStart = await page.evaluate(() => {
       const rt = window.RoundTable;
       const list = document.getElementById('talk-list');
@@ -744,13 +918,24 @@ try {
       const days = new Set(messages.filter(message => message.ts).map(message => dateKeyLocal(new Date(message.ts)))).size;
       return { count: messages.length, replies, days };
     });
-    const talkSummary = await page.evaluate(() => ({
-      items: document.querySelectorAll('.talk-item').length,
-      replies: [...document.querySelectorAll('.talk-reply')].map(node => node.textContent).filter(text => text.startsWith('Replying to ')).length,
-      days: document.querySelectorAll('.talk-day').length,
-      oldestHub: document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"] .talk-text')?.textContent || ''
-    }));
+    const talkSummary = await page.evaluate(() => {
+      const divider = document.querySelector('.talk-routine-divider');
+      const allItems = [...document.querySelectorAll('.talk-item')];
+      const afterDivider = item => Boolean(divider && (divider.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING));
+      return {
+        items: allItems.length,
+        replies: [...document.querySelectorAll('.talk-reply')].map(node => node.textContent).filter(text => text.startsWith('Replying to ')).length,
+        days: document.querySelectorAll('.talk-day').length,
+        oldestHub: document.querySelector('.talk-item[data-message-id="hub:hub-archive-001"] .talk-text')?.textContent || '',
+        routineDividers: document.querySelectorAll('.talk-routine-divider').length,
+        routineText: divider?.textContent || '',
+        watchersBeforeDivider: allItems.filter(item => item.classList.contains('is-watcher') && !afterDivider(item)).length,
+        nonWatchersAfterDivider: allItems.filter(item => !item.classList.contains('is-watcher') && afterDivider(item)).length,
+        watchersAfterDivider: allItems.filter(item => item.classList.contains('is-watcher') && afterDivider(item)).length
+      };
+    });
     check('archive renders every talk note with reply labels and day dividers', talkSummary.items === expectedTalk.count && talkSummary.replies === expectedTalk.replies && talkSummary.days === expectedTalk.days && expectedTalk.count === archiveExpectedTotal && expectedTalk.count >= 134 && expectedTalk.replies >= 53 && expectedTalk.days >= 4, JSON.stringify({ expectedTalk, archiveExpectedTotal, talkSummary }));
+    check('archive keeps routine watcher check-ins below a separate divider after all team updates', talkSummary.routineDividers === 1 && talkSummary.routineText === 'Routine watcher check-ins' && talkSummary.watchersBeforeDivider === 0 && talkSummary.nonWatchersAfterDivider === 0 && talkSummary.watchersAfterDivider > 0, JSON.stringify(talkSummary));
     check('Table talk archive fetches older Team Hub notes only when loading the archive', archiveRequests.length > pageArchiveRequestsBefore && archiveEnd.hubLoaded === archiveHubNotesNow.length && !archiveEnd.hubHasMore && !archiveEnd.hasMoreButton && archiveEnd.archiveNote === 'Start of conversation' && talkSummary.oldestHub.includes('Archived chat note 1 for full Table talk history.'), JSON.stringify({ archiveRequests: archiveRequests.length - pageArchiveRequestsBefore, archiveEnd, oldestHub: talkSummary.oldestHub }));
     await page.selectOption('#tracker-day-filter', '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
@@ -810,6 +995,8 @@ try {
     const { context, page, errors } = await openPage();
     await waitReady(page);
     await page.waitForFunction(() => document.querySelectorAll('#team-hub-notes .team-hub-note').length >= 3 && document.getElementById('team-hub-status')?.classList.contains('is-live'), null, { timeout: 8000 });
+    const waitUiPresence = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait', label: 'Waiting chat', role: 'QA', status: 'waiting', summary: 'Waiting on input' }) });
+    await page.waitForFunction(() => document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="chat-wait"]')?.querySelector('.team-hub-session-state')?.textContent === 'Waiting' && document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-wait"]') && document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-check"]'), null, { timeout: 8000 });
     const hubStateNow = (await getJson(`${base}/api/team-hub`)).body;
     const sectionOrder = await page.evaluate(() => {
       const hub = document.getElementById('team-hub');
@@ -823,7 +1010,8 @@ try {
     const hubView = await page.evaluate(() => ({
       stats: [...document.querySelectorAll('#team-hub-stats .team-hub-stat')].map(card => ({ metric: card.dataset.metric || '', value: card.querySelector('.team-hub-stat-value')?.textContent || '', sub: card.querySelector('.team-hub-stat-sub')?.textContent || '' })),
       notes: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].map(note => ({ from: note.querySelector('.team-hub-note-from')?.textContent || '', role: note.querySelector('.team-hub-role')?.textContent || '', text: note.querySelector('.team-hub-note-text')?.textContent || '', id: note.dataset.noteId || '' })),
-      sessions: [...document.querySelectorAll('#team-hub-sessions .team-hub-session')].map(item => ({ id: item.dataset.sessionId || '', label: item.querySelector('.team-hub-session-label')?.textContent || '', role: item.querySelector('.team-hub-role')?.textContent || '', state: item.querySelector('.team-hub-session-state')?.textContent || '', summary: item.querySelector('.team-hub-session-summary')?.textContent || '' })),
+      sessions: [...document.querySelectorAll('#team-hub-sessions .team-hub-session')].map(item => ({ id: item.dataset.sessionId || '', label: item.querySelector('.team-hub-session-label')?.textContent || '', role: item.querySelector('.team-hub-role')?.textContent || '', state: item.querySelector('.team-hub-session-state')?.textContent || '', summary: item.querySelector('.team-hub-session-summary')?.textContent || '', className: item.className, savings: item.querySelector('.team-hub-session-savings')?.textContent || '' })),
+      botCards: [...document.querySelectorAll('.bot-card')].map(card => ({ id: card.dataset.botId || '', source: card.dataset.botSource || '', status: card.dataset.botStatus || '', state: card.querySelector('.bot-state')?.textContent || '', borderLeft: getComputedStyle(card).borderLeftColor })),
       noteCount: document.getElementById('team-hub-note-count')?.textContent || '',
       status: document.getElementById('team-hub-status')?.textContent || '',
       apps: [...document.querySelectorAll('#team-hub-apps .team-hub-app')].map(node => node.dataset.app || '')
@@ -832,7 +1020,14 @@ try {
     const checksValue = hubStateNow.stats.totals.checks.toLocaleString('en-US');
     const costValue = hubStateNow.stats.totals.costSavings.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: hubStateNow.stats.totals.costSavings % 1 ? 2 : 0, maximumFractionDigits: 2 });
     check('team hub shows live shared totals and project chips', hubView.stats.length === 6 && hubView.stats.find(item => item.metric === 'work')?.value === workValue && hubView.stats.find(item => item.metric === 'checks')?.value === checksValue && hubView.stats.find(item => item.metric === 'costSavings')?.value === costValue && hubView.stats.every(item => item.sub.startsWith('Today:')) && hubView.apps.length === 3, JSON.stringify(hubView.stats));
-    check('team hub shows shared notes and active sessions from the server', hubView.notes.length >= 3 && hubView.notes[0].id === hubStateNow.notes[0]?.id && hubView.notes[0].text === hubStateNow.notes[0]?.text && hubView.notes.some(item => item.from === 'UI Agent' && item.text === 'CLI note live') && hubView.sessions.some(item => item.id === 'chat-check' && item.label === 'Check chat' && item.role === 'QA' && item.state === 'Active' && item.summary === 'Testing team hub') && hubView.noteCount.startsWith(`${hubStateNow.noteCount} note`) && hubView.status.startsWith('Live'), JSON.stringify({ notes: hubView.notes[0], sessions: hubView.sessions, noteCount: hubView.noteCount, status: hubView.status }));
+    check('team hub shows shared notes and active sessions from the server', hubView.notes.length >= 3 && hubView.notes.every((note, index) => note.id === hubStateNow.notes[index]?.id && note.text === hubStateNow.notes[index]?.text) && hubStateNow.notes.some(item => item.from === 'UI Agent' && item.text === 'CLI note live') && hubView.sessions.some(item => item.id === 'chat-check' && item.label === 'Check chat' && item.role === 'QA' && item.state === 'Active' && item.summary === 'Testing team hub') && hubView.noteCount.startsWith(`${hubStateNow.noteCount} note`) && hubView.status.startsWith('Live'), JSON.stringify({ notes: hubView.notes[0], sessions: hubView.sessions, noteCount: hubView.noteCount, status: hubView.status }));
+    const hubCheckSession = hubView.sessions.find(item => item.id === 'chat-check');
+    const hubWaitSession = hubView.sessions.find(item => item.id === 'chat-wait');
+    const hubChatCard = hubView.botCards.find(item => item.source === 'team-hub' && item.id === 'chat-check');
+    const hubWaitCard = hubView.botCards.find(item => item.source === 'team-hub' && item.id === 'chat-wait');
+    check('team hub marks working sessions, labels waiting sessions and shows per-chat savings', waitUiPresence.status === 200 && waitUiPresence.body.session?.active === false && hubCheckSession?.state === 'Active' && hubCheckSession?.className.includes('is-active') && hubCheckSession?.savings.startsWith('Saved 0.08 h') && hubCheckSession?.savings.includes('$4') && hubWaitSession?.state === 'Waiting' && hubWaitSession?.className.includes('is-waiting') && !hubWaitSession?.className.includes('is-active') && hubWaitSession?.savings === '' && hubChatCard?.status === 'live' && hubChatCard?.state === 'Reporting now' && hubChatCard?.borderLeft === 'rgb(46, 155, 103)' && hubWaitCard?.status === 'waiting' && hubWaitCard?.state === 'Waiting' && hubWaitCard?.borderLeft === 'rgb(138, 156, 153)', JSON.stringify({ hubCheckSession, hubWaitSession, hubChatCard, hubWaitCard }));
+    const waitUiLeave = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait', status: 'left' }) });
+    await page.waitForFunction(() => !document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="chat-wait"]'), null, { timeout: 8000 });
 
     await page.locator('#team-hub-text').focus();
     await page.evaluate(() => {
@@ -930,7 +1125,7 @@ try {
     await page.locator('#fix-request-details').fill('Details from UI');
     await page.locator('#fix-request-from').fill('UI Tester');
     await page.locator('#fix-request-add').click();
-    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && (document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].some(node => (node.textContent || '').startsWith('New fix request [HIGH] UI high fix')), null, { timeout: 8000 });
     const fixServerAfterUi = (await getJson(`${base}/api/fix-requests`)).body;
     const uiFix = fixServerAfterUi.requests.find(item => item.title === 'UI high fix');
     const uiFixId = uiFix?.id || '';
@@ -942,8 +1137,8 @@ try {
       appValue: document.getElementById('fix-request-app')?.value || '',
       button: document.getElementById('fix-request-add')?.textContent || '',
       errorHidden: document.getElementById('fix-requests-error')?.hidden,
-      hubFirst: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '',
-      hubFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '',
+      hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-text')?.textContent || '',
+      hubFrom: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-from')?.textContent || '',
       xss: window.__fixUiXss
     }));
     check('fix request composer adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.appValue === '' && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
@@ -954,7 +1149,7 @@ try {
     const uiFixDone = fixDoneState.requests.find(item => item.id === uiFixId);
     const fixDoneView = await page.evaluate(id => {
       const item = document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`);
-      return { status: item?.querySelector('.fix-request-status')?.textContent || '', button: item?.querySelector('button[data-fix-action]')?.dataset.fixAction || '', hubFirst: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-text')?.textContent || '' };
+      return { status: item?.querySelector('.fix-request-status')?.textContent || '', button: item?.querySelector('button[data-fix-action]')?.dataset.fixAction || '', hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].map(node => node.textContent || '').find(text => text.startsWith('Fixed fix request [HIGH] UI high fix')) || '' };
     }, uiFixId);
     check('fix request card marks done, updates counts and posts the fix note', uiFixDone?.status === 'done' && uiFixDone.completedAt && uiFixDone.resolution.includes('Marked done') && fixDoneState.counts.done === 2 && fixDoneView.status.startsWith('Done') && fixDoneView.button === 'reopen' && fixDoneView.hubFirst.startsWith('Fixed fix request [HIGH] UI high fix (ACT) — Marked done'), JSON.stringify({ uiFixDone, fixDoneView }));
 
@@ -1301,8 +1496,15 @@ try {
     await page.evaluate(() => document.getElementById('talk-more').focus({ preventScroll: true }));
     await page.keyboard.press('Enter');
     await page.waitForFunction(total => document.querySelectorAll('.talk-item').length === total && !document.getElementById('talk-more'), talkTotal);
-    const archiveEndFocus = await page.evaluate(() => ({ index: document.activeElement?.dataset?.index || '', cls: document.activeElement?.className || '' }));
-    check('archive focus moves to first newly loaded note at archive end', lastBatchLabel === 'Load 3 older updates' && archiveEndFocus.index === String(archiveStart) && archiveEndFocus.cls.includes('talk-item'), JSON.stringify({ archiveStart, lastBatchLabel, archiveEndFocus }));
+    const archiveEndFocus = await page.evaluate(count => {
+      const items = [...document.querySelectorAll('.talk-item')];
+      return {
+        id: document.activeElement?.dataset?.messageId || '',
+        expectedId: items[count]?.dataset?.messageId || '',
+        cls: document.activeElement?.className || ''
+      };
+    }, archiveStart);
+    check('archive focus moves to first newly loaded note at archive end', lastBatchLabel === 'Load 3 older updates' && archiveEndFocus.id === archiveEndFocus.expectedId && archiveEndFocus.cls.includes('talk-item'), JSON.stringify({ archiveStart, lastBatchLabel, archiveEndFocus }));
     check('talk archive focus checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -1460,6 +1662,26 @@ try {
       boardLabel: document.getElementById('talk-new-board')?.textContent || ''
     }), olderId);
     check('opening one pending note clears its marker and lowers the pending count', openedOlder.activeId === olderId && !openedOlder.openedNew && openedOlder.remainingNew === 1 && openedOlder.pending === 1 && openedOlder.boardLabel === 'Show 1 new update', JSON.stringify({ olderId, openedOlder }));
+    const payloadWatcher = JSON.parse(JSON.stringify(payloadSix));
+    payloadWatcher.apps[0].feed.unshift({ id: 'check-keep-watch', ts: new Date(Date.now() + 7000).toISOString(), agent: 'buffy', role: 'Round-table watcher', kind: 'talk', session: 'buffy-watch', text: 'Round-table watch 2026-12-18 20:45 UTC: routine check-in.', source: 'feed' });
+    keptPayload = payloadWatcher;
+    await page.waitForFunction(() => window.RoundTable.state.messages.some(message => String(message.text || '').includes('routine check-in.')), null, { timeout: 6000 });
+    const watcherLive = await page.evaluate(() => {
+      const rt = window.RoundTable;
+      const ordered = rt.orderedTalkEntries(rt.state.messages);
+      const entry = ordered.find(item => String(item.message.text || '').includes('routine check-in.'));
+      return {
+        pending: rt.state.newIds.size,
+        watcherPending: Boolean(entry && rt.state.newIds.has(entry.message.id)),
+        boardLabel: document.getElementById('talk-new-board')?.textContent || '',
+        boardHidden: document.getElementById('talk-new-board')?.hidden,
+        watcherIndex: entry?.index,
+        watcherRoutine: entry?.routine === true,
+        firstRoutine: ordered.findIndex(item => item.routine),
+        firstMeaningful: ordered[0]?.message.id || ''
+      };
+    });
+    check('new routine watcher check-ins load below team updates without raising the new-update banner', watcherLive.pending === 1 && !watcherLive.watcherPending && watcherLive.boardLabel === 'Show 1 new update' && watcherLive.boardHidden === false && watcherLive.watcherIndex === 0 && watcherLive.watcherRoutine && watcherLive.firstRoutine > 0 && watcherLive.firstMeaningful !== '', JSON.stringify(watcherLive));
     check('kept place live-update checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -1763,6 +1985,23 @@ try {
       sender: document.getElementById('talk-filter-sender').value
     }));
     check('Sender filter reaches an older sender beyond the newest 60 Team Hub notes', oldSenderFilter.id === 'hub:hub-archive-000' && oldSenderFilter.name === 'Early Sender' && oldSenderFilter.text.includes('Old-only sender note') && oldSenderFilter.sender === 'early sender' && oldSenderFilter.summary === matchingSummary(1, 1) && filterRequests.length > 0, JSON.stringify({ oldSenderFilter, filterRequests: filterRequests.length }));
+    await page.locator('#talk-filter-clear').click();
+    await page.waitForFunction(() => document.getElementById('talk-filter-clear')?.hidden === true && document.querySelectorAll('.talk-item').length === 4);
+
+    await page.locator('#talk-search').fill('Round-table watch');
+    await page.waitForFunction(() => document.querySelectorAll('.talk-item').length > 0 && [...document.querySelectorAll('.talk-item')].every(item => item.classList.contains('is-watcher')));
+    const filteredWatchers = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('.talk-item')];
+      return {
+        items: items.length,
+        watchers: items.filter(item => item.classList.contains('is-watcher')).length,
+        roles: [...new Set(items.map(item => (item.querySelector('.talk-role')?.textContent || '').toLowerCase()))],
+        newestFirst: items.every((item, index) => index === 0 || Number(items[index - 1].dataset.index) < Number(item.dataset.index)),
+        dividerHidden: !document.querySelector('.talk-routine-divider'),
+        summary: document.getElementById('talk-filter-summary')?.textContent || ''
+      };
+    });
+    check('filtered routine watcher notes keep compact watcher styling and newest-first order', filteredWatchers.items > 0 && filteredWatchers.watchers === filteredWatchers.items && filteredWatchers.roles.every(role => role.includes('watcher')) && filteredWatchers.newestFirst && filteredWatchers.dividerHidden && filteredWatchers.summary.includes('matching'), JSON.stringify(filteredWatchers));
     await page.locator('#talk-filter-clear').click();
     await page.waitForFunction(() => document.getElementById('talk-filter-clear')?.hidden === true && document.querySelectorAll('.talk-item').length === 4);
 
@@ -2648,6 +2887,12 @@ try {
 
   // Bot crew: declared project bots keep their own speaker id, expose responses in state, and render in the panel.
   {
+    // Ignore live Team Hub bot notes so concurrent QA runs do not change bot response counts.
+    const botFeedPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'feed.json');
+    const botFeed = JSON.parse(readFileSync(botFeedPath, 'utf8'));
+    botFeed.messages = (Array.isArray(botFeed.messages) ? botFeed.messages : [])
+      .filter(note => String(note?.session || '') !== 'qa-bot' && !/^qa bot$/i.test(String(note?.from || '')));
+    writeFileSync(botFeedPath, `${JSON.stringify(botFeed)}\n`);
     const botConfig = [{ id: 'qa-bot', name: 'QA Bot', role: 'Automation reviewer', color: '#1B6B73' }];
     writeFileSync(join(tempRoot, 'test-results', 'workforce', 'roundtable', 'bots.json'), JSON.stringify(botConfig, null, 2));
     const postLog = await fetch(`${base}/api/updates`, {
@@ -2712,12 +2957,15 @@ try {
       botAvatarSame: window.__keepNodes.botAvatar === document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-avatar'),
       botMeta: document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-meta')?.textContent || '',
       botResponses: document.querySelectorAll('.bot-card[data-bot-id="qa-bot"] .bot-response').length,
+      botStatus: document.querySelector('.bot-card[data-bot-id="qa-bot"]')?.dataset.botStatus || '',
+      botState: document.querySelector('.bot-card[data-bot-id="qa-bot"] .bot-state')?.textContent || '',
+      botBorder: document.querySelector('.bot-card[data-bot-id="qa-bot"]') ? getComputedStyle(document.querySelector('.bot-card[data-bot-id="qa-bot"]')).borderLeftColor : '',
       hordeSame: window.__keepNodes.horde === document.querySelector('.horde-member[data-agent="debug"]'),
       hordeAvatarSame: window.__keepNodes.hordeAvatar === document.querySelector('.horde-member[data-agent="debug"] .horde-avatar'),
       hordeStatus: document.querySelector('.horde-member[data-agent="debug"] .horde-status')?.textContent || '',
       newTalk: document.querySelector('.talk-item .talk-text')?.textContent || ''
     }));
-    check('bot crew and horde updates keep the same animated nodes', keptNodes.botCardSame && keptNodes.botAvatarSame && keptNodes.hordeSame && keptNodes.hordeAvatarSame && keptNodes.botMeta.includes('4 responses') && keptNodes.botResponses === 4 && keptNodes.hordeStatus === 'Reporting now' && keptNodes.newTalk.includes('Debug live update'), JSON.stringify(keptNodes));
+    check('bot crew and horde updates keep the same animated nodes and highlight a live bot', keptNodes.botCardSame && keptNodes.botAvatarSame && keptNodes.hordeSame && keptNodes.hordeAvatarSame && keptNodes.botMeta.includes('4 responses') && keptNodes.botResponses === 4 && keptNodes.hordeStatus === 'Reporting now' && keptNodes.newTalk.includes('Debug live update') && keptNodes.botStatus === 'live' && keptNodes.botState === 'Reporting now' && keptNodes.botBorder === 'rgb(46, 155, 103)', JSON.stringify(keptNodes));
     const scrollPayload = JSON.parse(JSON.stringify(crewPayload));
     const scrollBot = scrollPayload.apps.find(app => app.id === 'workforce').bots.find(bot => bot.id === 'qa-bot');
     for (let i = 0; i < 12; i += 1) {

@@ -18,7 +18,7 @@ Shelf checks:
 node tools/check-local-apps.mjs
 ```
 
-Result: **57 passed** (1.3 m). The Local App Shelf checks passed 65 of 65.
+Result (2026-12-18): **36 ACT tests passed** and **44 other browser tests passed** (Action Tracker 1, docx 2, Manager Console 6, Performance Review Portal 14, Reporting Suite 1, Workforce 13, Redacted CRM 6, round table 1). The Local App Shelf checks passed 66 of 66.
 
 Daytona CRM top bar and theme work (`REDACTED.html`, same day):
 
@@ -30,11 +30,19 @@ Result: **6 passed** (1.3 m; 1.2-1.3 m across runs); `--repeat-each=2` gave **12
 
 Daytona CRM middle-section redesign (`REDACTED.html`, same day):
 
-- Result after the audit fixes: **6 passed** (1.2 m); `--repeat-each=2` gave **12 passed** (1.2 m). Test 5 now selects the first account before the seven dark-theme axe passes, so the full workspace is checked in every host dark theme. It also checks that quick-action labels are not clipped, contact tile targets are at least 24px, footer buttons share one 34px height, and all three footer buttons fit at 320px with an account open. New round-table screenshots: `middle-before.png`, `middle-after.png`, `middle-dark-after.png`, `middle-390-after.png`. The redacted file is rebuilt from HEAD's `REDACTED.html` with only the `crm-redesign` style and script blocks swapped. `node tools/check-local-apps.mjs` ran again after the audit footer fix and reported **65/65** (exit code 0): the redacted-CRM shelf checks passed and no checks failed. An earlier run, before the footer fix, reported 55/65: the 10 failures were Performance Review Portal checks unrelated to this app (its files were being edited at the same time).
+- Result after the audit fixes: **6 passed** (1.2 m); `--repeat-each=2` gave **12 passed** (1.2 m). Test 5 now selects the first account before the seven dark-theme axe passes, so the full workspace is checked in every host dark theme. It also checks that quick-action labels are not clipped, contact tile targets are at least 24px, footer buttons share one 34px height, all three footer buttons fit at 320px with an account open, the note history toolbar controls share one 32px height with no clipped labels, and the Show inactive label is visible with a target at least 24px high. New round-table screenshots: `middle-before.png`, `middle-after.png`, `middle-dark-after.png`, `middle-390-after.png`. The redacted file is built by `python tools/build_redacted_crm.py` from the fixed baseline `tools/redacted_crm_baseline.html`: it fills only the `crm-redesign` style and script blocks and stops if any text outside them would change. `node tools/check-local-apps.mjs` ran again after the audit footer fix and reported **65/65** (exit code 0): the redacted-CRM shelf checks passed and no checks failed. An earlier run, before the footer fix, reported 55/65: the 10 failures were Performance Review Portal checks unrelated to this app (its files were being edited at the same time). A note-history cleanup pass later the same day (Activity timeline toolbar in three tidy rows, visible Show inactive control with a 28px target, single-column alternate-address cards, calmer 10px timeline cards and matching dark rules) was retested with **6 passed** (1.3 m) and `node tools/check-local-apps.mjs` reported **65/65** (exit code 0). A follow-up audit fix styled the long-note Read full note control and preview fade to the same scale, wrapped the bulk-owner timeline header at narrow column widths, and added `role="region"` to the alternate-address body; retested **6 passed** (1.3 m) and shelf **65/65**.
 
-The 57-test run leaves out `tests/roundtable-live.spec.js` and `tests/act-hide-logistics.spec.js`. `tests/roundtable-live.spec.js` currently fails on its `#bubble-name` check (it sees `Buffy` where it expects `Newbie`).
+Daytona CRM timeline long-note and alternate-address sub-states (`REDACTED.html`, 2026-12-18):
 
-`tests/performance-review-portal.spec.js` passed 11 of 11 tests on its own (33 of 33 with `--repeat-each=3`). `tests/act-hide-logistics.spec.js` passed 2 of 2 tests on its own.
+- Result: **8 passed** (1.4 m; the six existing tests, a concurrently added competitor-menu test, and the new timeline sub-state test). The new timeline test stubs timeline rows through `window.actAuthorizedFetch` (a >430-char note and a short note) and alternate-address rows through `window.fetchD365AltAddresses` (three rows, including a long unbroken address line). It asserts 11-12px text and 28-32px controls for `.tlnote-expand`, `.tlnote-preview-label`, the note body and the `.is-note-preview` fade inside `#history-column #qb-notes-preview .tlsec-cohesive`, the fade gradient, the `Read full note` / `Show less` toggle (which drops and restores the preview fade), the `.tlhead` wrap when `.tlbulkwrap` is present, single-column card and field-grid widths filling the body content width, and no horizontal overflow in the cards, timeline feed, history column or page. It then switches to the midnight dark theme and repeats the scale and contrast checks for the note controls and label, and checks that the fade uses the dark gradient instead of white. Built artifact sha256: `efef49cf27cf64db8e799dce128998972c4d077b2611c7e4e160e773fbb657f0` (1,483,483 bytes). `node tools/check-local-apps.mjs` passed **66/66**.
+
+The command leaves out `tests/roundtable-live.spec.js` and `tests/act-hide-logistics.spec.js`. On 2026-12-18, `tests/roundtable-live.spec.js` passed 2 of 2 runs (16.7 s) after it was updated to open each new update before it checks the speech bubble:
+
+```
+npx playwright test tests/roundtable-live.spec.js --reporter=line --repeat-each=2
+```
+
+`tests/performance-review-portal.spec.js` passed 14 of 14 tests on 2026-12-18. `tests/act-hide-logistics.spec.js` has 5 tests (2 main tests and 3 toolbar widths); all 5 passed on 2026-12-18. Progress watcher checks (`node tools/check-watch-team-progress.mjs`) passed 36 of 36 on 2026-12-18.
 
 Earlier run: the Workforce email download test passed 10 of 10 repeated runs:
 
@@ -125,18 +133,18 @@ PR_BASE=http://127.0.0.1:4414 npx playwright test tests/performance-review-porta
 | --- | --- | --- | --- |
 | `tests/act-auth.spec.js` | 1 | 4431 | Newest cached tenant account wins over a stale saved account. |
 | `tests/act-cadence-visibility.spec.js` | 4 | Own | Cadence and Retention reps see assigned Cadence records; apostrophe escaping; missing `cr714_accountrep` column fallback. |
-| `tests/act-hide-logistics.spec.js` | 2 | 4431 | Hide logistics hides logistics notes, updates counts and empty state, resets counts on empty-history accounts, persists across account switch and reload, syncs Review Workspace Note History, and fits 390 px. |
+| `tests/act-hide-logistics.spec.js` | 5 | 4431 | Hide logistics hides logistics notes, updates counts and empty state, resets counts on empty-history accounts, persists across account switch and reload, syncs Review Workspace Note History, fits 390 px, and stays paired with Compact at 700, 800, and 900 px without overflow. |
 | `tests/act-list.spec.js` | 7 | 4431 | 41 fixture records load; Has Notes filter and reset; search; detail view; account links; keyboard open with no Masonville write; escaped search text. |
-| `tests/act-masonville.spec.js` | 5 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID. |
+| `tests/act-masonville.spec.js` | 6 | 4431 | Note save reaches the Masonville queue; Send creates one sales call; Flow-disabled fallback; retry when no direct path; no retry without a readable GUID; MVGO Catalog request creates an ISLead sales call for the Catalog team. |
 | `tests/act-note-save.spec.js` | 1 | 4431 | Note saves to the stubbed Dataverse table. |
 | `tests/act-smoke.spec.js` | 3 | 4431 | Fixture loads without errors; card opens detail; email asset payload loads. |
 | `tests/act-toast.spec.js` | 2 | 4431 | ACT toast uses the Manager card style; manager notifications show Open account and Dismiss. |
 | `tests/action-tracker-demo.spec.js` | 1 | 4440 | Guided tour of all 7 Action Tracker demo pages with KPI checks and screenshots. |
 | `tests/docx-parse.spec.js` | 2 | 4413 | Sample and generated `.docx` files show paragraphs, tables, comments, and tracked changes. |
 | `tests/manager-console.spec.js` | 6 | 4431 | Scoped queue, deep link, note save, 390 px layout, notification toast, error toast and reload, stale cache guards, account switch during slow or finished save. |
-| `tests/performance-review-portal.spec.js` | 11 | 4414 | Setup validation, focus and future hire date; review type panels and EOQ wording; rating labels and persistence; KPI validation, aggregation and manual rows; Reset KPI rows keeps a manual KPI row; tools menu; drafts; demo review; 390/320 px mobile; light theme contrast. |
+| `tests/performance-review-portal.spec.js` | 11 | 4414 | Setup validation, focus and future hire date; review type panels and EOQ wording; rating labels and persistence; KPI validation, aggregation and manual rows; Reset KPI rows restores the original parsed value and keeps a manual KPI row; tools menu; drafts; demo review; 390/320 px mobile; light theme contrast. |
 | `tests/redacted-crm.spec.js` | 6 | 4440 | Daytona CRM redacted local copy: theme toggle, keyboard and reload persistence; dark Resume modal; compact top bar at 1440/1024/390/320 idle and with an active quick view, plus a 24-width sweep; Tools popover labels and keyboard flow; All filters overlay and Reset; axe-core WCAG A/AA light and dark with the New Intros dialog, Tools popover and All filters overlay open; zero-match filter/search empty state with Clear filters/search, Follow-ups count before and after load-more, Clear filters closing the open overlay; workspace at 390/760/768/900/901/1024/1200/1279/1280px (stacked panels full height in a growing card, scrolling middle column, pinned account header, reachable footer, expand toggle); all seven host dark themes pass axe; blocked browser storage (daytona keys throw, every setItem throws, every storage access and getter throws, locked non-writable Storage.prototype with memory-store getter swap). |
-| `tests/reporting-suite.spec.js` | 1 | 4440 | Reporting Suite local app: 8 pages, filters, login view, 5-minute refresh label and clean field names. |
+| `tests/reporting-suite.spec.js` | 1 | 4440 | Reporting suite local app: 8 pages, filters, login view, 5-minute refresh label and clean field names. |
 | `tests/roundtable-live.spec.js` | 1 | Own | Six agents report live updates and tracker graphics refresh in an isolated temp copy. |
 | `tests/workforce.spec.js` | 13 | Own | Workforce app coverage; see the next section. |
 

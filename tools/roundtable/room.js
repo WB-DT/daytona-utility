@@ -731,8 +731,9 @@
       state.filterHubNextBefore = '';
     }
     const filterFilters = filterActive && state.filterViewActive && typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : null;
-    // Keep the pages already loaded for the current filters. A new note must not
-    // throw them away or restart the list from the top.
+    // Keep the pages already loaded for the current filters. A new matching note
+    // joins the top of the loaded pages instead of restarting the list.
+    if (filterFilters) reconcileFilterHubCache(filterFilters);
     const loadedFilterNotes = filterFilters && Array.isArray(state.filterHubNotes) ? state.filterHubNotes.slice() : null;
     const app = buildTalkApp(filterFilters ? (loadedFilterNotes || filterViewHubNotes(filterFilters)) : state.hubNotes, payload);
     const appChanged = state.app !== null && state.app.id !== app.id;
@@ -801,7 +802,7 @@
     const previousIds = new Set(previousMessages.map(message => message.id));
     const previousActiveId = previousMessages[state.activeIndex]?.id || '';
     const changedFeed = nextSignature !== state.feedSignature || appChanged || hubFeedChanged;
-    const newMessages = changedFeed && state.feedSignature && !appChanged && !loadedFilterNotes
+    const newMessages = changedFeed && state.feedSignature && !appChanged
       ? messages.filter(message => !previousIds.has(message.id) && !talkFilterRules.isRoutineWatcherNote(message))
       : [];
     const newHubMessages = changedFeed && state.feedSignature && !appChanged
@@ -817,19 +818,10 @@
         ...messages.map(message => message.id),
         ...currentScopedHubNotes.map(note => `hub:${note.id}`)
       ]);
-      // With a filtered view on screen, leave the new-note badge alone. The list
-      // keeps its loaded pages and the poll only refreshes the counts.
-      if (!loadedFilterNotes) state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id), ...newHubMessages].filter(id => knownIds.has(id)));
-      // Refresh the filtered match count for newly arrived hub notes.
-      if (loadedFilterNotes && (newHubMessageIds.length > 0)) {
-        const filters = typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : state.talkFilters;
-        const notesToCount = newHubMessageIds.map(id => currentScopedHubNotes.find(item => `hub:${item.id}` === id)).filter(Boolean);
-        const talkMessages = typeof RT.hubTalkMessages === 'function' ? RT.hubTalkMessages(notesToCount, currentHubScope()) : [];
-        const addedMatches = talkMessages.filter(message => typeof RT.messageMatchesTalkFilters === 'function' ? RT.messageMatchesTalkFilters(message, filters) : true).length;
-        if (addedMatches > 0) {
-          state.filterHubMatchCount = Math.max(0, Number(state.filterHubMatchCount) || 0) + addedMatches;
-        }
-      }
+      // With a filtered view on screen, the list keeps its loaded pages. The
+      // badge still shows how many new updates arrived. New Team Hub matches
+      // were already added to the loaded pages by reconcileFilterHubCache.
+      state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id), ...newHubMessages].filter(id => knownIds.has(id)));
     }
     state.messages = messages;
     state.feedSignature = nextSignature;
@@ -845,7 +837,7 @@
         if (activeIndexById >= 0) state.activeIndex = activeIndexById;
         else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
         if (state.activeIndex >= 0 && !filterActive) state.visibleCount = Math.min(messages.length, Math.max(state.visibleCount + newMessages.length, state.activeIndex + 1));
-        if (!loadedFilterNotes && (newMessages.length || newHubMessages.length)) {
+        if (newMessages.length || newHubMessages.length) {
           const latest = newMessages.length ? (messages[0] || newMessages[newMessages.length - 1]) : null;
           const hubNote = !latest ? currentScopedHubNotes.find(note => `hub:${note.id}` === newHubMessages[newHubMessages.length - 1]) : null;
           const author = latest ? messageAuthor(latest) : (String(hubNote?.from || '').trim() || 'Chat');

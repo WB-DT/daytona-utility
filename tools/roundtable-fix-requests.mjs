@@ -10,6 +10,8 @@ export const FIX_REQUEST_INBOX_FILE = 'fix-request-inbox.jsonl';
 export const FIX_REQUEST_INBOX_READ_FILE = 'fix-request-inbox-read.json';
 export const FIX_REQUEST_SEVERITIES = ['high', 'medium', 'low'];
 export const FIX_REQUEST_STATUSES = ['open', 'in_progress', 'done'];
+// A claim older than this returns to the open queue automatically.
+export const FIX_REQUEST_STALE_MS = 30 * 60 * 1000;
 const MAX_REQUESTS = 200;
 
 const SEVERITY_ALIASES = new Map([
@@ -19,7 +21,8 @@ const SEVERITY_ALIASES = new Map([
 ]);
 
 const STATUS_ALIASES = new Map([
-  ['open', 'open'], ['new', 'open'], ['todo', 'open'], ['pending', 'open'],
+  ['open', 'open'], ['new', 'open'], ['todo', 'open'], ['pending', 'open'], ['queued', 'open'], ['queue', 'open'],
+  ['waiting', 'open'], ['stale', 'open'], ['hold', 'open'], ['on-hold', 'open'], ['on_hold', 'open'], ['deferred', 'open'],
   ['in_progress', 'in_progress'], ['in-progress', 'in_progress'], ['inprogress', 'in_progress'],
   ['claimed', 'in_progress'], ['started', 'in_progress'], ['working', 'in_progress'], ['doing', 'in_progress'],
   ['done', 'done'], ['complete', 'done'], ['completed', 'done'], ['fixed', 'done'], ['resolved', 'done'], ['closed', 'done']
@@ -131,10 +134,12 @@ function normalizeRequest(raw, index = 0) {
     from: cleanFixLine(raw.from || raw.requestedBy || 'Teammate', 60) || 'Teammate',
     session: cleanFixLine(raw.session || 'shared', 60) || 'shared',
     status,
-    claimedBy: cleanFixLine(raw.claimedBy || '', 60),
-    claimedAt: isoOrNull(raw.claimedAt),
+    claimedBy: status === 'open' ? '' : cleanFixLine(raw.claimedBy || '', 60),
+    claimedAt: status === 'open' ? null : isoOrNull(raw.claimedAt),
     resolution: cleanFixText(raw.resolution || raw.note || '', 2000),
-    completedAt: status === 'done' ? (isoOrNull(raw.completedAt) || isoOrNull(raw.updatedAt)) : null
+    completedAt: status === 'done' ? (isoOrNull(raw.completedAt) || isoOrNull(raw.updatedAt)) : null,
+    ...(isoOrNull(raw.requeuedAt) ? { requeuedAt: isoOrNull(raw.requeuedAt) } : {}),
+    ...(cleanFixLine(raw.requeueReason || '', 80) ? { requeueReason: cleanFixLine(raw.requeueReason || '', 80) } : {})
   };
 }
 
@@ -202,7 +207,35 @@ export function summarizeFixRequests(requests) {
   return counts;
 }
 
-export function fixRequestsState(filePath, displayPath = '') {
+// Move waiting/queued entries to the open queue on read (status aliases above)
+// and release stale in-progress claims so abandoned work returns to the queue.
+export function requeueStaleFixRequests(filePath, now = Date.now()) {
+  const { requests } = readFixRequestsFile(filePath);
+  const nowIso = new Date(now).toISOString();
+  let changed = false;
+  const next = requests.map(request => {
+    if (request.status !== 'in_progress') return request;
+    const claimedMs = Date.parse(request.claimedAt || request.updatedAt || request.ts || '');
+    const age = now - claimedMs;
+    if (Number.isFinite(claimedMs) && age <= FIX_REQUEST_STALE_MS) return request;
+    changed = true;
+    return {
+      ...request,
+      status: 'open',
+      claimedBy: '',
+      claimedAt: null,
+      updatedAt: nowIso,
+      requeuedAt: nowIso,
+      requeueReason: 'stale claim returned to queue'
+    };
+  });
+  if (!changed) return { changed: false, requests };
+  const saved = writeFixRequestsFile(filePath, next);
+  return { changed: true, requests: saved.requests };
+}
+
+export function fixRequestsState(filePath, displayPath = '', now = Date.now()) {
+  requeueStaleFixRequests(filePath, now);
   const { updatedAt, requests } = readFixRequestsFile(filePath);
   return {
     id: 'fix-requests',
@@ -308,6 +341,7 @@ export function applyFixRequestAction(filePath, rawAction, input = {}) {
   const action = ACTION_ALIASES.get(String(rawAction ?? '').trim().toLowerCase());
   if (!action) throw new FixRequestError('Supported actions are add, claim, done, reopen and edit.');
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new FixRequestError('A fix request payload is required.');
+  requeueStaleFixRequests(filePath);
   const { requests } = readFixRequestsFile(filePath);
   const now = new Date().toISOString();
   let request;
@@ -344,7 +378,7 @@ export function applyFixRequestAction(filePath, rawAction, input = {}) {
         ...existing,
         status: 'in_progress',
         claimedBy: cleanFixLine(input.by || input.claimedBy || 'Agent', 60) || 'Agent',
-        claimedAt: existing.claimedAt || now,
+        claimedAt: now,
         updatedAt: now
       };
     } else if (action === 'done') {

@@ -78,7 +78,11 @@
       hoursSaved: formatHours, costSavings: formatMoney
     };
     const columns = ['work', 'bugFixes', 'aiIntegrations', 'checks', 'hoursSaved', 'costSavings'];
-    detail.rows.forEach(row => {
+    // In the current month's month view, keep logged days and days up to today.
+    // Unlogged future days stay available in the day filter, but do not stretch the table.
+    const currentMonth = detail.mode === 'month' && detail.rows.length && today.startsWith(`${String(detail.rows[0].key).slice(0, 7)}-`);
+    const visibleRows = currentMonth ? detail.rows.filter(row => row.hasData || row.key <= today) : detail.rows;
+    visibleRows.forEach(row => {
       const tr = document.createElement('tr');
       tr.dataset.date = row.key;
       if (row.projectId) tr.dataset.app = row.projectId;
@@ -334,7 +338,8 @@
       el.trackerCaption.textContent = `Day detail for ${longDateLabel(detail.day.key)}${allScope ? ' across all projects' : ''}`;
     } else {
       el.trackerDailyTitle.textContent = `Day by day — ${monthName}`;
-      el.trackerDailyNote.textContent = `${totals.daysLogged} of ${rows.length} days logged`;
+      const currentMonthView = dateKeyLocal().startsWith(`${monthKey}-`);
+      el.trackerDailyNote.textContent = `${totals.daysLogged} of ${rows.length} days logged${currentMonthView ? ' · future days hidden' : ''}`;
       el.trackerCaption.textContent = `Daily progress for ${monthName}${allScope ? ' across all projects' : ''}`;
     }
     let hint = '';

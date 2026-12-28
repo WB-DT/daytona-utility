@@ -15,6 +15,7 @@
   RT.initTeamHub();
   RT.initBotCrew();
   RT.initFixRequests();
+  RT.initWorkflows();
   RT.initWatcherInbox();
   RT.startPolling();
 })(window.RoundTable);

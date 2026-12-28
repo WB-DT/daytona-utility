@@ -19,8 +19,12 @@ import { isValidDateKey } from './roundtable-tracker.mjs';
 import {
   FIX_REQUESTS_FILE, FIX_REQUEST_INBOX_FILE, FIX_REQUEST_INBOX_READ_FILE,
   applyFixRequestAction, readFixRequestsFile, summarizeFixRequests, normalizeFixStatus,
-  formatFixRequestEvent, readFixRequestInbox
+  formatFixRequestEvent, readFixRequestInbox, requeueStaleFixRequests
 } from './roundtable-fix-requests.mjs';
+import { WORKFLOWS_FILE, applyWorkflowAction, workflowState } from './roundtable-workflows.mjs';
+import {
+  CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, localDateKey, recordConversationWork, summarizeConversationSavings
+} from './team-hub-conversations.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RESULTS_DIR = join(ROOT, 'test-results');
@@ -72,6 +76,15 @@ Commands:
   request-reopen  Put a completed fix request back in the queue
       --id <id>
   request-next    Print the highest-priority active fix request
+  workflows List every automated workflow and its stages as JSON
+  workflow-note  Add a live note to the active workflow stage (the server posts it to Team Hub)
+      --id <id>           Workflow id or request id (required)
+      --text <text>       Note text (or --note)
+      --by <name>         Who is reporting (default: Teammate)
+  workflow-advance  Mark the active stage done and start the next stage
+      --id <id>  --note <text>
+  workflow-retry    Restart a failed workflow stage
+      --id <id>
   inbox     Show new watcher events from the fix-request inbox
       --all              Show all events and do not mark them read
       --json             Print JSON; does not mark events read unless --mark-read is set
@@ -201,6 +214,10 @@ function fixRequestsFile() {
   return join(HUB_DIR, FIX_REQUESTS_FILE);
 }
 
+function conversationSavingsFile() {
+  return join(HUB_DIR, CONVERSATION_SAVINGS_FILE);
+}
+
 function postNoteEntry({ from, role, session, project, text, source = 'cli' }) {
   const now = new Date().toISOString();
   const cleanProject = canonicalProjectTag(project || '');
@@ -216,6 +233,9 @@ function postNoteEntry({ from, role, session, project, text, source = 'cli' }) {
   };
   const existing = readFeed();
   writeJsonAtomic(join(HUB_DIR, FEED_FILE), { schema: 1, updatedAt: now, messages: [entry, ...existing].slice(0, MAX_NOTES) });
+  recordConversationWork(conversationSavingsFile(), {
+    session: entry.session, from: entry.from, role: entry.role, at: now
+  });
   appendLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, ...(entry.project ? { project: entry.project } : {}), text: entry.text, session: entry.session, source });
   return entry;
 }
@@ -245,7 +265,24 @@ function runFixRequestAction(command, args) {
   console.log(JSON.stringify({ ok: true, action: result.action, request: result.request, counts: result.state.counts, entry }, null, 2));
 }
 
+function runWorkflowCommand(command, args) {
+  const actionMap = {
+    'workflow-note': 'note', 'workflow-advance': 'advance', 'workflow-retry': 'retry'
+  };
+  const action = actionMap[command];
+  const filePath = join(HUB_DIR, WORKFLOWS_FILE);
+  const { requests } = readFixRequestsFile(fixRequestsFile());
+  const result = applyWorkflowAction(filePath, requests, action, {
+    ...args,
+    text: args.text ?? args.note,
+    by: args.by ?? args.from
+  });
+  const entries = (result.notes || []).map(note => postNoteEntry({ ...note, source: 'cli' }));
+  console.log(JSON.stringify({ ok: true, action: result.action, workflow: result.workflow, entries }, null, 2));
+}
+
 function listFixRequests(args) {
+  requeueStaleFixRequests(fixRequestsFile());
   const { updatedAt, requests } = readFixRequestsFile(fixRequestsFile());
   const rawStatus = String(args.status ?? (args.all ? 'all' : 'active')).trim().toLowerCase();
   const status = rawStatus === 'active' || rawStatus === 'all' ? rawStatus : normalizeFixStatus(rawStatus, '');
@@ -360,19 +397,33 @@ function writeSessions(sessions) {
 }
 
 function readHubStatus() {
+  requeueStaleFixRequests(fixRequestsFile());
   const notes = readFeed();
   const allSessions = readSessions();
   const now = Date.now();
+  const dateKey = localDateKey();
+  const conversationSavings = summarizeConversationSavings(conversationSavingsFile(), { todayKey: dateKey });
+  const savingsById = new Map(conversationSavings.conversations.map(item => [item.id, item]));
   const sessions = allSessions
     .filter(session => session.status !== 'left')
     .map(session => {
       const age = now - (session.updatedAt ? Date.parse(session.updatedAt) : NaN);
       const fresh = Number.isFinite(age) && age >= -60000 && age <= STALE_MS;
-      return { ...session, updatedAt: session.updatedAt || new Date(0).toISOString(), active: fresh, stale: !fresh };
+      const working = fresh && isWorkingConversationStatus(session.status);
+      const saved = savingsById.get(session.id);
+      return {
+        ...session,
+        updatedAt: session.updatedAt || new Date(0).toISOString(),
+        active: working,
+        working,
+        stale: !fresh,
+        hoursSaved: saved?.hoursSaved || 0,
+        costSavings: saved?.costSavings || 0,
+        todayHoursSaved: saved?.todayHoursSaved || 0,
+        todayCostSavings: saved?.todayCostSavings || 0
+      };
     })
     .sort((a, b) => (Number(b.active) - Number(a.active)) || (Date.parse(b.updatedAt) - Date.parse(a.updatedAt)));
-  const todayKey = new Date();
-  const dateKey = `${todayKey.getFullYear()}-${String(todayKey.getMonth() + 1).padStart(2, '0')}-${String(todayKey.getDate()).padStart(2, '0')}`;
   const empty = () => Object.fromEntries(METRICS.map(key => [key, 0]));
   const totals = empty();
   const today = empty();
@@ -406,6 +457,10 @@ function readHubStatus() {
     totals[key] = Math.round(totals[key] * 100) / 100;
     today[key] = Math.round(today[key] * 100) / 100;
   }
+  totals.hoursSaved = Math.round((totals.hoursSaved + conversationSavings.totals.hoursSaved) * 100) / 100;
+  totals.costSavings = Math.round((totals.costSavings + conversationSavings.totals.costSavings) * 100) / 100;
+  today.hoursSaved = Math.round((today.hoursSaved + conversationSavings.today.hoursSaved) * 100) / 100;
+  today.costSavings = Math.round((today.costSavings + conversationSavings.today.costSavings) * 100) / 100;
   return {
     id: 'team-hub',
     feedPath: 'test-results/team-hub/roundtable/feed.json',
@@ -415,7 +470,15 @@ function readHubStatus() {
     noteCount: notes.length,
     notes,
     sessions,
-    stats: { currency: 'USD', todayKey: dateKey, today, totals, apps }
+    stats: {
+      currency: 'USD', todayKey: dateKey, today, totals, apps,
+      conversationSavings: {
+        totals: conversationSavings.totals,
+        today: conversationSavings.today,
+        count: conversationSavings.count,
+        conversations: conversationSavings.conversations
+      }
+    }
   };
 }
 
@@ -462,7 +525,18 @@ async function main() {
     return;
   }
 
+  if (['workflows', 'workflow-list'].includes(command)) {
+    console.log(JSON.stringify(workflowState(join(HUB_DIR, WORKFLOWS_FILE)), null, 2));
+    return;
+  }
+
+  if (['workflow-note', 'workflow-advance', 'workflow-retry'].includes(command)) {
+    runWorkflowCommand(command, args);
+    return;
+  }
+
   if (['request-next', 'next-request', 'fix-request-next'].includes(command)) {
+    requeueStaleFixRequests(fixRequestsFile());
     const { updatedAt, requests } = readFixRequestsFile(fixRequestsFile());
     const request = requests.find(item => item.status !== 'done') || null;
     console.log(JSON.stringify({ id: 'fix-requests', updatedAt, counts: summarizeFixRequests(requests), request }, null, 2));
@@ -479,6 +553,7 @@ async function main() {
     const now = new Date().toISOString();
     if (status === 'left') {
       writeSessions(current.filter(session => session.id !== id));
+      recordConversationWork(conversationSavingsFile(), { session: id, label: existing?.label || id, role: existing?.role || '', at: now, working: false });
       appendLog({ id: makeId('presence'), ts: now, kind: 'hub-presence', session: id, status: 'left', source: 'cli' });
       console.log(JSON.stringify({ ok: true, left: true, session: { id, status: 'left' } }));
       return;
@@ -493,8 +568,12 @@ async function main() {
     };
     const next = [session, ...current.filter(item => item.id !== id)].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     writeSessions(next);
+    const working = isWorkingConversationStatus(status);
+    recordConversationWork(conversationSavingsFile(), {
+      session: id, label: session.label, role: session.role, at: now, working
+    });
     appendLog({ id: makeId('presence'), ts: now, kind: 'hub-presence', session: id, label: session.label, role: session.role, status: session.status, summary: session.summary, source: 'cli' });
-    console.log(JSON.stringify({ ok: true, session: { ...session, active: true, stale: false } }));
+    console.log(JSON.stringify({ ok: true, session: { ...session, active: working, working, stale: false } }));
     return;
   }
 

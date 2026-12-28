@@ -25,9 +25,10 @@ const WATCH_SESSION = 'buffy-watch';
 const WATCH_LABEL = 'Round-table watch';
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_LOOKBACK_MS = 30 * 60 * 1000;
-const MAX_LOOKBACK_MS = 60 * 60 * 1000;
+const CATCHUP_SLACK_MS = 30 * 1000;
+const MAX_NOTE_CHARS = 1900;
 const SESSION_FRESH_MS = 5 * 60 * 1000;
-const MAX_SEEN = 600;
+const MAX_SEEN = 5000;
 const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'test-results-pw', '.cloud-attachments', '.freebuff', 'pbi-agent-skills', '__pycache__', '.cache', '.pytest_cache', 'playwright-report']);
 const TEST_OUTPUT_PREFIXES = ['test-results/', 'tests/', 'guide/', 'release/daytona-utility-main/tests/'];
 const TEST_NOISE_EXTENSIONS = /\.(png|jpe?g|webp|gif|webm|mp4|mov|log|trace|har|pyc)$/i;
@@ -43,7 +44,8 @@ const APP_NAMES = {
   'team-hub': 'Team Hub',
   'action-tracker': 'Action Tracker',
   'reporting-suite': 'Reporting Suite',
-  'top-secret': 'TOP SECRET'
+  'top-secret': 'TOP SECRET',
+  'mvgo-catalog': 'MVGO Catalog Counts'
 };
 
 function usage(exitCode = 0) {
@@ -137,12 +139,13 @@ const AREA_RULES = [
     'tests/act', 'tests/manager', 'tools/act-', 'tools/manager-', 'guide/manager/'
   ]],
   ['Team Hub + round table', [
-    'agent-roundtable.html', 'tools/team-hub.mjs', 'tools/agent-roundtable-server.mjs',
+    'agent-roundtable.html', 'tools/team-hub.mjs', 'tools/team-hub-conversations.mjs', 'tools/agent-roundtable-server.mjs',
     'tools/check-roundtable.mjs', 'tools/watch-fix-requests.mjs', 'tools/roundtable', 'tests/roundtable',
     'tools/check-watch-team-progress', 'tools/watch-team-progress', 'test-results/team-hub/'
   ]],
   ['Local shelf', ['local-apps.html', 'tools/local_apps_server', 'tools/check-local-apps', 'tools/local_auth_bypass']],
   ['Action Tracker', ['action-tracker-pbi/', 'action-tracker-live/', 'action-tracker-live.zip', 'release/action-tracker/', 'test-results/action-tracker/', 'tests/action-tracker']],
+  ['MVGO Catalog Counts', ['mvgo-catalog-pbi/', 'release/mvgo-catalog/', 'test-results/mvgo-catalog/', 'tests/mvgo-catalog']],
   ['Reporting Suite', ['release/reporting-suite/', 'test-results/reporting-suite/', 'tests/reporting-suite']],
   ['Workforce', ['release/daytona-utility-main/workforce', 'test-results/workforce/', 'tests/workforce']],
   ['Release packages', ['release/packages/', 'tools/package_', 'tools/check_package']],
@@ -263,7 +266,7 @@ function collectLiveProgress(sinceMs, seen) {
     if (!existsSync(file)) continue;
     let lines;
     try {
-      lines = readFileSync(file, 'utf8').split(/\r?\n/).slice(-600);
+      lines = readFileSync(file, 'utf8').split(/\r?\n/);
     } catch {
       continue;
     }
@@ -298,7 +301,7 @@ function collectHubNotes(sinceMs, seen) {
   const feed = readJson(FEED_FILE, { messages: [] });
   const list = Array.isArray(feed) ? feed : (Array.isArray(feed?.messages) ? feed.messages : []);
   const found = [];
-  for (const note of list.slice(0, 200)) {
+  for (const note of list) {
     if (!note || !note.id || seen.has(note.id)) continue;
     if (note.session === WATCH_SESSION) continue;
     if (note.source === 'fix-request') continue;
@@ -377,26 +380,63 @@ function fixRequestLine(previousSignature) {
   return { line, signature };
 }
 
-function buildNote({ now, since, changed, progress, hubNotes, sessions, commits, fixLine }) {
-  const items = [...progress, ...hubNotes].sort((a, b) => a.ts - b.ts);
-  const latest = items.slice(-3);
-  const parts = latest.map(item => item.text);
-  if (items.length > latest.length) parts.push(`+${items.length - latest.length} more update${items.length - latest.length === 1 ? '' : 's'}.`);
-  if (sessions.length) {
-    parts.push(`Active chats: ${sessions.map(session => `${session.label} (${session.status})${session.summary ? ` - ${session.summary}` : ''}`).join('; ')}.`);
-  }
+function gapLabel(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+function buildNotes({ now, since, changed, progress, hubNotes, sessions, commits, fixLine, catchupMs = 0 }) {
+  const catchup = catchupMs > 0;
+  const stamp = new Date(now).toISOString().slice(0, 16).replace('T', ' ');
+  const lead = catchup ? `Catch-up after ${gapLabel(catchupMs)}: ` : '';
+  const heading = `Round-table watch ${stamp} UTC: ${lead}`;
   const minutes = Math.max(1, Math.round((now - since) / 60000));
+  const segments = [...progress, ...hubNotes].sort((a, b) => a.ts - b.ts).map(item => item.text);
+  if (sessions.length) {
+    segments.push(`Active chats: ${sessions.map(session => `${session.label} (${session.status})${session.summary ? ` - ${session.summary}` : ''}`).join('; ')}.`);
+  }
   const fileParts = summarizeChanges(changed);
-  if (fileParts.length) parts.push(`Other work in the last ${minutes} min: ${fileParts.join('; ')}.`);
+  if (fileParts.length) segments.push(`${catchup ? 'Other work during catch-up' : `Other work in the last ${minutes} min`}: ${fileParts.join('; ')}.`);
   if (commits.length) {
     const shown = commits.slice(-2);
     const more = commits.length > shown.length ? ` (+${commits.length - shown.length} more)` : '';
-    parts.push(`New commit${commits.length === 1 ? '' : 's'}: ${shown.map(commit => `${commit.short} ${commit.subject}`).join('; ')}${more}.`);
+    segments.push(`New commit${commits.length === 1 ? '' : 's'}: ${shown.map(commit => `${commit.short} ${commit.subject}`).join('; ')}${more}.`);
   }
-  if (fixLine) parts.push(fixLine);
-  if (!parts.length) parts.push(`No new other-chat updates in the last ${minutes} min.`);
-  const stamp = new Date(now).toISOString().slice(0, 16).replace('T', ' ');
-  return `Round-table watch ${stamp} UTC: ${parts.join(' ')}`.slice(0, 2000);
+  if (fixLine) segments.push(fixLine);
+  if (!segments.length) segments.push(catchup ? 'No new other-chat updates during the catch-up gap.' : `No new other-chat updates in the last ${minutes} min.`);
+
+  // Each Team Hub note is capped at 2,000 characters. Split a long backlog into numbered parts.
+  const batchMax = Math.max(400, MAX_NOTE_CHARS - heading.length - 24);
+  const queue = [];
+  for (const segment of segments) {
+    let rest = String(segment || '').trim();
+    while (rest.length > batchMax) {
+      const cutAt = rest.lastIndexOf(' ', batchMax);
+      const cut = cutAt > 0 ? cutAt : batchMax;
+      queue.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) queue.push(rest);
+  }
+  const batches = [];
+  let current = '';
+  for (const segment of queue) {
+    const next = current ? `${current} ${segment}` : segment;
+    if (current && next.length > batchMax) {
+      batches.push(current);
+      current = segment;
+    } else {
+      current = next;
+    }
+  }
+  if (current) batches.push(current);
+  return batches.map((body, index) => {
+    const part = batches.length > 1 ? `(part ${index + 1}/${batches.length}) ` : '';
+    return `${heading}${part}${body}`;
+  });
 }
 
 function loadState() {
@@ -571,17 +611,19 @@ function postToHub(text) {
   if (post.status !== 0) {
     throw new Error(`Team Hub post failed: ${cleanText(post.stderr || post.stdout || `exit ${post.status}`, 300)}`);
   }
-  const summary = text.replace(/^Round-table watch \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC:\s*/, '').slice(0, 190);
-  updatePresence(`Watching other chats. ${summary}`);
 }
 
 function runCycle({ dryRun, intervalMs = DEFAULT_INTERVAL_MS }) {
   const startedAt = Date.now();
   const state = loadState();
   const previousRunAt = state.lastRunAt ? Date.parse(state.lastRunAt) : NaN;
-  const since = Number.isFinite(previousRunAt)
-    ? Math.max(previousRunAt - 2000, startedAt - MAX_LOOKBACK_MS)
+  const hasPreviousRun = Number.isFinite(previousRunAt);
+  const since = hasPreviousRun && previousRunAt <= startedAt + 5000
+    ? previousRunAt - 2000
     : startedAt - FIRST_LOOKBACK_MS;
+  const gapMs = hasPreviousRun ? Math.max(0, startedAt - previousRunAt) : 0;
+  const expectedIntervalMs = state.intervalMs || intervalMs;
+  const catchupMs = hasPreviousRun && gapMs > expectedIntervalMs + CATCHUP_SLACK_MS ? gapMs : 0;
   const nextFiles = scanFiles();
   const changed = diffFiles(state.files, nextFiles, since);
   const seenLive = new Set(state.seenLive);
@@ -592,7 +634,7 @@ function runCycle({ dryRun, intervalMs = DEFAULT_INTERVAL_MS }) {
   const commits = collectCommits(since, seenCommits);
   const sessions = activeHubSessions();
   const fix = fixRequestLine(state.fixSig);
-  const text = buildNote({ now: startedAt, since, changed, progress: live, hubNotes, sessions, commits, fixLine: fix.line });
+  const notes = buildNotes({ now: startedAt, since, changed, progress: live, hubNotes, sessions, commits, fixLine: fix.line, catchupMs });
   const nextState = {
     schema: 1,
     lastRunAt: new Date(startedAt).toISOString(),
@@ -604,10 +646,13 @@ function runCycle({ dryRun, intervalMs = DEFAULT_INTERVAL_MS }) {
     fixSig: fix.signature
   };
   if (!dryRun) {
-    postToHub(text);
+    // Team Hub lists newest first; post parts backwards so part 1 reads first.
+    for (const note of [...notes].reverse()) postToHub(note);
+    const summary = notes[0].replace(/^Round-table watch \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC:\s*/, '').slice(0, 190);
+    updatePresence(`Watching other chats. ${summary}`);
     saveState(nextState);
   }
-  return { text, changed: changed.length };
+  return { notes };
 }
 
 function startDelayMs(options) {
@@ -802,7 +847,9 @@ async function main() {
     const cycleStartedAt = Date.now();
     try {
       const result = runCycle({ dryRun: options.dryRun, intervalMs: options.intervalMs });
-      console.log(`${new Date().toISOString()} ${options.dryRun ? 'DRY RUN: ' : 'posted: '}${result.text}`);
+      for (const note of result.notes) {
+        console.log(`${new Date().toISOString()} ${options.dryRun ? 'DRY RUN: ' : 'posted: '}${note}`);
+      }
     } catch (error) {
       console.error(`${new Date().toISOString()} cycle failed: ${error?.message || error}`);
     }

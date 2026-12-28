@@ -20,7 +20,7 @@ import {
 import { startFixRequestWatcher } from './watch-fix-requests.mjs';
 import { WORKFLOWS_FILE, applyWorkflowAction, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
 import {
-  CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, recordConversationWork, summarizeConversationSavings
+  CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, localDateKey, recordConversationWork, summarizeConversationSavings
 } from './team-hub-conversations.mjs';
 import talkFilterRules from './roundtable/talk-filter-rules.js';
 
@@ -554,10 +554,6 @@ function cleanHubText(value, max = 2000) {
   return stripMarkdown(withoutScripts).slice(0, max).trim();
 }
 
-function localDateKey(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
 function roundHubMetric(value) {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? Math.round(number * 100) / 100 : 0;
@@ -848,7 +844,7 @@ function postFixRequestFeedNote(feed, action, request) {
   const existing = readTeamHubFeed().notes;
   writeTeamHubFeed([entry, ...existing]);
   recordConversationWork(teamHubConversationSavingsPath(), {
-    session: entry.session, label: entry.session, from: entry.from, role: entry.role, at: now
+    session: entry.session, from: entry.from, role: entry.role, at: now
   });
   appendTeamHubLog({
     id: entry.id, ts: now, kind: 'fix-request', action, fixRequestId: request.id,
@@ -1750,7 +1746,7 @@ const server = createServer(async (request, response) => {
         const existing = readTeamHubFeed().notes;
         writeTeamHubFeed([entry, ...existing]);
         recordConversationWork(teamHubConversationSavingsPath(), {
-          session: entry.session, label: entry.session, from: entry.from, role: entry.role, at: now
+          session: entry.session, from: entry.from, role: entry.role, at: now
         });
         appendTeamHubLog({ id: entry.id, ts: now, kind: 'hub-note', from: entry.from, role: entry.role, ...(entry.project ? { project: entry.project } : {}), text: entry.text, session: entry.session, source: 'team-hub' });
         sendJson(response, 201, { ok: true, entry, teamHub: readTeamHub(sortedDiscoveredApps()) });
@@ -1789,13 +1785,12 @@ const server = createServer(async (request, response) => {
         };
         const next = [session, ...current.filter(item => item.id !== id)].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
         writeTeamHubSessions(next);
+        const working = isWorkingConversationStatus(status);
         recordConversationWork(teamHubConversationSavingsPath(), {
-          session: id, label: session.label, role: session.role, at: now,
-          working: isWorkingConversationStatus(status)
+          session: id, label: session.label, role: session.role, at: now, working
         });
         appendTeamHubLog({ id: makeLogId('presence'), ts: now, kind: 'hub-presence', session: id, label: session.label, role: session.role, status: session.status, summary: session.summary, source: 'team-hub' });
         const hub = readTeamHub(sortedDiscoveredApps());
-        const working = isWorkingConversationStatus(status);
         sendJson(response, 200, { ok: true, session: hub.sessions.find(item => item.id === id) || { ...session, active: working, working, stale: false }, teamHub: hub });
         return;
       }
