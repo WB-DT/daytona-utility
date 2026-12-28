@@ -2252,6 +2252,7 @@ if(!window.KPIObserverHub){
                                   const pdf = await pdfjsLib.getDocument({data: bytes}).promise;
                                   const cellResult = await window.extractPdfTableCells(pdf);
                                   const parseText = cellResult && cellResult.text ? cellResult.text : '';
+                                  let scannedAllText = '';
                                   if (parseText) {
                                       window.parseLastMonthMetrics(parseText, fileName);
                                       window.__lastCellParseResult = cellResult;
@@ -2260,9 +2261,18 @@ if(!window.KPIObserverHub){
                                       window.__lastCellParseResult = cellResult;
                                       console.info('PDF cell geometry was unavailable; parsed complete document text instead.');
                                   } else {
-                                      console.warn('No KPI text was detected. The previous-review viewer remains available for manual comparison.');
+                                      console.info('PDF has no embedded KPI text; trying OCR for scanned pages.');
+                                      const ocrResult = await window.extractScannedPdfKpiTable(pdf);
+                                      if (ocrResult && ocrResult.text) {
+                                          window.parseLastMonthMetrics(ocrResult.text, fileName);
+                                          window.__lastCellParseResult = ocrResult;
+                                          scannedAllText = ocrResult.allText || ocrResult.text;
+                                          console.info('Scanned PDF OCR parsed the previous-review KPI table.');
+                                      } else {
+                                          console.warn('No KPI text was detected. The previous-review viewer remains available for manual comparison.');
+                                      }
                                   }
-                                  const dateText = cellResult && cellResult.allText ? cellResult.allText : parseText;
+                                  const dateText = cellResult && cellResult.allText ? cellResult.allText : (scannedAllText || parseText);
                                   setLastReviewCompletedFromText(dateText, fileName);
                               } catch (pdfParseError) {
                                   console.error("PDF Parse Error:", pdfParseError);
@@ -4615,7 +4625,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       .filter(x=>!/^page\s+\d+\s+of\s+\d+/i.test(x)&&!/^wb\s*mason\s*\|/i.test(x));
   }
   const PERIOD_ONLY_LINE=/^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:Q[1-4]|First|Second|Third|Fourth)\s+(?:Quarter\s+)?\d{4}|\d{4}-\d{2})$/i;
-  const RATING_ONLY_LINE=/^(?:[↑→↓▶]\s*)?(?:EE|ME|BE|N\/A|NA)$/i;
+  const RATING_ONLY_LINE=/^(?:[↑→↓▶]\s*(?:EE|ME|BE|N\/A|NA)?|(?:EE|ME|BE|N\/A|NA))$/i;
   const PLACEHOLDER_VALUE_LINE=/^(?:[—–-]+|N\/A|NA)$/i;
   function looksLikeMetricLabel(line){
     const t=clean(line);
@@ -4641,10 +4651,10 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     return '';
   }
   function normalizeParsedKpiValue(label,value){
-    const key=norm(label),raw=clean(value).replace(/^\s*[↑→↓▶]\s*/, '').trim();
+    const key=norm(label),original=clean(value),stripped=original.replace(/^\s*[↑→↓▶]\s*/, '').trim(),raw=stripped||original;
     if(/availability|working days|days worked|days present/.test(key)){
-      let m=raw.match(/^(\d{1,3})\s*[\/|\\]\s*(\d{1,3})\s*[\/|\\]\s*(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?$/);
-      if(m)return `${Number(m[1])} / ${Number(m[2])} / ${String(Number(m[3])).padStart(2,'0')}:${String(Number(m[4]||0)).padStart(2,'0')}`;
+      let m=raw.match(/^(\d{1,3})\s*[\/|\\]\s*(\d{1,3})\s*[\/|\\]\s*(\d{1,3})(?::(\d{1,2}))?(?::(\d{1,2}))?$/);
+      if(m)return `${Number(m[1])} / ${Number(m[2])} / ${String(Number(m[3])).padStart(2,'0')}:${String(Number(m[4]||0)).padStart(2,'0')}${m[5]!==undefined?':'+String(Number(m[5])).padStart(2,'0'):''}`;
       m=raw.match(/^(\d{6})(?::(\d{1,2}))(?::\d{1,2})?$/);
       if(m)return `${Number(m[1].slice(0,2))} / ${Number(m[1].slice(2,4))} / ${m[1].slice(4,6)}:${String(Number(m[2])).padStart(2,'0')}`;
     }
@@ -4653,7 +4663,9 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   function canonicalParsedKpiLabel(label){
     const raw=clean(label),key=norm(raw).replace(/\bpercent\b/g,'').trim();
     const rules=[
-      [/^(?:%\s*)?call\s*notes?(?:\s*(?:%|percent|accuracy|compliance|rate))?$/i,'% Call Notes'],
+      [/^%\s*call\s*notes?(?:\s*(?:%|percent|accuracy|compliance|rate))?$/i,'% Call Notes'],
+      [/^call\s*notes?\s*(?:%|percent|accuracy|compliance|rate)$/i,'% Call Notes'],
+      [/^call\s*notes?$/i,'Call Notes'],
       [/^(?:%\s*)?call\s*link(?:ing|age)?(?:\s*(?:%|percent|rate))?$/i,'% Call Linking'],
       [/^(?:inbound|inbound calls?)(?:\s*\d+\+)?$/i,'Inbound'],
       [/^(?:outbound|outbound calls?)(?:\s*\d+\+)?$/i,'Outbound'],
@@ -4662,7 +4674,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       [/^(?:average|avg\.?)[\s-]*break(?:\s*-?\s*\d+\s*minutes?)?$/i,'Average Break'],
       [/^(?:average|avg\.?)[\s-]*lunch(?:\s*-?\s*\d+\s*minutes?)?$/i,'Average Lunch'],
       [/^(?:average|avg\.?)[\s-]*personal(?:\s*(?:time)?)?(?:\s*[≤<]?\s*\d+\s*minutes?)?$/i,'Average Personal'],
-      [/^(?:avg\.?|average)\s+talk\s+time$/i,'Average Talk Time'],[/^(?:invoices?|invoice count|call notes invoices?)$/i,'Invoices'],[/^(?:availability per shift|total working days\s*\/\s*days worked\s*\/\s*average hours|working days present)$/i,'Availability Per Shift'],[/^(?:na|n\/a)$/i,'__IGNORE__']
+      [/^(?:avg\.?|average)\s+talk\s+time$/i,'Average Talk Time'],[/^(?:invoices?|invoice count|call notes invoices?)$/i,'Invoices'],[/^(?:availability per shift\b.*|total working days\s*\/\s*days worked\s*\/\s*average hours|working days present)$/i,'Availability Per Shift'],[/^(?:call\s*notes?\s*)?lines?\s+entered\s*:?$/i,'Call Notes Lines Entered'],[/^(?:na|n\/a)$/i,'__IGNORE__']
     ];
     for(const [pattern,canonical] of rules)if(pattern.test(raw)||pattern.test(key))return canonical;
     return raw;
@@ -4695,22 +4707,67 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       while(i<block.length){
         const nextKind=metricLineKind(block[i]);
         if(nextKind==='label')break;
-        if(nextKind==='value'){values.push(clean(block[i]));i++;continue;}
+        if(nextKind==='value'||nextKind==='rating'){values.push(clean(block[i]));i++;continue;}
         i++;
       }
       labels.slice(0,values.length).forEach((label,index)=>add(label,values[index]));
     }
     return result;
   }
+  function parseColumnTableBlock(block){
+    const slots=[];
+    let i=0;
+    for(;i<block.length;i++){
+      const t=clean(block[i]);
+      if(/^(?:N\/?A|NA)$/i.test(t)){slots.push({placeholder:true,key:''});continue;}
+      if(metricLineKind(t)!=='label')break;
+      const key=canonicalParsedKpiLabel(t);
+      if(!key||key==='__IGNORE__')continue;
+      if(slots.length&&!slots[slots.length-1].placeholder&&norm(slots[slots.length-1].key)===norm(key))continue;
+      slots.push({placeholder:false,key});
+    }
+    if(slots.length<3||i>=block.length)return null;
+    const result={};
+    const lines=block.slice(i);
+    let li=0;
+    const isTimeOnly=value=>/^\d{1,3}:\d{2}(?::\d{2})?$/.test(clean(value));
+    const isDaysOnly=value=>/^\d{1,3}\s*\/\s*\d{1,3}(?:\s*(?:working\s+days?|days?))?$/i.test(clean(value));
+    const addCell=(label,value)=>{
+      const key=canonicalParsedKpiLabel(label);
+      if(!key||key==='__IGNORE__')return;
+      const normalized=normalizeParsedKpiValue(key,value);
+      if(!normalized)return;
+      if(!Object.keys(result).some(existing=>norm(existing)===norm(key)))result[key]=normalized;
+    };
+    for(const slot of slots){
+      if(li>=lines.length)break;
+      const line=clean(lines[li++]);
+      if(slot.placeholder){
+        const same=line.match(/^([A-Za-z][A-Za-z0-9 /()&#.-]{1,55}:)\s*(.+)$/);
+        if(same){addCell(same[1],same[2]);continue;}
+        if(looksLikeMetricLabel(line)&&!looksLikeMetricValue(line)&&li<lines.length&&looksLikeMetricValue(lines[li])){addCell(line,lines[li++]);continue;}
+        addCell('Call Notes Lines Entered',line);
+        continue;
+      }
+      if(/^availability per shift$/i.test(slot.key)&&li<lines.length&&((isTimeOnly(line)&&isDaysOnly(lines[li]))||(isDaysOnly(line)&&isTimeOnly(lines[li])))){
+        addCell(slot.key,line+' '+clean(lines[li++]));
+        continue;
+      }
+      addCell(slot.key,line);
+    }
+    return Object.keys(result).length?result:null;
+  }
   function parseMetricBlock(lines,start,end,headerLabels){
     const block=lines.slice(start+1,end).map(clean).filter(Boolean).filter(line=>{
       const kind=metricLineKind(line);
-      return kind==='label'||kind==='value';
+      return kind==='label'||kind==='value'||kind==='rating';
     });
     if(block.length<2)return {};
     let result=parseMetricPairs(block);
+    const columnResult=parseColumnTableBlock(block);
+    if(columnResult)result=columnResult;
     const headers=Array.isArray(headerLabels)?headerLabels.map(clean).filter(Boolean):[];
-    if(headers.length&&metricLineKind(block[0])==='value'){
+    if(!columnResult&&headers.length&&metricLineKind(block[0])==='value'){
       const withHeaders=parseMetricPairs(headers.concat(block));
       if(Object.keys(withHeaders).length>Object.keys(result).length)result=withHeaders;
     }
@@ -5196,6 +5253,176 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
    if(!prior)return {text:'',periods:compactPeriods,opportunitiesLastMonth,opportunities:opportunitiesLastMonth};
    const pLines=[prior.heading,...prior.pairs.map(x=>x.label),...prior.pairs.map(x=>x.value)];
    return {text:pLines.join('\n'),periods:compactPeriods,cells:prior.pairs,opportunitiesLastMonth,opportunities:opportunitiesLastMonth};
+ };
+ window.extractScannedPdfKpiTable=async function(pdf){
+   const ocrClean=value=>String(value??'').replace(/\s+/g,' ').trim();
+   const fixHeader=value=>ocrClean(value)
+     .replace(/\b(?:Minutac|Miniitac|Minntac|Minutcs)\b/gi,'Minutes')
+     .replace(/\bWarked\b/gi,'Worked')
+     .replace(/[<]/g,'≤');
+   const fixValue=(value,label)=>{
+     let t=ocrClean(value).replace(/^[\[|\\\/]+|[\]|\\\/]+$/g,'').trim();
+     t=t.replace(/[↑↓→▶▲▼]/g,' ');t=ocrClean(t);
+     t=t.replace(/([0-9:%])\s*[JjTtIiL|]+$/,'$1').trim();
+     if(/^\d/.test(t))t=t.replace(/\s*[A-Za-z].*$/,'').trim();
+     if(!t||/^[↑↓→▶▲▼]+$/.test(t))return '—';
+     if(!/[0-9]/.test(t)&&!/^(?:EE|ME|BE|N\/?A|NA)$/i.test(t))return '—';
+     const key=ocrClean(label).toLowerCase();
+     if(/average\s+(?:break|lunch|personal)|talk\s+time/.test(key)){
+       if(/^\d{4}$/.test(t))t=t.slice(0,2)+':'+t.slice(2);
+       else if(/^\d{5}$/.test(t))t='0'+t.slice(0,1)+':'+t.slice(1,3)+':'+t.slice(3);
+       else if(/^\d{6}$/.test(t))t=t.slice(0,2)+':'+t.slice(2,4)+':'+t.slice(4);
+     }
+     return t;
+   };
+   const makeCrop=(source,sx,sy,sw,sh,scale,headerMode,removeColor=true)=>{
+     const crop=document.createElement('canvas');
+     crop.width=Math.max(1,Math.round(sw*scale));crop.height=Math.max(1,Math.round(sh*scale));
+     const c=crop.getContext('2d',{willReadFrequently:true});
+     c.imageSmoothingEnabled=true;c.fillStyle='#fff';c.fillRect(0,0,crop.width,crop.height);
+     c.drawImage(source,sx,sy,sw,sh,0,0,crop.width,crop.height);
+     const id=c.getImageData(0,0,crop.width,crop.height),d=id.data;
+     for(let j=0;j<d.length;j+=4){
+       const r=d[j],g=d[j+1],b=d[j+2],max=Math.max(r,g,b),min=Math.min(r,g,b);
+       if(headerMode){
+         const l=0.299*r+0.587*g+0.114*b;
+         const v=Math.max(0,Math.min(255,255-(l-80)*2.5));
+         d[j]=d[j+1]=d[j+2]=v;
+       }else if(removeColor&&max-min>38){
+         d[j]=d[j+1]=d[j+2]=255;
+       }else{
+         const l=0.299*r+0.587*g+0.114*b;d[j]=d[j+1]=d[j+2]=l;
+       }
+     }
+     c.putImageData(id,0,0);
+     return crop;
+   };
+   try{
+     if(typeof window.Tesseract==='undefined'){
+       await window.loadScriptOnce('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js','Tesseract');
+     }
+     const T=window.Tesseract;
+     if(!T)throw new Error('OCR library did not load.');
+     const page=await pdf.getPage(1);
+     const viewport=page.getViewport({scale:1728/612});
+     const full=document.createElement('canvas');
+     full.width=Math.max(1,Math.round(viewport.width));full.height=Math.max(1,Math.round(viewport.height));
+     const fctx=full.getContext('2d',{willReadFrequently:true});
+     fctx.fillStyle='#fff';fctx.fillRect(0,0,full.width,full.height);
+     await page.render({canvasContext:fctx,viewport}).promise;
+     const w=full.width,h=full.height,img=fctx.getImageData(0,0,w,h),data=img.data,frac=new Float32Array(h);
+     const xStart=Math.floor(w*0.06),xEnd=Math.floor(w*0.94);
+     for(let y=0;y<h;y++){
+       let dark=0;
+       for(let x=xStart;x<xEnd;x++){
+         const i=(y*w+x)*4,l=0.299*data[i]+0.587*data[i+1]+0.114*data[i+2];
+         if(l<175)dark++;
+       }
+       frac[y]=dark/Math.max(1,xEnd-xStart);
+     }
+     const bands=[];let bandStart=-1;
+     for(let y=0;y<=h;y++){
+       const isBand=y<h&&frac[y]>0.45;
+       if(isBand){if(bandStart<0)bandStart=y;}
+       else if(bandStart>=0){const height=y-bandStart;if(height>=70&&height<=180)bands.push({y0:bandStart,y1:y-1,height});bandStart=-1;}
+     }
+     let header=null,nextHeader=null;
+     for(let i=0;i<bands.length&&!header;i++){
+       for(let j=i+1;j<bands.length;j++){
+         const gap=bands[j].y0-bands[i].y1;
+         if(gap>=20&&gap<=180){header=bands[i];nextHeader=bands[j];break;}
+         if(gap>180)break;
+       }
+     }
+     if(!header)return null;
+     const h0=header.y0+Math.round(header.height*0.12),h1=header.y1-Math.round(header.height*0.12),borderCols=[];
+     for(let x=Math.floor(w*0.03);x<Math.floor(w*0.97);x++){
+       let dark=0;
+       for(let y=h0;y<=h1;y++){
+         const i=(y*w+x)*4,l=0.299*data[i]+0.587*data[i+1]+0.114*data[i+2];
+         if(l<105)dark++;
+       }
+       if(dark/Math.max(1,h1-h0+1)>0.7)borderCols.push(x);
+     }
+     const borders=[];let gs=-1,prev=-2;
+     borderCols.forEach(x=>{
+       if(x===prev+1){if(gs<0)gs=x;}
+       else{if(gs>=0)borders.push((gs+prev)/2);gs=x;}
+       prev=x;
+     });
+     if(gs>=0)borders.push((gs+prev)/2);
+     if(borders.length<4)return null;
+     const vTop=header.y1+2,vBottom=Math.min(nextHeader.y0-1,header.y1+Math.round(header.height*0.44));
+     const worker=await T.createWorker('eng');
+     try{
+       const headers=[],values=[];
+       for(let i=0;i<borders.length-1;i++){
+         const x0=Math.round(borders[i]),x1=Math.round(borders[i+1]),pad=3;
+         const hc=makeCrop(full,x0+pad,header.y0+Math.round(header.height*0.04),Math.max(1,x1-x0-pad*2),Math.max(1,header.height-Math.round(header.height*0.08)),2,true);
+         await worker.setParameters({tessedit_pageseg_mode:'6'});
+         const hr=await worker.recognize(hc);
+         const headerText=fixHeader(hr.data.text);
+         const vw=Math.max(1,x1-x0-pad*2),vh=Math.max(1,vBottom-vTop);
+         let neutralDark=0,coloredPixels=0;
+         const sx0=x0+pad+Math.max(2,Math.round(vw*0.08)),sx1=x1-pad-Math.max(2,Math.round(vw*0.08));
+         const sy0=vTop+Math.max(2,Math.round(vh*0.12)),sy1=vBottom-Math.max(2,Math.round(vh*0.12));
+         for(let yy=sy0;yy<sy1;yy++){
+           for(let xx=sx0;xx<sx1;xx++){
+             const ii=(yy*w+xx)*4,r=data[ii],g=data[ii+1],b=data[ii+2],mx=Math.max(r,g,b),mn=Math.min(r,g,b),l=0.299*r+0.587*g+0.114*b;
+             if(l<100&&mx-mn<=35)neutralDark++;
+             else if(mx-mn>40&&l<200)coloredPixels++;
+           }
+         }
+         const arrowOnly=coloredPixels>20&&neutralDark<60;
+         let fixedValue='—',rawText='';
+         if(arrowOnly){rawText='arrow-only';}
+         else{
+           const vc=makeCrop(full,x0+pad,vTop,vw,vh,2,false,true);
+           await worker.setParameters({tessedit_pageseg_mode:'7'});
+           const vr=await worker.recognize(vc);
+           fixedValue=fixValue(vr.data.text,headerText);
+           const raw=v=>(v&&v.data?v.data.text:'');
+           rawText=raw(vr);
+           if(fixedValue==='—'){
+             const retries=[[false,'7'],[true,'8'],[false,'6']];
+             for(const [removeColor,psm] of retries){
+               const vcRetry=makeCrop(full,x0+pad,vTop,vw,vh,2,false,removeColor);
+               await worker.setParameters({tessedit_pageseg_mode:psm});
+               const vr2=await worker.recognize(vcRetry);
+               rawText+=' || '+raw(vr2);
+               const fixed2=fixValue(raw(vr2),headerText);
+               if(fixed2!=='—'){fixedValue=fixed2;break;}
+             }
+           }
+         }
+         headers.push(headerText||('Column '+(i+1)));
+         values.push(fixedValue);
+       }
+       let fullText='';
+       try{
+         const small=document.createElement('canvas');
+         small.width=Math.round(w*0.78);small.height=Math.round(h*0.78);
+         const sctx=small.getContext('2d');
+         sctx.imageSmoothingEnabled=true;sctx.drawImage(full,0,0,small.width,small.height);
+         await worker.setParameters({tessedit_pageseg_mode:'3'});
+         const fr=await worker.recognize(small);
+         fullText=fr.data.text||'';
+       }catch(_){ }
+       const periodMatch=fullText.match(/(?:^|\n)\s*Last\s+month\s*[-–—:]\s*([A-Za-z]+\s+\d{4})/i);
+       const heading=periodMatch?('Last month - '+ocrClean(periodMatch[1])):'Last month';
+       const opportunities=extractOpportunitySectionV98(fullText)||'';
+       const pairs=headers.map((label,index)=>({label,value:values[index],page:1,column:index+1}));
+       const lines=[heading,...headers,...values];
+       if(opportunities)lines.push('','Opportunities Last Month:',opportunities);
+       const text=lines.join('\n');
+       return {text,allText:fullText||text,periods:[{heading,page:1,pairs}],cells:pairs,opportunitiesLastMonth:opportunities,opportunities};
+     }finally{
+       try{await worker.terminate();}catch(_){ }
+     }
+   }catch(error){
+     console.warn('Scanned PDF OCR failed:',error);
+     return null;
+   }
  };
  function addTopButton(){
    if(document.getElementById('btn-always-side-by-side'))return;
@@ -6544,8 +6771,12 @@ function normalizeParsedValue(label,raw){
   else if(digits.length===5)base='0'+digits.slice(0,1)+':'+digits.slice(1,3)+':'+digits.slice(3);
   else base=base.replace(/(?<=\d)\s+(?=\d)/g,'');
  }else if(/call notes lines entered|lines entered/i.test(compactLabel)){
-  const perDay=base.match(/(\d+(?:\.\d+)?)\s*\/?\s*day/i),first=base.match(/\d+(?:\.\d+)?/);
-  if(first)base=first[0]+(perDay?' / '+perDay[1]+' per day':'');
+  const perDay=base.match(/(\d+(?:\.\d+)?)\s*\/?\s*day/i),numbers=base.match(/\d+(?:\.\d+)?/g)||[];
+  if(numbers.length){
+   if(perDay&&numbers.length>1)base=numbers[0]+' / '+perDay[1]+' per day';
+   else if(perDay)base=numbers[0]+'/day';
+   else base=numbers[0];
+  }
  }else if(/availability per shift|working days|days worked/i.test(compactLabel)){
   const normalized=base.replace(/\s*\/\s*/g,' / '),duration=normalized.match(/(\d{1,3}:\d{2}(?::\d{2})?)/),days=normalized.match(/(\d{1,3})\s*\/\s*(\d{1,3})/);
   if(duration&&days){const time=duration[1].split(':');base=`${+days[1]} / ${+days[2]} / ${+time[0]}:${String(+time[1]).padStart(2,'0')}${time[2]!==undefined?':'+String(+time[2]).padStart(2,'0'):''}`;}
@@ -6715,7 +6946,7 @@ function render(force=false,reason='auto'){
   // v61: Parsed is previous-review history only. This Month is sourced from Power BI-backed live fields or a deliberate user edit.
   let currentValue=valueEdits.has(key)?valueEdits.get(key):currentRaw.value;
   if(key==='availability-per-shift'&&currentValue&&!/(?:^|\/)\s*[—-]\s*(?:\/|$)/.test(currentValue))valueEdits.set(key,currentValue);
-  let previousValue=previousValueEdits.has(key)?previousValueEdits.get(key):parsed.value;if(/^availability per shift/i.test(label)){const raw=clean(previousValue);let m=raw.match(/^(\d{2})(\d{2})(\d{1,2}):(\d{2})(?::\d{2})?/);if(!m)m=raw.match(/^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{1,2}):(\d{2})(?::\d{2})?/);if(m){previousValue=`${m[1].padStart(2,'0')} / ${m[2].padStart(2,'0')} / ${m[3].padStart(2,'0')}:${m[4]}`;previousValueEdits.set(key,previousValue)}}
+  let previousValue=previousValueEdits.has(key)?previousValueEdits.get(key):parsed.value;if(/^availability per shift/i.test(label)){const raw=clean(previousValue);let m=raw.match(/^(\d{2})(\d{2})(\d{1,2}):(\d{2})(?::(\d{2}))?/);if(!m)m=raw.match(/^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/);if(m){previousValue=`${m[1].padStart(2,'0')} / ${m[2].padStart(2,'0')} / ${m[3].padStart(2,'0')}:${m[4]}${m[5]!==undefined?':'+m[5]:''}`;previousValueEdits.set(key,previousValue)}}
   const parsedRating=ratingEdits.has('parsed:'+key)?ratingEdits.get('parsed:'+key):parsed.rating;
   const currentRating=ratingEdits.has('current:'+key)?ratingEdits.get('current:'+key):(comparisonRating(label,parsed.value,currentValue)||currentRatingFor(label)||currentRaw.rating);
   return {key,html:'<tr data-column-key="'+esc(key)+'">'+
@@ -9698,7 +9929,7 @@ const clean=v=>String(v==null?'':v).replace(/\s+/g,' ').trim();
 function compactAvailability(value){
  const raw=clean(value);if(!raw)return raw;
  let m=raw.match(/^(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3}):([0-5]?\d)(?::([0-5]?\d))?$/);
- if(m)return `${+m[1]} / ${+m[2]} / ${+m[3]}:${String(+m[4]).padStart(2,'0')}${m[5]!==undefined?':'+String(+m[5]).padStart(2,'0'):''}`;
+ if(m)return `${+m[1]} / ${+m[2]} / ${String(+m[3]).padStart(2,'0')}:${String(+m[4]).padStart(2,'0')}${m[5]!==undefined?':'+String(+m[5]).padStart(2,'0'):''}`;
  m=raw.match(/^(\d{5,8}):([0-5]\d):([0-5]\d)$/);
  if(!m)return raw.replace(/\s*\/\s*/g,' / ');
  const compact=m[1],candidates=[];
