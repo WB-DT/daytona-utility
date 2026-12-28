@@ -2,7 +2,9 @@
 
 Adapted from `addyosmani/agent-skills` (skill `accessibility-engineering`); target level WCAG 2.2 AA. App: `release/daytona-utility-main/BevLytiq_Sales_Hub.html`, build `1.0.0-dataverse-2026-12-18`. Round-4 build (T5-T7 fixed, 2026-12-27; review pass and flag-fix pass 2026-12-28): 196,824 bytes, sha256 `28e7f14e659f0926a3dda63cd82ec4a1461e3b2a8f15cb2eef3fb3548ff16d47`. Round-3 build (findings below were recorded there, 2026-12-18): 195,018 bytes, sha256 `f1cb62bea8c12ecef54edcf3473e6672c29de146fe81848bd0617e902450b7a3`. Date: 2026-12-18 (round 3); 2026-12-27 (round 4); 2026-12-28 (review pass); 2026-12-28 (touch-target review).
 
-**Final build (2026-12-28):** sha256 `28e7f14e659f0926a3dda63cd82ec4a1461e3b2a8f15cb2eef3fb3548ff16d47`, 196,824 bytes. Test run for this review: 29 passed (14.3 s); the fix round had 29 passed twice (13.1 s, 13.7 s). The app hash did not change during the review; a temp spec copy was used to check the old markup, then deleted.
+**Current build on disk (2026-12-28, after the report edits):** sha256 `0ef245da8dfae448d3dc92a68f2f4f38daec5e2ef4a2ce545927c2d23acf37f2`, 187,673 bytes. Full suite run against a pinned temp copy of this file: 30 passed (14.4 s; an earlier run took 14.8 s); the suite ran against a temp copy served by a temp server, so `H.APP_FILE` was never touched, and the app file hash did not change during the run. **This supersedes the earlier `28e7f14e…` (196,824 bytes, 29 passed) figures kept below.**
+
+**Earlier final build (2026-12-28) — superseded:** sha256 `28e7f14e659f0926a3dda63cd82ec4a1461e3b2a8f15cb2eef3fb3548ff16d47`, 196,824 bytes. Test run for this review: 29 passed (14.3 s); the fix round had 29 passed twice (13.1 s, 13.7 s). The app hash did not change during the review; a temp spec copy was used to check the old markup, then deleted. This build is no longer on disk.
 
 **No live tenant test was run.** axe and DOM checks here run against the demo build with fake fixtures and a stubbed Dataverse. L1-L5 need a real tenant and are not covered here.
 
@@ -57,6 +59,6 @@ Adapted from `addyosmani/agent-skills` (skill `accessibility-engineering`); targ
 ## Top 3 fixes
 1. Run a real screen-reader pass (NVDA or VoiceOver) on desktop and phone before rollout; not run here.
 2. Optional: remove the best-practice `region` note by wrapping the desktop header and the phone top bar in landmark regions (not a WCAG A/AA failure).
-3. Keep the 44 px rule when adding phone controls: add new controls to the `mobile touch targets: phone views and sheets are at least 44 x 44 px` test, and add a size check beside its toggle assertions so the fix itself is guarded.
+3. Keep the 44 px rule when adding phone controls: add new controls to the `mobile touch targets: phone views and sheets are at least 44 x 44 px` test. **Done (2026-12-28):** that test now checks `#mx-q` is at least 44 x 44 px and its label row at least 44 px high, next to the two toggle assertions. On a temp copy with the old markup, `#mx-q` measures 17 x 18 px and the new width assertion fails; the test as a whole also fails there at the New opportunity sheet size check. The same check (44 x 44 px, label row 44 px) and toggle check were added for `#mx-lw` on the Mark as lost sheet; the test passed on the current build, but no red run was made for `#mx-lw`.
 
 A1, A2, A3, A4, A5 and A6 are fixed (A4-A6 in round 3; A1 and A3 in round 4 after the user approved T5-T7).

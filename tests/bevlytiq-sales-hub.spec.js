@@ -759,6 +759,11 @@ test("mobile touch targets: phone views and sheets are at least 44 x 44 px", asy
   await page.locator("#modal .dlg h2", { hasText: "New opportunity" }).waitFor();
   await check("New opportunity sheet", "#modal .dlg");
   const mxq = page.locator("#mx-q");
+  const mxqBox = await mxq.boundingBox();
+  expect(Math.round(mxqBox.width), "#mx-q is at least 44 px wide").toBeGreaterThanOrEqual(44);
+  expect(Math.round(mxqBox.height), "#mx-q is at least 44 px high").toBeGreaterThanOrEqual(44);
+  const mxqRow = await page.locator("#modal .dlg .chk").first().boundingBox();
+  expect(Math.round(mxqRow.height), "checkbox label row is at least 44 px high").toBeGreaterThanOrEqual(44);
   await page.locator("#modal .dlg .chk").click();
   await expect(mxq).not.toBeChecked();
   await page.locator("#modal .dlg .chk").click();
@@ -775,6 +780,16 @@ test("mobile touch targets: phone views and sheets are at least 44 x 44 px", asy
   await page.locator('#modal .dlg button[data-act="lost"]').click();
   await page.locator("#modal .dlg h2", { hasText: "Mark as lost" }).waitFor();
   await check("Mark as lost sheet", "#modal .dlg");
+  const mxlw = page.locator("#mx-lw");
+  const mxlwBox = await mxlw.boundingBox();
+  expect(Math.round(mxlwBox.width), "#mx-lw is at least 44 px wide").toBeGreaterThanOrEqual(44);
+  expect(Math.round(mxlwBox.height), "#mx-lw is at least 44 px high").toBeGreaterThanOrEqual(44);
+  const mxlwRow = await page.locator("#modal .dlg .chk").first().boundingBox();
+  expect(Math.round(mxlwRow.height), "Mark as lost label row is at least 44 px high").toBeGreaterThanOrEqual(44);
+  await page.locator("#modal .dlg .chk").click();
+  await expect(mxlw).not.toBeChecked();
+  await page.locator("#modal .dlg .chk").click();
+  await expect(mxlw).toBeChecked();
   await page.keyboard.press("Escape");
   await page.locator("#mob .mq").getByRole("button", { name: /More/ }).click();
   await page.locator('#modal .dlg button[data-act="mdetails"]').click();
