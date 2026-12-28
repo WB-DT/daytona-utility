@@ -4,11 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <!-- Production data source: same-origin JSON endpoint. Local hosts use demo data. -->
-  <meta name="manager-console-data-url" content="/api/manager-console">
-  <meta name="manager-console-save-url" content="/api/manager-console/notes">
+  <!-- Live data comes from the ACT Dataverse org, same as ACT.html. -->
   <title>Manager Console</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js" defer></script>
   <style>
     :root {
       --bg-app: #0b0d12;
@@ -1509,7 +1508,7 @@
                     <select id="responseType">
                       <option value="note">Manager note</option>
                       <option value="help-response">Respond to issue</option>
-                      <option value="resolved">Close issue and add note</option>
+                      <option value="resolved">Close issue and record intervention</option>
                     </select>
                   </div>
                   <div class="form-group">
@@ -1520,7 +1519,7 @@
                     <input id="notifyRep" type="checkbox" checked> Notify representative
                   </label>
                   <button id="saveBtn" class="btn btn-primary" type="submit">
-                    <i class="fas fa-check"></i> Save note to ACT
+                    <i class="fas fa-check"></i> Save to ACT
                   </button>
                   <p id="formStatus" class="form-status" role="status"></p>
                 </form>
@@ -1672,20 +1671,52 @@
       // -----------------------------------------------------------------------
       // Application state (mirrors the original app's data model)
       // -----------------------------------------------------------------------
-      const STORAGE_KEY = 'managersConsole.savedWork.v1';
-
-      // Live data only. Point the meta tag at the JSON endpoint, or set
-      // window.MANAGER_CONSOLE_API_URL before this script runs.
-      const DATA_URL = (window.MANAGER_CONSOLE_API_URL || document.querySelector('meta[name="manager-console-data-url"]')?.content || '/api/manager-console').trim();
-      // Endpoint that saves a manager note to ACT and sends the rep notice.
-      // Set window.MANAGER_CONSOLE_SAVE_URL or the meta tag above.
-      const SAVE_URL = (window.MANAGER_CONSOLE_SAVE_URL || document.querySelector('meta[name="manager-console-save-url"]')?.content || `${DATA_URL}/notes`).trim();
+      // Real ACT locations (same values as the ACT Manager Console app).
+      const ACT_CONFIG = Object.freeze({
+        actUrl: 'https://wb-dt.github.io/daytona-utility/ACT.html',
+        auth: {
+          clientId: 'afe649b6-9c70-4b1a-8592-78588284c8ee',
+          authority: 'https://login.microsoftonline.com/9a7c474b-f702-4ae4-a2f9-b72a1e117401',
+          redirectUri: 'https://WB-DT.github.io/daytona-utility/',
+          cacheLocation: 'localStorage'
+        },
+        dataverse: {
+          baseUrl: 'https://org23279050.crm.dynamics.com/api/data/v9.2',
+          scope: 'https://org23279050.crm.dynamics.com/user_impersonation'
+        },
+        entities: {
+          activity: 'cr714_dt_act_fctbls',
+          employees: 'cr714_employeeinformation1s',
+          notifications: 'cr714_actnotifications',
+          masonvilleAM: 'cr714_accountmanagementdatasets',
+          masonvilleCadence: 'cr714_cadencedatasets',
+          masonvilleProspecting: 'cr714_prospectingdatasets',
+          masonvilleLB: 'cr714_louisebrowndatasets',
+          masonvilleLeads: 'cr714_leads_2s'
+        },
+        fields: {
+          activityId: 'cr714_dt_act_fctblid',
+          accountNumber: 'cr714_accountnumber',
+          activityDate: 'cr714_activitydate',
+          activityType: 'cr714_activitytype',
+          action: 'cr714_effectiveaction',
+          actionMessage: 'cr714_actionmessage',
+          note: 'cr714_notetext',
+          managerNote: 'cr714_managernotes',
+          rep: 'cr714_repfromnote',
+          accountRep: 'cr714_accountrep'
+        },
+        staleDays: 30
+      });
 
       let state = {
         accounts: [],
         notes: {},          // ACT note history by account id
+        activities: {},     // raw ACT fact rows by account id
         reps: [],           // derived from accounts
         notifications: [],
+        rosterRows: [],
+        scope: null,
         selectedId: null,
         search: '',
         filters: { status: '', rep: '', action: '' },
@@ -1696,44 +1727,6 @@
         loadError: '',
         managerName: ''
       };
-
-      // Saved work (notes and account changes) survives a reload in this browser.
-      function loadSavedWork() {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (!raw) return null;
-          const data = JSON.parse(raw);
-          if (!data || data.version !== 1) return null;
-          return data;
-        } catch (err) {
-          return null;
-        }
-      }
-
-      function persistSavedWork() {
-        try {
-          const accounts = {};
-          state.accounts.forEach(a => {
-            accounts[a.id] = {
-              action: a.action,
-              helpFlag: !!a.helpFlag,
-              staleFlag: !!a.staleFlag,
-              status: a.status,
-              notesCount: a.notesCount
-            };
-          });
-          const accountIds = new Set(state.accounts.map(a => a.id));
-          const notes = {};
-          Object.keys(state.notes || {}).forEach(id => { if (accountIds.has(id)) notes[id] = state.notes[id]; });
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            version: 1,
-            accounts,
-            notes
-          }));
-        } catch (err) {
-          // Browser storage is full or blocked; the current session still works.
-        }
-      }
 
       // Author shown on a saved note: the signed-in manager, or a neutral label.
       function managerAuthorLabel() {
@@ -1750,135 +1743,425 @@
         return 'Manager';
       }
 
-      function restoreSavedWork() {
-        const saved = loadSavedWork();
-        if (!saved) return;
-        const savedAccounts = saved.accounts && typeof saved.accounts === 'object' ? saved.accounts : {};
-        state.accounts.forEach(a => {
-          const change = savedAccounts[a.id];
-          if (change && typeof change === 'object') {
-            if (typeof change.action === 'string') a.action = change.action;
-            if (typeof change.helpFlag === 'boolean') a.helpFlag = change.helpFlag;
-            if (typeof change.staleFlag === 'boolean') a.staleFlag = change.staleFlag;
-            if (typeof change.status === 'string') a.status = change.status;
-            if (typeof change.notesCount === 'number' && Number.isFinite(change.notesCount)) a.notesCount = change.notesCount;
+      // -----------------------------------------------------------------------
+      // ACT sign-in (Microsoft Entra / MSAL) and Dataverse requests
+      // -----------------------------------------------------------------------
+      let actMsal = null;
+      let actAccount = null;
+      let actAuthInit = null;
+
+      async function initActAuth() {
+        if (actAuthInit) return actAuthInit;
+        actAuthInit = (async () => {
+          const deadline = Date.now() + 10000;
+          while (!window.msal && Date.now() < deadline) await new Promise(r => setTimeout(r, 50));
+          if (!window.msal) throw new Error('Microsoft sign-in library did not load.');
+          actMsal = new msal.PublicClientApplication({
+            auth: {
+              clientId: ACT_CONFIG.auth.clientId,
+              authority: ACT_CONFIG.auth.authority,
+              redirectUri: ACT_CONFIG.auth.redirectUri
+            },
+            cache: { cacheLocation: ACT_CONFIG.auth.cacheLocation, storeAuthStateInCookie: false }
+          });
+          try {
+            const redirect = await actMsal.handleRedirectPromise();
+            actAccount = redirect?.account || actMsal.getActiveAccount() || actMsal.getAllAccounts()[0] || null;
+          } catch (err) {
+            actAccount = actMsal.getActiveAccount() || actMsal.getAllAccounts()[0] || null;
           }
-          const savedNotes = saved.notes && typeof saved.notes === 'object' && !Array.isArray(saved.notes) ? saved.notes[a.id] : null;
-          if (Array.isArray(savedNotes)) {
-            state.notes[a.id] = savedNotes
-              .filter(n => n && typeof n === 'object' && typeof n.text === 'string' && typeof n.author === 'string' && typeof n.date === 'string' && typeof n.type === 'string')
-              .map(n => ({ ...n }));
-            a.notesCount = state.notes[a.id].length;
-          }
-        });
+          if (actAccount) actMsal.setActiveAccount(actAccount);
+          return actAccount;
+        })();
+        return actAuthInit;
       }
 
+      async function getActAccount() {
+        await initActAuth();
+        if (actAccount) return actAccount;
+        const response = await actMsal.loginPopup({ scopes: [ACT_CONFIG.dataverse.scope], prompt: 'select_account' });
+        actAccount = response.account;
+        actMsal.setActiveAccount(actAccount);
+        return actAccount;
+      }
+
+      async function getActToken({ forceRefresh = false } = {}) {
+        const account = await getActAccount();
+        try {
+          return (await actMsal.acquireTokenSilent({ account, scopes: [ACT_CONFIG.dataverse.scope], forceRefresh })).accessToken;
+        } catch (error) {
+          if (!['interaction_required', 'login_required', 'consent_required'].includes(error?.errorCode)) throw error;
+          return (await actMsal.acquireTokenPopup({ account, scopes: [ACT_CONFIG.dataverse.scope] })).accessToken;
+        }
+      }
+
+      async function dvRequest(path, options = {}, retry = true) {
+        const token = await getActToken();
+        const url = /^https?:/i.test(path) ? path : `${ACT_CONFIG.dataverse.baseUrl}/${String(path).replace(/^\//, '')}`;
+        const response = await fetch(url, {
+          ...options,
+          headers: {
+            Accept: 'application/json',
+            'OData-MaxVersion': '4.0',
+            'OData-Version': '4.0',
+            Authorization: `Bearer ${token}`,
+            ...(options.body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+            ...options.headers
+          }
+        });
+        if (response.status === 401 && retry) {
+          await getActToken({ forceRefresh: true });
+          return dvRequest(path, options, false);
+        }
+        if (!response.ok) {
+          let detail = '';
+          try { detail = (await response.json())?.error?.message || ''; } catch (err) { /* no JSON body */ }
+          throw new Error(detail || `Dataverse request failed (${response.status}).`);
+        }
+        if (response.status === 204) return null;
+        return response.json();
+      }
+
+      async function dvAll(path) {
+        let url = path;
+        const rows = [];
+        const visited = new Set();
+        let pages = 0;
+        while (url && pages < 100) {
+          const key = String(url).trim();
+          if (visited.has(key)) throw new Error('Repeated Dataverse nextLink.');
+          visited.add(key);
+          pages++;
+          const page = await dvRequest(key, { headers: { Prefer: 'odata.maxpagesize=5000' } });
+          rows.push(...(page.value || []));
+          url = String(page['@odata.nextLink'] || '').trim() || null;
+        }
+        return rows;
+      }
+
+      const dv = {
+        post: (path, body) => dvRequest(path, { method: 'POST', body: JSON.stringify(body) }),
+        patch: (path, body, etag = '*') => dvRequest(path, { method: 'PATCH', headers: { 'If-Match': etag }, body: JSON.stringify(body) })
+      };
+
       // -----------------------------------------------------------------------
-      // Production data source (no sample data)
-      // Set window.MANAGER_CONSOLE_DATA, or point the meta tag at a JSON endpoint:
-      // { accounts: [{ id, company, rep, action, status, lastActivity, helpFlag,
-      //   staleFlag, meta, actLink, notes?: [{ id, author, date, type, text }] }],
-      //   notes?: { [accountId]: [{ id, author, date, type, text }] },
-      //   reps?: ["..."], notifications?: [{ type, title, text, time, unread }],
-      //   manager?: "Name" or { name } (signed-in manager; used as saved-note author) }
-      // window.MANAGER_CONSOLE_USER or window.MANAGER_CONSOLE_MANAGER also work.
+      // ACT roster scope (same rules as the ACT Manager Console app)
       // -----------------------------------------------------------------------
-      function normalizeLiveNote(n, accountId) {
-        if (!n || typeof n !== 'object' || typeof n.text !== 'string') return null;
+      const cleanText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
+      const lowerText = v => cleanText(v).toLowerCase();
+
+      function rosterFormatted(row, name) {
+        return cleanText(
+          row[`${name}@OData.Community.Display.V1.FormattedValue`] ||
+          row[`_${name}_value@OData.Community.Display.V1.FormattedValue`] ||
+          row[name]
+        );
+      }
+
+      function normalizeEmployee(row) {
         return {
-          id: String(n.id ?? `note-${accountId}-${Date.now()}`),
-          author: String(n.author ?? 'Manager'),
-          date: String(n.date ?? new Date().toISOString()),
-          type: String(n.type ?? 'manager-note'),
-          text: n.text,
-          actions: Array.isArray(n.actions) ? n.actions.map(String) : []
+          employee: cleanText(row.cr714_employeename || row.cr714_repname || row.cr714_employee),
+          email: lowerText(row.cr714_primaryemail),
+          manager: rosterFormatted(row, 'cr714_managerassigned'),
+          supervisor: rosterFormatted(row, 'cr714_supervisors'),
+          srManager: rosterFormatted(row, 'cr714_srmanager'),
+          goldStar: rosterFormatted(row, 'cr714_goldstar'),
+          active: Number(row.statecode) === 0 || Number(row.cr714_status) === 1
         };
       }
 
-      function applyWorkspaceData(raw) {
-        const data = Array.isArray(raw) ? { accounts: raw } : (raw && typeof raw === 'object' ? raw : {});
-        const managerSource = [data.manager, data.user, data.currentUser, data.signedInManager, data.managerName].find(v => v);
-        state.managerName = String(
-          typeof managerSource === 'string'
-            ? managerSource
-            : managerSource && typeof managerSource === 'object'
-              ? (managerSource.name || managerSource.displayName || managerSource.fullName || '')
-              : ''
-        ).trim();
-        const rawAccounts = Array.isArray(data.accounts) ? data.accounts.filter(a => a && typeof a === 'object') : [];
-        const notes = {};
-        state.accounts = rawAccounts.map(rawAcc => {
-          const id = String(rawAcc.id ?? rawAcc.accountId ?? '');
-          if (!id) return null;
-          const list = Array.isArray(rawAcc.notes) ? rawAcc.notes : [];
-          notes[id] = list.map(n => normalizeLiveNote(n, id)).filter(Boolean);
-          return {
-            id,
-            company: String(rawAcc.company ?? rawAcc.name ?? ''),
-            rep: String(rawAcc.rep ?? 'Unassigned'),
-            action: String(rawAcc.action ?? ''),
-            status: String(rawAcc.status ?? 'active'),
-            lastActivity: String(rawAcc.lastActivity ?? ''),
-            notesCount: 0,
-            helpFlag: !!rawAcc.helpFlag,
-            staleFlag: !!rawAcc.staleFlag,
-            meta: String(rawAcc.meta ?? ''),
-            actLink: rawAcc.actLink ?? '#'
-          };
-        }).filter(Boolean);
-        if (data.notes && typeof data.notes === 'object' && !Array.isArray(data.notes)) {
-          Object.keys(data.notes).forEach(id => {
-            if (!notes[id] || !Array.isArray(data.notes[id])) return;
-            notes[id] = data.notes[id].map(n => normalizeLiveNote(n, id)).filter(Boolean);
-          });
-        }
-        state.notes = notes;
-        state.accounts.forEach(a => { a.notesCount = state.notes[a.id].length; });
-        state.reps = Array.isArray(data.reps) && data.reps.length
-          ? data.reps.map(String)
-          : [...new Set(state.accounts.map(a => a.rep).filter(Boolean))];
-        state.notifications = Array.isArray(data.notifications)
-          ? data.notifications.filter(n => n && typeof n === 'object').map((n, i) => ({
-              id: n.id ?? `${i + 1}`,
-              type: n.type === 'help' || n.type === 'success' ? n.type : 'info',
-              title: String(n.title ?? ''),
-              text: String(n.text ?? ''),
-              time: String(n.time ?? ''),
-              unread: n.unread !== false
-            }))
-          : [];
+      function resolveScope(rows, user) {
+        const uname = lowerText(user?.username || '');
+        const ids = new Set([
+          lowerText(user?.name),
+          uname,
+          uname.split('@')[0].replace(/[._-]/g, ' ')
+        ].filter(Boolean));
+        const matches = value => {
+          const v = lowerText(value);
+          if (!v) return false;
+          if (ids.has(v)) return true;
+          return [...ids].some(x => x && x.length > 4 && (v.includes(x) || x.includes(v)));
+        };
+        const self = rows.find(r => matches(r.employee) || ids.has(r.email));
+        let role = 'Representative';
+        if (rows.some(r => matches(r.srManager))) role = 'SR Manager';
+        else if (rows.some(r => matches(r.manager))) role = 'Manager';
+        else if (rows.some(r => matches(r.supervisor))) role = 'Supervisor';
+        else if (rows.some(r => matches(r.goldStar))) role = 'Gold Star';
+        const scoped = rows.filter(r => {
+          if (role === 'SR Manager') return matches(r.srManager) || matches(r.manager) || matches(r.supervisor) || matches(r.goldStar) || matches(r.employee);
+          if (role === 'Manager') return matches(r.manager) || matches(r.supervisor) || matches(r.goldStar) || matches(r.employee);
+          if (role === 'Supervisor') return matches(r.supervisor) || matches(r.goldStar) || matches(r.employee);
+          if (role === 'Gold Star') return matches(r.goldStar) || matches(r.employee);
+          return matches(r.employee) || ids.has(r.email);
+        });
+        return {
+          role,
+          displayName: self?.employee || user?.name || user?.username || '',
+          rows: scoped,
+          reps: new Set(scoped.map(r => lowerText(r.employee)).filter(Boolean))
+        };
       }
 
-      async function fetchWorkspaceData() {
-        if (window.MANAGER_CONSOLE_DATA && typeof window.MANAGER_CONSOLE_DATA === 'object') {
-          return window.MANAGER_CONSOLE_DATA;
+      function findEmployee(scope, name) {
+        const target = lowerText(name);
+        return (scope?.rows || []).find(r => lowerText(r.employee) === target) || null;
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT accounts and notes (Dataverse locations from the ACT app)
+      // -----------------------------------------------------------------------
+      const MV_FIELDS_AM = 'cr714_accountnum,cr714_accountname,cr714_rep,cr714_action,cr714_actionmessage,cr714_address,cr714_emaillatest,cr714_emailmost,cr714_followup,cr714_managernotes,cr714_namelatest,cr714_namemost,cr714_phone,cr714_importantaccountinformation,cr714_accountmanagementnotes';
+      const MV_FIELDS_CAD = 'cr714_accountnum,cr714_action,cr714_actionmessage,cr714_billingaddress,cr714_company,cr714_emaillatest,cr714_emailmost,cr714_managernotes,cr714_namelatest,cr714_namemost,cr714_primaryphone,cr714_qbnotes,cr714_retentionrep,cr714_followup';
+      const MV_FIELDS_PROS = 'cr714_accountnum,cr714_accountrep,cr714_acctname,cr714_action,cr714_actionmessage,cr714_email_latest,cr714_importantaccountinfo,cr714_managernotes,cr714_namelatest,cr714_phone,cr714_prospectingnotes,cr714_repassigned,cr714_followup,cr714_address,cr714_intro,modifiedon,statecode';
+      const MV_FIELDS_LB = 'cr714_accountname,cr714_accountnum,cr714_accountrep,cr714_action,cr714_actionmessage,cr714_address,cr714_assignedrep,cr714_emaillatest,cr714_emailmost,cr714_namelatest,cr714_namemost,cr714_phone,cr714_notesfr,cr714_intro,cr714_managernotes,cr714_followup';
+      const MV_FIELDS_LEAD = 'cr714_leads_2id,modifiedon,statecode,cr714_accountnum,cr714_accountname,cr714_address,cr714_assignedrep,cr714_emailmost,cr714_leadnotes,cr714_namemost,cr714_phone,cr714_quote,cr714_largeopp,cr714_action,cr714_actionmessage,cr714_followup';
+      const FACT_FIELDS = [ACT_CONFIG.fields.activityId, ACT_CONFIG.fields.accountNumber, ACT_CONFIG.fields.activityDate, ACT_CONFIG.fields.activityType, ACT_CONFIG.fields.action, ACT_CONFIG.fields.actionMessage, ACT_CONFIG.fields.note, ACT_CONFIG.fields.managerNote, ACT_CONFIG.fields.rep, ACT_CONFIG.fields.accountRep].join(',');
+
+      function pickField(row, ...keys) {
+        for (const key of keys) {
+          const value = cleanText(row[key]);
+          if (value) return value;
         }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12000);
+        return '';
+      }
+
+      function normalizeAccountRow(row, source) {
+        const accountNumber = pickField(row, 'cr714_accountnum');
+        if (!accountNumber) return null;
+        const accountName = pickField(row, 'cr714_accountname', 'cr714_company', 'cr714_acctname') || 'Unnamed account';
+        const rep = pickField(row, 'cr714_rep', 'cr714_repassigned', 'cr714_assignedrep', 'cr714_retentionrep');
+        const action = pickField(row, 'cr714_action') || 'No Action';
+        const actionMessage = pickField(row, 'cr714_actionmessage');
+        const note = pickField(row, 'cr714_accountmanagementnotes', 'cr714_prospectingnotes', 'cr714_notesfr', 'cr714_leadnotes', 'cr714_qbnotes');
+        const address = pickField(row, 'cr714_address', 'cr714_billingaddress');
+        const lastRaw = pickField(row, 'cr714_followup', 'modifiedon');
+        const lastDate = lastRaw ? new Date(lastRaw) : null;
+        return {
+          accountNumber,
+          accountName,
+          rep,
+          action,
+          actionMessage,
+          note,
+          address,
+          lastDate: lastDate && !isNaN(lastDate.getTime()) ? lastDate : null,
+          source,
+          raw: row
+        };
+      }
+
+      function buildAccounts(items) {
+        const priority = { AM: 0, Cadence: 1, Prospecting: 2, LB: 3, Leads: 4 };
+        const map = new Map();
+        [...items].sort((a, b) => (priority[a.source] ?? 9) - (priority[b.source] ?? 9)).forEach(item => {
+          const current = map.get(item.accountNumber);
+          if (!current) {
+            map.set(item.accountNumber, { ...item });
+            return;
+          }
+          if (current.accountName === 'Unnamed account' && item.accountName) current.accountName = item.accountName;
+          if (!current.rep && item.rep) current.rep = item.rep;
+          if ((!current.action || current.action === 'No Action') && item.action && item.action !== 'No Action') current.action = item.action;
+          if (!current.note && item.note) current.note = item.note;
+          if (!current.actionMessage && item.actionMessage) current.actionMessage = item.actionMessage;
+          if (!current.address && item.address) current.address = item.address;
+          if (item.lastDate && (!current.lastDate || item.lastDate > current.lastDate)) current.lastDate = item.lastDate;
+        });
+        return [...map.values()].map(item => {
+          const helpText = `${item.note} ${item.actionMessage} ${item.action}`;
+          const lastIso = item.lastDate ? item.lastDate.toISOString() : '';
+          return {
+            id: item.accountNumber,
+            company: item.accountName,
+            rep: item.rep || 'Unassigned',
+            action: item.action || 'No Action',
+            status: 'active',
+            lastActivity: lastIso,
+            notesCount: 0,
+            helpFlag: /help/i.test(helpText),
+            staleFlag: item.lastDate ? (Date.now() - item.lastDate.getTime()) > ACT_CONFIG.staleDays * 86400000 : false,
+            meta: ['Customer record', item.address, item.source].filter(Boolean).join(' · '),
+            actLink: `${ACT_CONFIG.actUrl}#account=${encodeURIComponent(item.accountNumber)}`
+          };
+        }).sort((a, b) => new Date(b.lastActivity || 0) - new Date(a.lastActivity || 0));
+      }
+
+      async function loadActAccounts(reps) {
+        const safeReps = [...new Set([...(reps || [])].map(r => cleanText(r)).filter(Boolean))];
+        const entity = ACT_CONFIG.entities;
+        const queries = [];
+        const add = (path, mapper) => queries.push(dvAll(path).then(rows => rows.map(mapper).filter(Boolean)).catch(() => []));
+        if (safeReps.length) {
+          for (const rep of safeReps) {
+            const q = rep.replace(/'/g, "''");
+            const filter = body => encodeURIComponent(body);
+            add(`${entity.masonvilleAM}?$select=${MV_FIELDS_AM}&$filter=${filter(`cr714_accountnum ne null and cr714_rep eq '${q}' and statecode eq 0`)}`, row => normalizeAccountRow(row, 'AM'));
+            add(`${entity.masonvilleCadence}?$select=${MV_FIELDS_CAD}&$filter=${filter(`cr714_accountnum ne null and cr714_retentionrep eq '${q}' and statecode eq 0`)}`, row => normalizeAccountRow(row, 'Cadence'));
+            add(`${entity.masonvilleProspecting}?$select=${MV_FIELDS_PROS}&$filter=${filter(`cr714_accountnum ne null and cr714_repassigned eq '${q}' and statecode eq 0`)}`, row => normalizeAccountRow(row, 'Prospecting'));
+            add(`${entity.masonvilleLB}?$select=${MV_FIELDS_LB}&$filter=${filter(`cr714_accountnum ne null and cr714_assignedrep eq '${q}' and statecode eq 0`)}`, row => normalizeAccountRow(row, 'LB'));
+            add(`${entity.masonvilleLeads}?$select=${MV_FIELDS_LEAD}&$filter=${filter(`cr714_accountnum ne null and cr714_assignedrep eq '${q}' and statecode eq 0`)}`, row => normalizeAccountRow(row, 'Leads'));
+          }
+        } else {
+          add(`${entity.masonvilleAM}?$select=${MV_FIELDS_AM}&$filter=${encodeURIComponent('cr714_accountnum ne null and statecode eq 0')}&$top=500`, row => normalizeAccountRow(row, 'AM'));
+          add(`${entity.masonvilleCadence}?$select=${MV_FIELDS_CAD}&$filter=${encodeURIComponent('cr714_accountnum ne null and statecode eq 0')}&$top=500`, row => normalizeAccountRow(row, 'Cadence'));
+          add(`${entity.masonvilleProspecting}?$select=${MV_FIELDS_PROS}&$filter=${encodeURIComponent('cr714_accountnum ne null and statecode eq 0')}&$top=500`, row => normalizeAccountRow(row, 'Prospecting'));
+          add(`${entity.masonvilleLB}?$select=${MV_FIELDS_LB}&$filter=${encodeURIComponent('cr714_accountnum ne null and statecode eq 0')}&$top=500`, row => normalizeAccountRow(row, 'LB'));
+          add(`${entity.masonvilleLeads}?$select=${MV_FIELDS_LEAD}&$filter=${encodeURIComponent('cr714_accountnum ne null and statecode eq 0')}&$top=500`, row => normalizeAccountRow(row, 'Leads'));
+        }
+        const results = await Promise.all(queries);
+        return buildAccounts(results.flat());
+      }
+
+      function normalizeActivity(row) {
+        return {
+          id: cleanText(row[ACT_CONFIG.fields.activityId]),
+          etag: row['@odata.etag'] || '',
+          accountNumber: cleanText(row[ACT_CONFIG.fields.accountNumber]),
+          date: cleanText(row[ACT_CONFIG.fields.activityDate]),
+          type: cleanText(row[ACT_CONFIG.fields.activityType]),
+          action: cleanText(row[ACT_CONFIG.fields.action]),
+          actionMessage: cleanText(row[ACT_CONFIG.fields.actionMessage]),
+          note: cleanText(row[ACT_CONFIG.fields.note]),
+          managerNote: cleanText(row[ACT_CONFIG.fields.managerNote]),
+          rep: cleanText(row[ACT_CONFIG.fields.rep] || row[ACT_CONFIG.fields.accountRep])
+        };
+      }
+
+      async function loadAccountActivities(accountNumber) {
+        const q = String(accountNumber).replace(/'/g, "''");
+        const filter = encodeURIComponent(`${ACT_CONFIG.fields.accountNumber} eq '${q}'`);
+        const path = `${ACT_CONFIG.entities.activity}?$select=${FACT_FIELDS}&$filter=${filter}&$orderby=${encodeURIComponent(`${ACT_CONFIG.fields.activityDate} desc`)}&$top=200`;
+        return dvAll(path);
+      }
+
+      function activitiesToNotes(activities) {
+        const notes = [];
+        activities.forEach(activity => {
+          const help = /help/i.test(`${activity.type} ${activity.action} ${activity.note} ${activity.actionMessage}`);
+          const repAuthor = activity.rep ? `${activity.rep} (Rep)` : 'ACT note';
+          if (activity.note) {
+            notes.push({ id: activity.id, author: repAuthor, date: activity.date, type: help ? 'help-request' : 'note', text: activity.note, actions: [] });
+          }
+          if (activity.actionMessage && !activity.note) {
+            notes.push({ id: `${activity.id}-msg`, author: repAuthor, date: activity.date, type: help ? 'help-request' : 'note', text: activity.actionMessage, actions: [] });
+          }
+          if (activity.managerNote) {
+            notes.push({ id: `${activity.id}-manager`, author: managerAuthorLabel(), date: activity.date, type: 'manager-note', text: activity.managerNote, actions: [] });
+          }
+        });
+        return notes.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+      }
+
+      async function loadAccountDetail(accountNumber, { force = false } = {}) {
+        if (!accountNumber) return;
+        const acc = state.accounts.find(a => a.id === accountNumber);
+        if (!acc) return;
+        if (!force && state.activities[accountNumber]) {
+          state.notes[accountNumber] = activitiesToNotes(state.activities[accountNumber]);
+          acc.notesCount = state.notes[accountNumber].length;
+          return;
+        }
+        activityLoading.hidden = false;
+        activityList.style.opacity = '0.35';
         try {
-          const response = await fetch(DATA_URL, {
-            credentials: 'same-origin',
-            headers: { accept: 'application/json' },
-            signal: controller.signal
-          });
-          if (!response.ok) throw new Error(`Data request failed with status ${response.status}`);
-          return await response.json();
+          const rows = (await loadAccountActivities(accountNumber)).map(normalizeActivity);
+          state.activities[accountNumber] = rows;
+          state.notes[accountNumber] = activitiesToNotes(rows);
+          acc.notesCount = state.notes[accountNumber].length;
+          const latest = rows.reduce((max, r) => (!max || (r.date && r.date > max)) ? r.date : max, acc.lastActivity || '');
+          if (latest) acc.lastActivity = latest;
+          if (rows.some(r => /help/i.test(`${r.type} ${r.action} ${r.note} ${r.actionMessage}`))) acc.helpFlag = true;
+          if (state.selectedId === accountNumber) renderAccountView();
+          renderAccountList();
+        } catch (error) {
+          toast('Could not load activity: ' + (error?.message || 'Try again.'), 'error');
         } finally {
-          clearTimeout(timer);
+          activityLoading.hidden = true;
+          activityList.style.opacity = '1';
         }
+      }
+
+      // -----------------------------------------------------------------------
+      // ACT notifications for the signed-in manager
+      // -----------------------------------------------------------------------
+      const ACT_NOTIFY = Object.freeze({
+        STATUS_UNREAD: 100000000,
+        STATUS_READ: 100000001,
+        STATUS_DISMISSED: 100000002,
+        TYPE_HELP_CREATED: 100000000,
+        TYPE_HELP_RESPONDED: 100000001,
+        TYPE_HELP_RESOLVED: 100000002,
+        TYPE_MANAGER_NOTE: 100000003,
+        ROLE_REP: 100000000,
+        PRIORITY_NORMAL: 100000000,
+        SOURCE_MANAGER_CONSOLE: 100000001,
+        THREAD_OPEN: 100000000,
+        THREAD_RESPONDED: 100000001,
+        THREAD_CLOSED: 100000002
+      });
+
+      async function loadActNotifications(user) {
+        if (!user?.username) { state.notifications = []; return; }
+        const email = String(user.username).toLowerCase().replace(/'/g, "''");
+        const now = new Date().toISOString();
+        const filter = `cr714_recipientemail eq '${email}' and cr714_status eq ${ACT_NOTIFY.STATUS_UNREAD} and (cr714_expireson eq null or cr714_expireson gt ${now})`;
+        const select = 'cr714_actnotificationid,cr714_type,cr714_title,cr714_message,cr714_accountnumber,cr714_managerresponse,cr714_transcript,createdon';
+        const rows = await dvAll(`${ACT_CONFIG.entities.notifications}?$select=${select}&$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent('createdon desc')}&$top=20`).catch(() => []);
+        state.notifications = rows.map(row => ({
+          id: row.cr714_actnotificationid,
+          accountId: row.cr714_accountnumber || '',
+          type: [ACT_NOTIFY.TYPE_HELP_CREATED, ACT_NOTIFY.TYPE_HELP_RESPONDED, ACT_NOTIFY.TYPE_HELP_RESOLVED].includes(Number(row.cr714_type)) ? 'help' : 'info',
+          title: row.cr714_title || 'ACT update',
+          text: row.cr714_managerresponse || row.cr714_message || '',
+          time: row.createdon ? new Date(row.createdon).toLocaleString() : '',
+          unread: true
+        }));
       }
 
       async function loadLiveData() {
         try {
-          const raw = await fetchWorkspaceData();
-          applyWorkspaceData(raw);
           state.loadError = '';
-          restoreSavedWork();
+          syncState.textContent = 'Signing in…';
+          syncState.classList.remove('online');
+          const user = await getActAccount();
+          state.managerName = user?.name || user?.username || '';
+          const userBtn = $('userBtn');
+          if (userBtn) userBtn.innerHTML = `<span class="avatar"><i class="fas fa-user"></i></span><span>${esc(user?.name || 'Signed in')}</span>`;
+          syncState.textContent = 'Loading ACT…';
+          const rosterRows = (await dvAll(`${ACT_CONFIG.entities.employees}?$orderby=${encodeURIComponent('cr714_employeename asc')}`))
+            .map(normalizeEmployee)
+            .filter(row => row.employee && row.active);
+          const scope = resolveScope(rosterRows, user);
+          state.rosterRows = rosterRows;
+          state.scope = scope;
+          const accounts = await loadActAccounts([...scope.reps]);
+          state.accounts = accounts;
+          state.notes = {};
+          state.activities = {};
+          state.reps = [...new Set(accounts.map(a => a.rep).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+          if (state.selectedId && !state.accounts.some(a => a.id === state.selectedId)) state.selectedId = null;
+          await loadActNotifications(user);
+          if (state.selectedId) {
+            const selected = state.accounts.find(a => a.id === state.selectedId);
+            if (selected) {
+              try {
+                const rows = (await loadAccountActivities(selected.id)).map(normalizeActivity);
+                state.activities[selected.id] = rows;
+                state.notes[selected.id] = activitiesToNotes(rows);
+                selected.notesCount = state.notes[selected.id].length;
+              } catch (err) { /* detail loads on next selection */ }
+            }
+          }
+          syncState.textContent = 'Synced';
+          syncState.classList.add('online');
           return true;
         } catch (err) {
-          state.loadError = 'Could not load account data. Check the data source, then press Refresh.';
+          state.loadError = 'Could not load ACT data. ' + (err?.message || 'Check sign-in, then press Refresh.');
           if (!state.accounts.length) {
             state.notes = {};
+            state.activities = {};
             state.reps = [];
             state.notifications = [];
           }
@@ -2279,10 +2562,26 @@
           `;
           item.setAttribute('role', 'button');
           item.tabIndex = 0;
-          const activate = () => {
+          const activate = async () => {
+            if (!n.unread) return;
             n.unread = false;
             item.classList.remove('unread');
             updateNotificationBadge();
+            if (n.id) {
+              try {
+                await dv.patch(`${ACT_CONFIG.entities.notifications}(${n.id})`, {
+                  cr714_status: ACT_NOTIFY.STATUS_READ,
+                  cr714_readon: new Date().toISOString()
+                });
+              } catch (error) {
+                n.unread = true;
+                item.classList.add('unread');
+                updateNotificationBadge();
+                toast('Could not mark read: ' + (error?.message || 'Try again.'), 'error');
+                return;
+              }
+            }
+            if (n.accountId && state.accounts.some(a => a.id === n.accountId)) selectAccount(n.accountId);
             toast('Notification marked read', 'info');
           };
           item.addEventListener('click', activate);
@@ -2321,12 +2620,96 @@
           if (selectedItem) selectedItem.focus({ preventScroll: true });
         }
         syncUrl();
+        loadAccountDetail(id);
         toast(`Opened ${state.accounts.find(a => a.id === id)?.company || id}`, 'info');
       }
 
       // -----------------------------------------------------------------------
-      // Manager form submit: POST the note to ACT, then update the view.
+      // Save the note or issue response to the real ACT Dataverse rows.
       // -----------------------------------------------------------------------
+      async function createRepNotification({ account, activity, user, message, type, title, rep, threadId }) {
+        if (!rep?.email) throw new Error(`No cr714_primaryemail was found for ${account.rep || 'the assigned representative'}.`);
+        const now = new Date().toISOString();
+        const actor = user?.name || user?.username || 'Manager';
+        const tid = threadId || (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+        const payload = {
+          cr714_name: `${title}`,
+          cr714_type: type,
+          cr714_title: title,
+          cr714_message: message,
+          cr714_accountnumber: account.id,
+          cr714_actactivityid: activity.id,
+          cr714_senderemail: String(user?.username || '').toLowerCase(),
+          cr714_sendername: actor,
+          cr714_recipientemail: rep.email.toLowerCase(),
+          cr714_recipientname: rep.employee || account.rep,
+          cr714_recipientrole: ACT_NOTIFY.ROLE_REP,
+          cr714_status: ACT_NOTIFY.STATUS_UNREAD,
+          cr714_actionroute: `#account=${encodeURIComponent(account.id)}`,
+          cr714_correlationid: `${tid}:${type === ACT_NOTIFY.TYPE_MANAGER_NOTE ? 'note' : 'issue'}`,
+          cr714_payloadversion: 1,
+          cr714_priority: ACT_NOTIFY.PRIORITY_NORMAL,
+          cr714_sourceapp: ACT_NOTIFY.SOURCE_MANAGER_CONSOLE,
+          cr714_expireson: new Date(Date.now() + 30 * 864e5).toISOString(),
+          cr714_threadid: tid,
+          cr714_threadstatus: type === ACT_NOTIFY.TYPE_MANAGER_NOTE ? ACT_NOTIFY.THREAD_OPEN : (type === ACT_NOTIFY.TYPE_HELP_RESOLVED ? ACT_NOTIFY.THREAD_CLOSED : ACT_NOTIFY.THREAD_RESPONDED),
+          cr714_openedon: now,
+          cr714_lastresponseon: now,
+          cr714_managerresponse: message,
+          cr714_transcript: `[${now}] ${actor}: ${message}`
+        };
+        if (type === ACT_NOTIFY.TYPE_HELP_RESOLVED) payload.cr714_closedon = now;
+        const created = await dv.post(ACT_CONFIG.entities.notifications, payload);
+        return { ...payload, cr714_actnotificationid: created?.cr714_actnotificationid || '', raw: created };
+      }
+
+      async function findCurrentIssue(accountNumber, activityId) {
+        const acc = String(accountNumber).replace(/'/g, "''");
+        const act = String(activityId).replace(/'/g, "''");
+        const filter = `cr714_accountnumber eq '${acc}' and cr714_actactivityid eq '${act}' and cr714_threadstatus ne ${ACT_NOTIFY.THREAD_CLOSED}`;
+        const rows = await dvAll(`${ACT_CONFIG.entities.notifications}?$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent('cr714_lastresponseon desc')}&$top=1`);
+        const issue = rows[0];
+        if (!issue) return null;
+        const last = new Date(issue.cr714_lastresponseon || issue.createdon || 0).getTime();
+        return (Date.now() - last) < 24 * 60 * 60 * 1000 ? issue : null;
+      }
+
+      async function upsertIssueResponse({ account, activity, user, message, close, rep }) {
+        if (!rep?.email) throw new Error(`No cr714_primaryemail was found for ${account.rep || 'the assigned representative'}.`);
+        const actor = user?.name || user?.username || 'Manager';
+        const now = new Date().toISOString();
+        const type = close ? ACT_NOTIFY.TYPE_HELP_RESOLVED : ACT_NOTIFY.TYPE_HELP_RESPONDED;
+        const title = close ? `Issue closed for ${account.id}` : `Manager responded for ${account.id}`;
+        let issue = await findCurrentIssue(account.id, activity.id);
+        if (issue) {
+          const id = issue.cr714_actnotificationid;
+          const transcript = issue.cr714_transcript ? `${issue.cr714_transcript}\n[${now}] ${actor}: ${message}` : `[${now}] ${actor}: ${message}`;
+          await dv.patch(`${ACT_CONFIG.entities.notifications}(${id})`, {
+            cr714_type: type,
+            cr714_title: title,
+            cr714_message: message,
+            cr714_managerresponse: message,
+            cr714_transcript: transcript,
+            cr714_threadstatus: close ? ACT_NOTIFY.THREAD_CLOSED : ACT_NOTIFY.THREAD_RESPONDED,
+            cr714_lastresponseon: now,
+            cr714_status: ACT_NOTIFY.STATUS_UNREAD,
+            cr714_recipientemail: rep.email.toLowerCase(),
+            cr714_recipientname: rep.employee || account.rep,
+            ...(close ? { cr714_closedon: now } : {})
+          }, issue['@odata.etag'] || '*');
+          issue = { ...issue, cr714_title: title, cr714_message: message, cr714_managerresponse: message, cr714_transcript: transcript };
+        } else {
+          issue = await createRepNotification({ account, activity, user, message, type, title, rep });
+        }
+        if (close) {
+          const current = String(activity.managerNote || '').trim();
+          const block = `[Manager Intervention]\nClosed: ${now}\nManager: ${actor}\nAccount: ${account.id}\nIssue: ${title}\nResolution: ${message}\nThread: ${issue.cr714_threadid || issue.cr714_correlationid || ''}`;
+          const value = current ? `${block}\n\n${current}` : block;
+          await dv.patch(`${ACT_CONFIG.entities.activity}(${activity.id})`, { [ACT_CONFIG.fields.managerNote]: value }, activity.etag || '*');
+          activity.managerNote = value;
+        }
+      }
+
       let saving = false;
       $('managerForm').addEventListener('submit', async e => {
         e.preventDefault();
@@ -2346,78 +2729,68 @@
           return;
         }
         saving = true;
-        $('saveBtn').disabled = true;
+        const saveBtn = $('saveBtn');
+        const originalBtnHtml = saveBtn.innerHTML;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
         formStatus.className = 'form-status processing';
-        formStatus.textContent = 'Saving note to ACT…';
-        const localNote = {
-          id: `note-${acc.id}-${Date.now()}`,
-          author: managerAuthorLabel(),
-          date: new Date().toISOString(),
-          type: type === 'note' ? 'manager-note' : type === 'resolved' ? 'resolved' : 'help-response',
-          text: message,
-          actions: type === 'resolved' ? ['Resolved'] : []
-        };
-        let ok = false;
-        let savedNote = null;
+        formStatus.textContent = type === 'resolved' ? 'Closing issue and recording Manager Intervention…' : type === 'help-response' ? 'Updating the issue thread…' : 'Saving note to ACT…';
+        let statusText = '';
         try {
-          const res = await fetch(SAVE_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              accountId: acc.id,
-              company: acc.company,
-              rep: acc.rep,
-              type: localNote.type,
-              message,
-              notifyRep: notify,
-              note: localNote
-            })
-          });
-          if (res.ok) {
-            ok = true;
-            try {
-              const data = await res.json();
-              if (data && data.note && typeof data.note === 'object') savedNote = normalizeLiveNote(data.note, acc.id);
-            } catch (err) {
-              // No JSON body; the saved note stays as built above.
+          if (!state.activities[acc.id]) await loadAccountDetail(acc.id, { force: true });
+          const activities = state.activities[acc.id] || [];
+          const target = activities.find(a => a.id);
+          if (!target) throw new Error('This account has no ACT activity row to update.');
+          const user = await getActAccount();
+          if (type === 'note') {
+            if (notify) {
+              const rep = findEmployee(state.scope, acc.rep);
+              await createRepNotification({ account: acc, activity: target, user, message, type: ACT_NOTIFY.TYPE_MANAGER_NOTE, title: `Manager note for ${acc.id}`, rep });
             }
+            await dv.patch(`${ACT_CONFIG.entities.activity}(${target.id})`, { [ACT_CONFIG.fields.managerNote]: message }, target.etag || '*');
+            target.managerNote = message;
+            statusText = notify ? 'Note saved and rep notified.' : 'Note saved.';
+          } else {
+            const rep = findEmployee(state.scope, acc.rep);
+            await upsertIssueResponse({ account: acc, activity: target, user, message, close: type === 'resolved', rep });
+            statusText = type === 'resolved' ? 'Issue closed and Manager Intervention recorded.' : 'Issue updated successfully.';
           }
-        } catch (err) {
-          ok = false;
-        }
-        if (!ok) {
-          saving = false;
-          $('saveBtn').disabled = false;
+          const rows = (await loadAccountActivities(acc.id)).map(normalizeActivity);
+          state.activities[acc.id] = rows;
+          state.notes[acc.id] = activitiesToNotes(rows);
+          acc.notesCount = state.notes[acc.id].length;
+          if (type === 'resolved') {
+            acc.action = 'Resolved';
+            acc.helpFlag = false;
+          } else if (type === 'help-response') {
+            acc.helpFlag = false;
+            acc.action = 'Manager note';
+          }
+          renderAccountList();
+          renderAccountView();
+          formStatus.className = 'form-status success';
+          formStatus.textContent = statusText;
+          if (type === 'resolved') {
+            toast('Issue closed. The resolution was moved to the ACT fact row as a Manager Intervention.', 'success');
+          } else if (type === 'help-response') {
+            toast('Issue updated. The same issue row was updated within the 24-hour window.', 'success');
+          } else {
+            toast(statusText, 'success');
+          }
+          if (type !== 'resolved') $('managerMessage').value = '';
+          setTimeout(() => {
+            formStatus.className = 'form-status';
+            formStatus.textContent = '';
+          }, 4000);
+        } catch (error) {
           formStatus.className = 'form-status error';
-          formStatus.textContent = 'Could not save the note to ACT. Nothing was sent.';
-          toast('Could not save the note to ACT', 'error');
-          return;
+          formStatus.textContent = error?.message || 'Could not save to ACT.';
+          toast('Save failed: ' + (error?.message || 'Could not save to ACT.'), 'error');
+        } finally {
+          saving = false;
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
         }
-        // Append the saved note to this account's history
-        if (!state.notes[acc.id]) state.notes[acc.id] = [];
-        state.notes[acc.id].unshift(savedNote || localNote);
-        acc.notesCount = (acc.notesCount || 0) + 1;
-        if (type === 'resolved') {
-          acc.action = 'Resolved';
-          acc.helpFlag = false;
-        } else if (type === 'help-response') {
-          // responding to a help request clears the flag
-          acc.helpFlag = false;
-          acc.action = 'Manager note';
-        }
-        persistSavedWork();
-        renderAccountList();
-        renderAccountView();
-        saving = false;
-        $('saveBtn').disabled = false;
-        formStatus.className = 'form-status success';
-        formStatus.textContent = notify ? 'Note saved and rep notified.' : 'Note saved.';
-        toast(formStatus.textContent, 'success');
-        $('managerMessage').value = '';
-        setTimeout(() => {
-          formStatus.className = 'form-status';
-          formStatus.textContent = '';
-        }, 4000);
       });
 
       // -----------------------------------------------------------------------
@@ -2579,9 +2952,23 @@
         }
       });
 
-      $('userBtn').addEventListener('click', () => {
-        toast('Sign-in with W.B. Mason account', 'info');
-        // In the real console this invokes MSAL. We mirror the intent.
+      $('userBtn').addEventListener('click', async () => {
+        try {
+          const user = await getActAccount();
+          state.managerName = user?.name || user?.username || state.managerName;
+          toast(`Signed in as ${user?.name || user?.username || 'your account'}`, 'success');
+          if (!state.accounts.length) {
+            const ok = await loadLiveData();
+            repFilterOptions();
+            renderAccountList();
+            renderLeaderboard();
+            renderNotifications();
+            renderAccountView();
+            if (!ok) toast(state.loadError, 'error');
+          }
+        } catch (error) {
+          toast('Sign-in failed: ' + (error?.message || 'Try again.'), 'error');
+        }
       });
 
       // -----------------------------------------------------------------------
