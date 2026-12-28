@@ -8,6 +8,7 @@
     reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor, talkFilterRules
   } = RT;
   const isGitHubPages = /github\.io$/i.test(location.hostname || '');
+  const isLocalServer = location.protocol === 'file:' || /^(127\.0\.0\.1|localhost)$/i.test(location.hostname || '');
 
   function buildSeats() {
     el.seats.replaceChildren();
@@ -598,9 +599,24 @@
     });
     state.filterHubNotes = merged;
     state.filterHubExtraIds = [...extraIds];
-    const reportedMatchCount = Math.max(0, Number(page?.matchCount) || 0);
+    // The server matchCount counts every match in the whole feed, not just the
+    // pages in view. Add back the notes kept aside so the total never falls.
+    let totalMatches = Math.max(0, Number(page?.matchCount) || 0);
+    if (append && Array.isArray(state.filterHubExtraIds)) {
+      const asideIds = new Set(state.filterHubExtraIds.map(id => String(id)));
+      const inScope = hubNotesInScope(state.hubNotes, currentHubScope());
+      const aside = inScope.filter(note => note && asideIds.has(`hub:${note.id}`));
+      const asideMessages = typeof RT.hubTalkMessages === 'function' ? RT.hubTalkMessages(aside, currentHubScope()) : [];
+      const filters = typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : state.talkFilters;
+      const counted = asideMessages.filter(message =>
+        typeof RT.messageMatchesTalkFilters === 'function'
+          ? RT.messageMatchesTalkFilters(message, filters)
+          : true
+      ).length;
+      totalMatches += counted;
+    }
     const previousCount = Number(state.filterHubMatchCount) || 0;
-    state.filterHubMatchCount = append ? Math.max(previousCount, reportedMatchCount) : reportedMatchCount;
+    state.filterHubMatchCount = append ? Math.max(previousCount, totalMatches) : totalMatches;
     state.filterHubHasMore = Boolean(page?.hasMore);
     state.filterHubNextBefore = state.filterHubHasMore ? String(page?.nextBefore || '') : '';
     state.filterViewActive = true;
@@ -715,7 +731,10 @@
       state.filterHubNextBefore = '';
     }
     const filterFilters = filterActive && state.filterViewActive && typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : null;
-    const app = buildTalkApp(filterFilters ? filterViewHubNotes(filterFilters) : state.hubNotes, payload);
+    // Keep the pages already loaded for the current filters. A new note must not
+    // throw them away or restart the list from the top.
+    const loadedFilterNotes = filterFilters && Array.isArray(state.filterHubNotes) ? state.filterHubNotes.slice() : null;
+    const app = buildTalkApp(filterFilters ? (loadedFilterNotes || filterViewHubNotes(filterFilters)) : state.hubNotes, payload);
     const appChanged = state.app !== null && state.app.id !== app.id;
     state.app = app;
     state.tracker = trackerFor(app);
@@ -782,7 +801,7 @@
     const previousIds = new Set(previousMessages.map(message => message.id));
     const previousActiveId = previousMessages[state.activeIndex]?.id || '';
     const changedFeed = nextSignature !== state.feedSignature || appChanged || hubFeedChanged;
-    const newMessages = changedFeed && state.feedSignature && !appChanged
+    const newMessages = changedFeed && state.feedSignature && !appChanged && !loadedFilterNotes
       ? messages.filter(message => !previousIds.has(message.id) && !talkFilterRules.isRoutineWatcherNote(message))
       : [];
     const newHubMessages = changedFeed && state.feedSignature && !appChanged
@@ -798,11 +817,22 @@
         ...messages.map(message => message.id),
         ...currentScopedHubNotes.map(note => `hub:${note.id}`)
       ]);
-      state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id), ...newHubMessages].filter(id => knownIds.has(id)));
+      // With a filtered view on screen, leave the new-note badge alone. The list
+      // keeps its loaded pages and the poll only refreshes the counts.
+      if (!loadedFilterNotes) state.newIds = new Set([...state.newIds, ...newMessages.map(message => message.id), ...newHubMessages].filter(id => knownIds.has(id)));
+      // Refresh the filtered match count for newly arrived hub notes.
+      if (loadedFilterNotes && (newHubMessageIds.length > 0)) {
+        const filters = typeof RT.talkFilterState === 'function' ? RT.talkFilterState() : state.talkFilters;
+        const notesToCount = newHubMessageIds.map(id => currentScopedHubNotes.find(item => `hub:${item.id}` === id)).filter(Boolean);
+        const talkMessages = typeof RT.hubTalkMessages === 'function' ? RT.hubTalkMessages(notesToCount, currentHubScope()) : [];
+        const addedMatches = talkMessages.filter(message => typeof RT.messageMatchesTalkFilters === 'function' ? RT.messageMatchesTalkFilters(message, filters) : true).length;
+        if (addedMatches > 0) {
+          state.filterHubMatchCount = Math.max(0, Number(state.filterHubMatchCount) || 0) + addedMatches;
+        }
+      }
     }
     state.messages = messages;
     state.feedSignature = nextSignature;
-
     if (changedFeed) {
       if (appChanged) {
         state.override = null;
@@ -815,7 +845,7 @@
         if (activeIndexById >= 0) state.activeIndex = activeIndexById;
         else if (state.activeIndex >= messages.length) state.activeIndex = messages.length - 1;
         if (state.activeIndex >= 0 && !filterActive) state.visibleCount = Math.min(messages.length, Math.max(state.visibleCount + newMessages.length, state.activeIndex + 1));
-        if (newMessages.length || newHubMessages.length) {
+        if (!loadedFilterNotes && (newMessages.length || newHubMessages.length)) {
           const latest = newMessages.length ? (messages[0] || newMessages[newMessages.length - 1]) : null;
           const hubNote = !latest ? currentScopedHubNotes.find(note => `hub:${note.id}` === newHubMessages[newHubMessages.length - 1]) : null;
           const author = latest ? messageAuthor(latest) : (String(hubNote?.from || '').trim() || 'Chat');
@@ -871,18 +901,19 @@
   async function poll() {
     if (state.paused) return;
     const pollToken = ++state.pollSeq;
-    const isGitHubPages = /github\.io$/i.test(location.hostname || '');
     try {
       let payload;
-      if (isGitHubPages || !API_BASE) {
+      if (isGitHubPages) {
         // Published (GitHub Pages) copy: read the static snapshot directly.
         const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
         if (!pub.ok) throw new Error(`Server returned ${pub.status}`);
         payload = await pub.json();
       } else {
-        let response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
+        const response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
         if (response.ok) {
           payload = await response.json();
+        } else if (isLocalServer) {
+          throw new Error(`Server returned ${response.status}`);
         } else {
           const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
           if (!pub.ok) throw new Error(`Server returned ${response.status}`);
@@ -893,14 +924,18 @@
       setOffline(false);
       applyState(payload);
     } catch (error) {
-      // Last resort: try the published snapshot directly.
-      try {
-        const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (pub.ok) {
-          const payload = await pub.json();
-          if (pollToken === state.pollSeq) { setOffline(false); applyState(payload); }
-        } else if (pollToken === state.pollSeq) setOffline(true);
-      } catch { if (pollToken === state.pollSeq) setOffline(true); }
+      if (isLocalServer) {
+        if (pollToken === state.pollSeq) setOffline(true);
+      } else {
+        // Last resort: try the published snapshot directly.
+        try {
+          const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (pub.ok) {
+            const payload = await pub.json();
+            if (pollToken === state.pollSeq) { setOffline(false); applyState(payload); }
+          } else if (pollToken === state.pollSeq) setOffline(true);
+        } catch { if (pollToken === state.pollSeq) setOffline(true); }
+      }
     } finally {
       schedulePoll();
     }
