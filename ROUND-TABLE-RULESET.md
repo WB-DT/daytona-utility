@@ -1,0 +1,45 @@
+# Round-Table Reporting Ruleset
+
+This ruleset governs how reporting data is collected, updated, and displayed.
+The round-table app, the local server, and any assistant work must follow it.
+
+## 1. Scope
+- Every monitored project under `test-results/<app>/roundtable/` must have a
+  `tracker.json` file with current data.
+- A project is monitored when its folder exists under `test-results/`.
+
+## 2. Data completeness
+- Each working day that produces work must have an entry in `tracker.json`
+  `days` with a valid `YYYY-MM-DD` key.
+- Every entry must include: `work`, `bugFixes`, `aiIntegrations`, `checks`,
+  `hoursSaved`, `costSavings`, and `notes`.
+- `costSavings` must be greater than 0 whenever `work`, `bugFixes`, or
+  `aiIntegrations` is greater than 0. A day with work but zero cost savings is
+  incomplete and must be corrected.
+- `notes` must describe what was done that day in plain language.
+
+## 3. Update cadence
+- Tracker data must be updated at least once per working day.
+- "No cost savings since last week" is a failure: every project must show cost
+  savings for the most recent working week.
+- After any code or data change, re-run `node tools/check-roundtable.mjs` and
+  confirm it passes.
+
+## 4. Horizontal status bar (primary reporting surface)
+- The `#tracker-status` element is the primary horizontal status bar. It must
+  remain visible, full-width, and readable on mobile.
+- It must show the result of the last save or error in plain language.
+- Do not remove or hide this element.
+
+## 5. Reporting rules
+- Reporting bugs (wrong totals, missing days, zero savings) must be fixed
+  before any new feature work.
+- Duplicate sections in the page markup must be removed; each section id must
+  be unique.
+- The local and online (published) versions must stay in sync: commit and push
+  code changes, then run the publisher.
+
+## 6. Verification
+- Run `node tools/check-roundtable.mjs` (must pass).
+- Run `node tools/check-roundtable-publish.mjs` (must pass).
+- Run `node tools/check-roundtable-media-size.mjs` (must pass, under 20 MB).
