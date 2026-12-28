@@ -69,6 +69,7 @@ function writeSnapshot(snapshot) {
   writeFileSync(join(PUBLISH_DIR, 'meta.json'), JSON.stringify({ publishedAt: snapshot.fetchedAt, port: PORT }, null, 2) + '\n', 'utf8');
   // Copy screenshot files referenced by app feeds so online images stay in sync.
   mkdirSync(MEDIA_DIR, { recursive: true });
+  const referencedMedia = new Set();
   for (const app of (snapshot && snapshot.state && snapshot.state.apps) || []) {
     if (!app || !app.id) continue;
     for (const message of (app.feed || [])) {
@@ -84,7 +85,26 @@ function writeSnapshot(snapshot) {
         mkdirSync(dstDir, { recursive: true });
         const dstPath = join(dstDir, file);
         try { copyFileSync(srcPath, dstPath); } catch (e) {}
+        referencedMedia.add('roundtable-published/media/' + app.id + '/' + file);
       }
+    }
+  }
+
+  // Remove media files that are no longer referenced by any feed.
+  const allMedia = [];
+  collectMediaFiles(MEDIA_DIR, PUBLISH_DIR, allMedia);
+  for (const item of allMedia) {
+    if (referencedMedia.has(item.repoPath)) continue;
+    try { rmSync(item.path, { force: true }); } catch (e) {}
+  }
+  // Remove now-empty app folders.
+  if (existsSync(MEDIA_DIR)) {
+    for (const entry of readdirSync(MEDIA_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(MEDIA_DIR, entry.name);
+      try {
+        if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+      } catch (e) {}
     }
   }
 }
