@@ -3019,6 +3019,7 @@
 
       const ACTIVITY_MONTH_LIMIT = 60;
       const ACTIVITY_EMPTY_MONTH_LIMIT = 12;
+      const ACTIVITY_JUMP_AFTER_EMPTY = 3;
       const ACTIVITY_PAGE_TOP = 200;
 
       function activityMonthBucket(offset) {
@@ -3033,12 +3034,17 @@
         };
       }
 
-      function activityStartOffset(account) {
-        const d = account?.lastActivity ? new Date(account.lastActivity) : null;
-        if (!d || isNaN(d.getTime())) return 0;
+      function activityMonthOffset(date) {
+        const d = date instanceof Date ? date : new Date(date);
+        if (isNaN(d.getTime())) return -1;
         const now = new Date();
-        const diff = (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth());
-        return Math.max(0, Math.min(diff, ACTIVITY_MONTH_LIMIT - 1));
+        return (now.getFullYear() - d.getFullYear()) * 12 + (now.getMonth() - d.getMonth());
+      }
+
+      function activityStartOffset(account) {
+        if (!account?.lastActivity) return 0;
+        const diff = activityMonthOffset(account.lastActivity);
+        return diff < 0 ? 0 : Math.min(diff, ACTIVITY_MONTH_LIMIT - 1);
       }
 
       function activityQueryPath(accountNumber, extraFilter) {
@@ -3046,6 +3052,13 @@
         let filter = `${ACT_CONFIG.fields.accountNumber} eq '${q}'`;
         if (extraFilter) filter += ` and ${extraFilter}`;
         return `${ACT_CONFIG.entities.activity}?$select=${FACT_FIELDS}&$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent(`${ACT_CONFIG.fields.activityDate} desc`)}&$top=${ACTIVITY_PAGE_TOP}`;
+      }
+
+      function activityLatestDatePath(accountNumber) {
+        const q = String(accountNumber).replace(/'/g, "''");
+        const dateField = ACT_CONFIG.fields.activityDate;
+        const filter = `${ACT_CONFIG.fields.accountNumber} eq '${q}' and ${dateField} ne null`;
+        return `${ACT_CONFIG.entities.activity}?$select=${dateField}&$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent(`${dateField} desc`)}&$top=1`;
       }
 
       function parseHistoryEntries(raw) {
@@ -3233,7 +3246,7 @@
           state.activities[accountNumber] = [];
           state.notes[accountNumber] = [];
           acc.notesCount = 0;
-          progress = { nextOffset: activityStartOffset(acc), emptyStreak: 0, sawRows: false, undatedLoaded: false, complete: false, loading: true, token };
+          progress = { nextOffset: activityStartOffset(acc), emptyStreak: 0, sawRows: false, jumped: false, undatedLoaded: false, complete: false, loading: true, token };
           state.activityLoad = state.activityLoad || {};
           state.activityLoad[accountNumber] = progress;
         } else {
@@ -3244,7 +3257,7 @@
         const active = () => progress.token === activityLoadSeq && progress.token === token;
         if (state.selectedId === accountNumber) renderActivity(accountNumber);
         try {
-          while (progress.nextOffset < ACTIVITY_MONTH_LIMIT && (!progress.sawRows || progress.emptyStreak < ACTIVITY_EMPTY_MONTH_LIMIT)) {
+          while (progress.nextOffset < ACTIVITY_MONTH_LIMIT && progress.emptyStreak < ACTIVITY_EMPTY_MONTH_LIMIT) {
             if (!active()) return;
             const bucket = activityMonthBucket(progress.nextOffset);
             setActivityStreamStatus(accountNumber, `Loading ${bucket.label}…`);
@@ -3260,6 +3273,20 @@
               if (state.selectedId === accountNumber) renderActivity(accountNumber);
             } else {
               progress.emptyStreak++;
+            }
+            if (!progress.sawRows && !progress.jumped && progress.emptyStreak >= ACTIVITY_JUMP_AFTER_EMPTY) {
+              progress.jumped = true;
+              setActivityStreamStatus(accountNumber, 'Finding latest notes…');
+              const latest = await dvAll(activityLatestDatePath(accountNumber));
+              if (!active()) return;
+              const latestDate = latest[0]?.[ACT_CONFIG.fields.activityDate];
+              const latestOffset = latestDate ? activityMonthOffset(latestDate) : -1;
+              if (latestOffset >= 0) {
+                progress.nextOffset = Math.min(latestOffset, ACTIVITY_MONTH_LIMIT - 1);
+                progress.emptyStreak = 0;
+              } else {
+                progress.nextOffset = ACTIVITY_MONTH_LIMIT;
+              }
             }
           }
           if (!active()) return;
