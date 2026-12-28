@@ -59,7 +59,7 @@ function collectMediaFiles(dir, base, out) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) collectMediaFiles(full, base, out);
-    else if (entry.isFile()) out.push({ path: full, repoPath: 'roundtable-published/' + full.slice(base.length + 1).replace(String.fromCharCode(92), '/') });
+    else if (entry.isFile()) out.push({ path: full, repoPath: 'roundtable-published/' + full.slice(base.length + 1).split(String.fromCharCode(92)).join('/') });
   }
 }
 
@@ -94,7 +94,6 @@ function writeSnapshot(snapshot) {
     }
   }
 
-  // Remove media files that are no longer referenced by any feed.
   const allMedia = [];
   collectMediaFiles(MEDIA_DIR, PUBLISH_DIR, allMedia);
   for (const item of allMedia) {

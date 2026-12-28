@@ -76,6 +76,7 @@ const originTrim = args => originGit(args).trim();
 let server = null;
 let apiPort = 0;
 let stateCount = 0;
+let mediaScenario = 0;
 
 // Simulates another session: resets its clone to origin/main, commits files, pushes to main.
 function pushOther(message, files) {
@@ -159,7 +160,15 @@ try {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.url === '/api/state') return send({ count: stateCount, items: [{ id: 1 }] });
+    if (req.url === '/api/state') {
+      let apps = [];
+      if (mediaScenario === 1) {
+        apps = [{ id: 'demo', feed: [{ id: 'm1', screenshots: { before: { src: 'screenshots/exists.png' }, after: { src: 'screenshots/missing.png' } } }] }];
+      } else if (mediaScenario === 2) {
+        apps = [{ id: 'demo', feed: [{ id: 'm2', screenshots: { before: { src: 'screenshots/big.png' } } }] }];
+      }
+      return send({ count: stateCount, items: [{ id: 1 }], apps });
+    }
     if (req.url === '/api/team-hub') return send({ teams: [], messages: [] });
     if (req.url === '/api/health') return send({ ok: true });
     res.writeHead(404);
@@ -282,6 +291,28 @@ try {
   check('staged conflict: local main is unchanged', rev(work, 'HEAD') === snapshot4Tip, rev(work, 'HEAD'));
   check('staged conflict: staged change is kept', git(work, ['show', ':roundtable-published/state.json']) === '{"staged":true}\n');
   check('staged conflict: worktree keeps the new snapshot file', JSON.parse(readText(join(work, 'roundtable-published/state.json'))).count === 5);
+
+  // Case: cleanup of unreferenced media files + missing screenshot warning.
+  mkdirSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots'), { recursive: true });
+  writeFileSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots', 'exists.png'), 'img');
+  mkdirSync(join(work, 'roundtable-published', 'media', 'demo'), { recursive: true });
+  writeFileSync(join(work, 'roundtable-published', 'media', 'demo', 'stale.png'), 'stale');
+  mediaScenario = 1;
+  stateCount = 6;
+  run = await runPublisher();
+  check('media-cleanup: publisher exits 0', run.status === 0, run.stderr);
+  check('media-cleanup: warns on missing screenshot', run.stderr.includes('missing screenshot file'), run.stderr);
+  check('media-cleanup: referenced file is copied', existsSync(join(work, 'roundtable-published', 'media', 'demo', 'exists.png')));
+  check('media-cleanup: stale file is removed', !existsSync(join(work, 'roundtable-published', 'media', 'demo', 'stale.png')));
+
+  // Case: 20 MB size limit failure.
+  mkdirSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots'), { recursive: true });
+  writeFileSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots', 'big.png'), Buffer.alloc(21 * 1024 * 1024));
+  mediaScenario = 2;
+  stateCount = 7;
+  run = await runPublisher();
+  check('media-size: publisher exits non-zero', run.status !== 0, `status=${run.status}`);
+  check('media-size: logs exceeds limit', run.stderr.includes('exceeds limit') || run.stdout.includes('exceeds limit'), run.stderr + run.stdout);
   checkPublished('staged conflict', false);
 } catch (error) {
   check('check script ran without errors', false, error?.stack || String(error));
