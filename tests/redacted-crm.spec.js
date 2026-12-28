@@ -155,6 +155,35 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
   await expect(page.locator("#stat-total")).toHaveText("41");
   await expect(page.locator("#crm-quickviews .crm-qv")).toHaveCount(5);
 
+  // Closed off-canvas side panel is out of the Tab order; Tab reaches the header and quick views.
+  const closedSidebar = await page.evaluate(() => {
+    const side = document.getElementById("unified-sidebar");
+    return { active: side.classList.contains("active"), visibility: getComputedStyle(side).visibility };
+  });
+  expect(closedSidebar.active).toBe(false);
+  expect(closedSidebar.visibility).toBe("hidden");
+  const tabStops = [];
+  for (let i = 0; i < 18; i += 1) {
+    await page.keyboard.press("Tab");
+    tabStops.push(await page.evaluate(() => {
+      const el = document.activeElement;
+      const r = el.getBoundingClientRect();
+      return { id: el.id || "", cls: String(el.className || ""), tag: el.tagName, x: r.x, w: r.width };
+    }));
+  }
+  expect(tabStops.every(stop => stop.x < 1440), "Tab stops stay inside the visible workspace").toBe(true);
+  expect(tabStops.some(stop => stop.id === "crm-tools-btn"), "Tab reaches Tools").toBe(true);
+  expect(tabStops.filter(stop => /crm-qv/.test(stop.cls)).length, "Tab reaches all five quick views").toBe(5);
+  const openSidebarVisibility = await page.evaluate(() => {
+    const side = document.getElementById("unified-sidebar");
+    side.classList.add("active");
+    const visibility = getComputedStyle(side).visibility;
+    side.classList.remove("active");
+    return visibility;
+  });
+  expect(openSidebarVisibility, "open side panel stays visible").toBe("visible");
+  await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
+
   // Theme button lives in the top bar session area, not hidden in the Tools popover.
   const theme = page.locator("#theme-toggle-btn");
   await expect(theme).toBeVisible();
@@ -254,17 +283,98 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
   expect(layout.quickButton.radius, "quick view buttons have rounded corners").toBeGreaterThanOrEqual(4);
   expect(layout.quickButton.height, "quick view button height").toBeGreaterThanOrEqual(28);
   expect(layout.quickButton.pressed).toBe("true");
+
+  // Mouse layout keeps the compact 30px filter controls; only coarse touch pointers get 44px controls.
+  const mouseControls = await page.evaluate(() => {
+    const box = sel => { const n = document.querySelector(sel); const r = n.getBoundingClientRect(); return { w: r.width, h: r.height }; };
+    return {
+      coarse: matchMedia("(pointer: coarse)").matches,
+      quick: box("#crm-quickviews .crm-qv"),
+      sort: box("#sort-dropdown"),
+      action: box("#action-filter-container button"),
+      toggle: box("#crm-filter-toggle"),
+      reset: box("#filter-reset-toolbar-btn")
+    };
+  });
+  expect(mouseControls.coarse, "desktop mouse context is a fine pointer").toBe(false);
+  for (const name of ["quick", "sort", "action", "toggle", "reset"]) {
+    expect(mouseControls[name].h, `1440px mouse ${name} control stays 30px high`).toBe(30);
+  }
   expect(luminance(layout.quickButton.background), "quick view button light surface").toBeGreaterThan(0.8);
   expect(contrastRatio(layout.cardBorder, layout.cardBg), "light card border contrast").toBeGreaterThanOrEqual(2);
   expect(contrastRatio(layout.filterBorder, layout.cardBg), "light filter bar border contrast").toBeGreaterThanOrEqual(2);
   expect(contrastRatio(layout.cardBg, layout.lightBody), "light card and canvas separation").toBeGreaterThanOrEqual(1.15);
   expect(layout.tabsFit).toBe(true);
   expect(layout.overflow).toBeLessThanOrEqual(0);
+
+  // N-1: quick views, All filters and Reset Filters read as three different actions.
+  const actionKinds = await page.evaluate(() => {
+    const label = document.querySelector('.crm-qv-label');
+    const tabs = document.querySelector('#crm-quickviews .crm-qv-tabs');
+    const active = document.querySelector('.crm-qv.is-active');
+    const inactive = document.querySelector('.crm-qv:not(.is-active)');
+    const toggle = document.getElementById('crm-filter-toggle');
+    const reset = document.getElementById('filter-reset-toolbar-btn');
+    const css = node => getComputedStyle(node);
+    return {
+      labelText: label ? label.textContent.trim() : '',
+      labelDisplay: label ? css(label).display : 'none',
+      trackBg: css(tabs).backgroundColor,
+      activeBg: css(active).backgroundColor,
+      inactiveBg: css(inactive).backgroundColor,
+      toggleBorderStyle: css(toggle).borderTopStyle,
+      toggleIcon: getComputedStyle(toggle, '::before').content,
+      toggleChevron: getComputedStyle(toggle, '::after').content,
+      toggleControls: toggle.getAttribute('aria-controls'),
+      advancedId: document.querySelector('.crm-advanced-filters').id,
+      toggleTitle: toggle.getAttribute('title') || '',
+      viewTitles: Array.from(document.querySelectorAll('.crm-qv'), b => b.getAttribute('title') || ''),
+      resetBg: css(reset).backgroundColor,
+      resetTitle: reset.getAttribute('title') || ''
+    };
+  });
+  expect(actionKinds.labelText, 'quick views have a visible Views label').toBe('Views');
+  expect(actionKinds.labelDisplay).not.toBe('none');
+  expect(luminance(actionKinds.trackBg), 'quick view track is tinted').toBeLessThan(0.95);
+  expect(luminance(actionKinds.activeBg), 'active quick view is a raised white tab').toBeGreaterThan(0.9);
+  expect(actionKinds.activeBg).not.toBe(actionKinds.inactiveBg);
+  expect(actionKinds.toggleBorderStyle, 'All filters uses a dashed disclosure border').toBe('dashed');
+  expect(actionKinds.toggleIcon, 'All filters shows a funnel icon').not.toBe('none');
+  expect(actionKinds.toggleChevron, 'All filters shows a chevron').not.toBe('none');
+  expect(actionKinds.toggleControls, 'All filters names the panel it opens').toBe(actionKinds.advancedId);
+  expect(actionKinds.toggleControls).toBe('crm-advanced-filters');
+  expect(actionKinds.toggleTitle).toMatch(/more filters/i);
+  expect(actionKinds.viewTitles.every(title => /^View /.test(title)), 'each quick view explains its view').toBe(true);
+  expect(luminance(actionKinds.resetBg), 'Reset Filters has a red-tinted surface').toBeLessThan(0.97);
+  expect(actionKinds.resetTitle).toMatch(/Reset all filters/i);
   // Bottom workspace keeps the space freed by the tighter header.
   expect(layout.grid.y).toBeLessThanOrEqual(132);
   expect(layout.grid.h).toBeGreaterThanOrEqual(750);
   expect(luminance(layout.lightBody)).toBeGreaterThan(0.6);
   expect(luminance(layout.lightHeader)).toBeGreaterThan(0.6);
+
+  // Sort select expands to fit the selected option text, including the native arrow.
+  const compactSortWidth = await page.evaluate(() => document.getElementById("sort-dropdown").getBoundingClientRect().width);
+  await page.selectOption("#sort-dropdown", { label: "Note Date (Descending)" });
+  await page.waitForTimeout(200);
+  const longSort = await page.evaluate(() => {
+    const select = document.getElementById("sort-dropdown");
+    const style = getComputedStyle(select);
+    const canvas = document.createElement("canvas").getContext("2d");
+    canvas.font = style.font || [style.fontWeight, style.fontSize, style.fontFamily].join(" ");
+    const label = select.options[select.selectedIndex].text;
+    const textWidth = canvas.measureText(label).width;
+    const contentWidth = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return { label, width: select.getBoundingClientRect().width, textWidth, contentWidth, headerH: document.getElementById("header-panel").getBoundingClientRect().height, overflow: document.documentElement.scrollWidth - window.innerWidth };
+  });
+  expect(longSort.label).toBe("Note Date (Descending)");
+  expect(longSort.width).toBeGreaterThan(compactSortWidth);
+  expect(longSort.contentWidth - longSort.textWidth, "sort select leaves room for the label and arrow").toBeGreaterThanOrEqual(18);
+  expect(longSort.headerH).toBeLessThanOrEqual(108);
+  expect(longSort.overflow).toBeLessThanOrEqual(0);
+  await page.selectOption("#sort-dropdown", { label: "Company (A-Z)" });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => document.getElementById("sort-dropdown").getBoundingClientRect().width)).toBeLessThanOrEqual(compactSortWidth + 1);
 
   // Tools popover: click opens, Escape closes and returns focus, Enter focuses the first tool.
   const toolsButton = page.locator("#crm-tools-btn");
@@ -316,8 +426,20 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
   expect(openFilters.top).toBeLessThanOrEqual(openFilters.headerBottom + 12);
   expect(openFilters.left).toBeGreaterThanOrEqual(openFilters.headerLeft);
   expect(openFilters.right).toBeLessThanOrEqual(openFilters.headerRight);
+  // Escape closes All filters while focus stays on the toggle and returns focus there.
+  await page.locator("#crm-filter-toggle").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).not.toHaveClass(/crm-filters-open/);
+  await expect(page.locator("#crm-filter-toggle")).toHaveText("All filters");
+  await expect(page.locator(".crm-advanced-filters")).toBeHidden();
+  expect(await page.evaluate(() => document.activeElement.id)).toBe("crm-filter-toggle");
+  // Reopen and close with the button for the remaining checks.
+  await page.locator("#crm-filter-toggle").click();
+  await expect(page.locator(".crm-advanced-filters")).toBeVisible();
+  await expect(page.locator("#crm-filter-toggle")).toHaveAttribute("title", "Hide the extra filters");
   await page.locator("#crm-filter-toggle").click();
   await expect(page.locator("#crm-filter-toggle")).toHaveText("All filters");
+  await expect(page.locator("#crm-filter-toggle")).toHaveAttribute("title", "Open more filters: follow-up, notes and email");
   await expect(page.locator(".crm-advanced-filters")).toBeHidden();
 
   // Active quick view keeps the compact header: the legend stays on the filter row with Clear Filters visible.
@@ -465,6 +587,43 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
     expect(info.grid.y, `${item.width}px grid starts below header`).toBeGreaterThanOrEqual(info.header.bottom);
     if (item.tabsFit) expect(info.tabsFit, `${item.width}px quick view tabs fit without clipping`).toBe(true);
 
+    // Phone filter controls and workspace footer buttons meet the 44px tap target floor.
+    if (item.width <= 560) {
+      const tap = await page.evaluate(() => {
+        const size = el => {
+          const r = el.getBoundingClientRect();
+          return { name: el.id || (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 20), w: r.width, h: r.height };
+        };
+        const quick = Array.from(document.querySelectorAll("#crm-quickviews .crm-qv"), size);
+        const filters = ["#sort-dropdown", "#action-filter-container button", "#crm-filter-toggle", "#filter-reset-toolbar-btn"].map(sel => size(document.querySelector(sel)));
+        const footer = Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary"), size);
+        return [...quick, ...filters, ...footer];
+      });
+      for (const target of tap) {
+        expect(target.w, `${item.width}px tap target width: ${target.name}`).toBeGreaterThanOrEqual(44);
+        expect(target.h, `${item.width}px tap target height: ${target.name}`).toBeGreaterThanOrEqual(44);
+      }
+    }
+
+    // Wider desktop mouse windows keep the compact 30px filter controls.
+    if (item.width > 900) {
+      const mouse = await page.evaluate(() => {
+        const h = sel => document.querySelector(sel).getBoundingClientRect().height;
+        return {
+          coarse: matchMedia("(pointer: coarse)").matches,
+          quick: h("#crm-quickviews .crm-qv"),
+          sort: h("#sort-dropdown"),
+          action: h("#action-filter-container button"),
+          toggle: h("#crm-filter-toggle"),
+          reset: h("#filter-reset-toolbar-btn")
+        };
+      });
+      expect(mouse.coarse, `${item.width}px mouse context is a fine pointer`).toBe(false);
+      for (const name of ["quick", "sort", "action", "toggle", "reset"]) {
+        expect(mouse[name], `${item.width}px mouse ${name} control stays 30px high`).toBe(30);
+      }
+    }
+
     // Active quick view keeps the header compact at this width (legend hidden below 480px).
     await page.locator('.crm-qv[data-crm-view="followup"]').click();
     await page.waitForTimeout(250);
@@ -477,9 +636,9 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
     await page.waitForTimeout(250);
 
     if (item.phoneFilterBar) {
-      expect(info.reset.w).toBeLessThanOrEqual(36);
+      expect(info.reset.w).toBeGreaterThanOrEqual(44);
       expect(info.resetAria).toBe("Reset filters");
-      expect(info.filter.h, `${item.width}px phone filter bar height`).toBeLessThanOrEqual(88);
+      expect(info.filter.h, `${item.width}px phone filter bar height`).toBeLessThanOrEqual(104);
       expect(info.reset.right, `${item.width}px reset stays inside the filter bar`).toBeLessThanOrEqual(info.filter.right + 1);
     }
 
@@ -525,6 +684,22 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
       await expect(page.locator("body")).not.toHaveClass(/crm-filters-open/);
       expect(await page.evaluate(() => document.activeElement.id)).toBe("crm-filter-toggle");
       await page.locator("#filter-reset-toolbar-btn").click();
+      await page.waitForTimeout(200);
+      // The 390px sort select still shows its longest option text in full.
+      await page.selectOption("#sort-dropdown", { label: "Note Date (Descending)" });
+      await page.waitForTimeout(200);
+      const phoneSort = await page.evaluate(() => {
+        const select = document.getElementById("sort-dropdown");
+        const style = getComputedStyle(select);
+        const canvas = document.createElement("canvas").getContext("2d");
+        canvas.font = style.font || [style.fontWeight, style.fontSize, style.fontFamily].join(" ");
+        const label = select.options[select.selectedIndex].text;
+        const contentWidth = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return { textWidth: canvas.measureText(label).width, contentWidth, overflow: document.documentElement.scrollWidth - window.innerWidth };
+      });
+      expect(phoneSort.contentWidth - phoneSort.textWidth, "390px sort select shows the full label").toBeGreaterThanOrEqual(18);
+      expect(phoneSort.overflow).toBeLessThanOrEqual(0);
+      await page.selectOption("#sort-dropdown", { label: "Company (A-Z)" });
       await page.waitForTimeout(200);
     } else {
       await page.locator("#crm-filter-toggle").click();
@@ -792,7 +967,7 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
   });
   expect(narrow.overflow, "320px page overflow").toBeLessThanOrEqual(0);
   expect(narrow.clipped, "320px footer button labels fit").toEqual([]);
-  expect(narrow.heights, "320px footer button height").toEqual([34, 34, 34]);
+  expect(narrow.heights, "320px footer button height").toEqual([44, 44, 44]);
   expect(narrow.footerBottom, "320px footer inside card").toBeLessThanOrEqual(narrow.wsBottom + 1);
   // Stacking starts at 760px; from 768px the two columns return with no overflow.
   await phone.setViewportSize({ width: 760, height: 844 });
@@ -911,7 +1086,7 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
   });
   expect(middle.quickClipped, "quick-action labels are not clipped").toEqual([]);
   expect(middle.smallTiles, "contact tile targets are at least 24px").toBe(0);
-  expect(middle.footerHeights, "footer buttons share one height").toEqual([34]);
+  expect(middle.footerHeights, "footer buttons share one height").toEqual([44]);
   expect(middle.historyExists, "note history column is visible at 1440").toBe(true);
   expect(middle.historyOverflow, "note history column has no horizontal overflow").toBeLessThanOrEqual(0);
   expect(middle.historyToolbarHeights, "note history toolbar controls share one height").toEqual([32]);
@@ -1561,4 +1736,129 @@ test("Redacted CRM: timeline long-note controls, bulk header wrap and expanded a
   expect(darkNote.fade.background, "dark fade blends into the dark card").toContain(darkNote.cardBg);
   expect(darkNote.fade.background, "dark fade does not use the white gradient").not.toContain("rgb(255, 255, 255)");
   expect(errors).toEqual([]);
+});
+
+test("Redacted CRM: resume restores a typed note draft with Continue", async ({ browser }) => {
+  test.setTimeout(90000);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  await stubExternals(page, errors);
+  await openApp(page);
+  const draft = "Refill request pending - call Tuesday before 10.";
+  await page.evaluate(() => { window.performSelect("C9100036"); });
+  await expect(page.locator("#qb-notes-input")).toBeEnabled();
+  await expect(page.locator("#acct-number-header")).toHaveText("C9100036");
+  await page.locator("#qb-notes-input").fill(draft);
+  await page.waitForTimeout(1600);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await waitReady(page);
+  await page.locator("#act-resume-modal").waitFor({ state: "visible", timeout: 8000 });
+  const dialog = await page.locator("#act-resume-modal").innerText();
+  expect(dialog).toContain("typed note draft");
+  expect(dialog).toContain(`Note draft: ${draft.length} characters`);
+  await page.locator("#act-resume-continue").click();
+  await expect(page.locator("#act-resume-modal")).toHaveCount(0);
+  await expect(page.locator("#qb-notes-input")).toHaveValue(draft);
+  await expect(page.locator("#acct-number-header")).toHaveText("C9100036");
+  const restored = await page.evaluate(() => ({
+    disabled: document.getElementById("qb-notes-input").disabled,
+    dirty: window.hasUnsavedChanges,
+    noteDraft: window.ACTWorkspaceResume.read()?.noteDraft || ""
+  }));
+  expect(restored.disabled).toBe(false);
+  expect(restored.dirty).toBe(true);
+  expect(restored.noteDraft).toBe(draft);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test("Redacted CRM: touch tablets wider than 900px get 44px filter controls", async ({ browser }) => {
+  test.setTimeout(180000);
+  const cases = [
+    { width: 912, height: 1368, maxHeader: 180, maxFilter: 115, singleRow: false },
+    { width: 1024, height: 768, maxHeader: 180, maxFilter: 115, singleRow: false },
+    { width: 1180, height: 820, maxHeader: 130, maxFilter: 62, singleRow: true },
+    { width: 1440, height: 900, maxHeader: 130, maxFilter: 62, singleRow: true }
+  ];
+  for (const item of cases) {
+    const context = await browser.newContext({ viewport: { width: item.width, height: item.height }, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    await stubExternals(page, errors);
+    await openApp(page);
+    const info = await page.evaluate(() => {
+      const box = node => {
+        const r = node.getBoundingClientRect();
+        return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
+      };
+      const byId = id => box(document.getElementById(id));
+      const header = byId("header-panel");
+      const quickWrap = box(document.getElementById("crm-quickviews"));
+      const tabs = document.querySelector("#crm-quickviews .crm-qv-tabs");
+      return {
+        coarse: matchMedia("(pointer: coarse)").matches,
+        header,
+        filter: byId("filter-bar-container"),
+        quick: Array.from(document.querySelectorAll("#crm-quickviews .crm-qv"), node => ({ name: node.textContent.trim(), ...box(node) })),
+        tabs: box(tabs),
+        sort: byId("sort-dropdown"),
+        action: box(document.querySelector("#action-filter-container button")),
+        toggle: byId("crm-filter-toggle"),
+        reset: byId("filter-reset-toolbar-btn"),
+        tabsFit: tabs.scrollWidth <= tabs.clientWidth + 1,
+        quickInsideHeader: quickWrap.x >= header.x - 1 && quickWrap.right <= header.right + 1,
+        overflow: document.documentElement.scrollWidth - window.innerWidth
+      };
+    });
+    expect(info.coarse, `${item.width}px touch context uses a coarse pointer`).toBe(true);
+    expect(info.overflow, `${item.width}px touch overflow`).toBeLessThanOrEqual(0);
+    expect(info.header.h, `${item.width}px touch header height`).toBeLessThanOrEqual(item.maxHeader);
+    expect(info.filter.h, `${item.width}px touch filter bar height`).toBeLessThanOrEqual(item.maxFilter);
+    expect(info.tabsFit, `${item.width}px touch quick view tabs fit`).toBe(true);
+    expect(info.quickInsideHeader, `${item.width}px touch quick views stay inside the header`).toBe(true);
+    for (const target of info.quick) {
+      expect(target.w, `${item.width}px touch quick view width: ${target.name}`).toBeGreaterThanOrEqual(44);
+      expect(target.h, `${item.width}px touch quick view height: ${target.name}`).toBeGreaterThanOrEqual(44);
+    }
+    for (const [name, target] of [["sort", info.sort], ["Action Target", info.action], ["All filters", info.toggle], ["Reset Filters", info.reset]]) {
+      expect(target.w, `${item.width}px touch ${name} width`).toBeGreaterThanOrEqual(44);
+      expect(target.h, `${item.width}px touch ${name} height`).toBeGreaterThanOrEqual(44);
+    }
+    expect(info.reset.right, `${item.width}px touch reset stays inside header`).toBeLessThanOrEqual(info.header.right + 1);
+    if (item.singleRow) {
+      expect(Math.abs(info.tabs.y - info.sort.y), `${item.width}px touch filter row shares one line`).toBeLessThanOrEqual(2);
+      expect(Math.abs(info.reset.y - info.sort.y), `${item.width}px touch reset shares the filter row`).toBeLessThanOrEqual(2);
+    } else {
+      expect(info.sort.y, `${item.width}px touch controls wrap below quick views`).toBeGreaterThan(info.tabs.bottom - 1);
+    }
+
+    // Opening filters keeps the bar in place and the toggle stays 44px tall.
+    const beforeH = info.header.h;
+    await page.locator("#crm-filter-toggle").tap();
+    await expect(page.locator(".crm-advanced-filters")).toBeVisible();
+    const open = await page.evaluate(() => ({
+      h: document.getElementById("header-panel").getBoundingClientRect().height,
+      toggleH: document.getElementById("crm-filter-toggle").getBoundingClientRect().height,
+      overflow: document.documentElement.scrollWidth - window.innerWidth
+    }));
+    expect(Math.abs(open.h - beforeH), `${item.width}px touch filter overlay keeps header height`).toBeLessThanOrEqual(1);
+    expect(open.toggleH, `${item.width}px touch open toggle height`).toBeGreaterThanOrEqual(44);
+    expect(open.overflow, `${item.width}px touch overlay overflow`).toBeLessThanOrEqual(0);
+    await page.locator("#crm-filter-toggle").tap();
+    await expect(page.locator(".crm-advanced-filters")).toBeHidden();
+
+    // Tapping a quick view and Reset still filters and restores the full list.
+    await page.locator('.crm-qv[data-crm-view="followup"]').tap();
+    await page.waitForTimeout(300);
+    await expect(page.locator("#stat-filtered")).toHaveText("36");
+    const active = await page.evaluate(() => ({ h: document.getElementById("header-panel").getBoundingClientRect().height, overflow: document.documentElement.scrollWidth - window.innerWidth }));
+    expect(active.h, `${item.width}px touch header height with active quick view`).toBeLessThanOrEqual(item.maxHeader);
+    expect(active.overflow, `${item.width}px touch overflow with active quick view`).toBeLessThanOrEqual(0);
+    await page.locator("#filter-reset-toolbar-btn").tap();
+    await page.waitForTimeout(300);
+    await expect(page.locator("#stat-filtered")).toHaveText("41");
+    expect(errors).toEqual([]);
+    await context.close();
+  }
 });

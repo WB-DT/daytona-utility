@@ -540,7 +540,30 @@
     if (toggle) {
       toggle.setAttribute('aria-expanded', String(!!open));
       toggle.textContent = open ? 'Hide filters' : 'All filters';
+      toggle.title = open ? 'Hide the extra filters' : 'Open more filters: follow-up, notes and email';
     }
+  }
+
+  function syncSortDropdownWidth() {
+    var select = document.getElementById('sort-dropdown');
+    if (!select) return;
+    var option = select.options[select.selectedIndex];
+    var label = option ? option.text : select.value;
+    if (!label) return;
+    var styles = window.getComputedStyle(select);
+    var canvas = syncSortDropdownWidth._canvas || (syncSortDropdownWidth._canvas = document.createElement('canvas'));
+    var context = canvas.getContext && canvas.getContext('2d');
+    if (!context) return;
+    context.font = styles.font || [styles.fontWeight, styles.fontSize, styles.fontFamily].join(' ');
+    var textWidth = context.measureText(label).width;
+    var padLeft = parseFloat(styles.paddingLeft) || 0;
+    var padRight = parseFloat(styles.paddingRight) || 0;
+    var border = (parseFloat(styles.borderLeftWidth) || 0) + (parseFloat(styles.borderRightWidth) || 0);
+    var minWidth = parseFloat(styles.minWidth) || 0;
+    // Native select keeps its arrow inside the box; add 20px of room for it.
+    var needed = Math.ceil(textWidth) + padLeft + padRight + border + 20;
+    var next = Math.max(minWidth, needed) + 'px';
+    if (select.style.getPropertyValue('--crm-sort-width') !== next) select.style.setProperty('--crm-sort-width', next);
   }
 
   function ensureHeaderLayout(host) {
@@ -583,6 +606,7 @@
     [brand, metrics, session, toolbar, popover].forEach(function (node) {
       if (node) host.appendChild(node);
     });
+    syncSortDropdownWidth();
   }
 
   function decorate() {
@@ -604,14 +628,15 @@
       bar.className = 'crm-filter-views';
       bar.setAttribute('aria-label', 'Quick account views');
       bar.innerHTML =
+        '<span class="crm-qv-label">Views</span>' +
         '<div class="crm-qv-tabs" role="group" aria-label="Quick views">' +
-          '<button type="button" class="crm-qv is-active" data-crm-view="all" aria-pressed="true">All accounts</button>' +
-          '<button type="button" class="crm-qv" data-crm-view="followup" aria-pressed="false">Follow-ups</button>' +
-          '<button type="button" class="crm-qv" data-crm-view="nonotes" aria-pressed="false">Needs a note</button>' +
-          '<button type="button" class="crm-qv" data-crm-view="recent-email" aria-pressed="false">Recent emails</button>' +
-          '<button type="button" class="crm-qv" data-crm-view="intro" aria-pressed="false">Intros</button>' +
+          '<button type="button" class="crm-qv is-active" data-crm-view="all" aria-pressed="true" title="View all accounts and clear filters">All accounts</button>' +
+          '<button type="button" class="crm-qv" data-crm-view="followup" aria-pressed="false" title="View accounts due for follow-up">Follow-ups</button>' +
+          '<button type="button" class="crm-qv" data-crm-view="nonotes" aria-pressed="false" title="View accounts with no saved notes">Needs a note</button>' +
+          '<button type="button" class="crm-qv" data-crm-view="recent-email" aria-pressed="false" title="View accounts emailed in the last 7 days">Recent emails</button>' +
+          '<button type="button" class="crm-qv" data-crm-view="intro" aria-pressed="false" title="View accounts with a new intro">Intros</button>' +
         '</div>' +
-        '<button type="button" class="crm-filter-toggle" id="crm-filter-toggle" aria-expanded="false">All filters</button>';
+        '<button type="button" class="crm-filter-toggle" id="crm-filter-toggle" aria-expanded="false" title="Open more filters: follow-up, notes and email">All filters</button>';
       if (filterBar) filterBar.insertBefore(bar, filterBar.firstChild);
       else host.insertBefore(bar, toolbar);
       if (filterBar) toolbar.appendChild(filterBar);
@@ -653,6 +678,10 @@
       if (group) group.classList.add('crm-advanced-filters');
     }
     var advancedGroup = document.querySelector('.crm-advanced-filters');
+    if (advancedGroup) {
+      if (!advancedGroup.id) advancedGroup.id = 'crm-advanced-filters';
+      if (filtersToggle) filtersToggle.setAttribute('aria-controls', advancedGroup.id);
+    }
     if (advancedGroup && advancedGroup.dataset.crmFiltersBound !== '1') {
       advancedGroup.dataset.crmFiltersBound = '1';
       advancedGroup.addEventListener('change', function () {
@@ -663,7 +692,8 @@
       });
       document.addEventListener('keydown', function (event) {
         if (event.key !== 'Escape' || !document.body.classList.contains('crm-filters-open')) return;
-        if (event.target && advancedGroup.contains(event.target)) {
+        var onToggle = filtersToggle && (event.target === filtersToggle || filtersToggle.contains(event.target));
+        if (onToggle || (event.target && advancedGroup.contains(event.target))) {
           setFiltersOpen(false);
           if (filtersToggle) filtersToggle.focus();
         }
@@ -1108,6 +1138,7 @@
     document.addEventListener('change', function (event) {
       var target = event.target;
       if (!target || !target.closest) return;
+      if (target.id === 'sort-dropdown') syncSortDropdownWidth();
       if (target.closest('#filter-bar-container') || target.id === 'filter-mgrnotes') syncQuickViewFromFilters();
     }, true);
     document.addEventListener('click', function (event) {
@@ -1143,10 +1174,12 @@
     installBrandGuards();
     refreshGalleryOutcome();
     scheduleSync();
+    window.addEventListener('resize', syncSortDropdownWidth);
     setInterval(function () {
       var main = document.getElementById('main-app-container');
       if (main && getComputedStyle(main).display !== 'none') {
         scheduleSync();
+        syncSortDropdownWidth();
         refreshGalleryOutcome();
         syncThemeButton();
       }
