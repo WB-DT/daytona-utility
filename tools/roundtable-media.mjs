@@ -67,7 +67,8 @@ export function cleanScreenshotAlt(raw) {
   return raw
     .replace(/<[^>]*>/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[`*_~]/g, '')
+    // Keep underscores: they are common in URLs and file names.
+    .replace(/[`*~]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_SCREENSHOT_ALT)
