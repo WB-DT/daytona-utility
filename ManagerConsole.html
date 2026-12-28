@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <!-- Production data source: same-origin JSON endpoint. Local hosts use demo data. -->
   <meta name="manager-console-data-url" content="/api/manager-console">
+  <meta name="manager-console-save-url" content="/api/manager-console/notes">
   <title>Manager Console</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <style>
@@ -820,11 +821,6 @@
     .form-status.success { color: var(--success); }
     .form-status.error { color: var(--danger); }
     .form-status.processing { color: var(--warning); }
-    .form-hint {
-      font-size: 11px;
-      line-height: 1.4;
-      color: var(--text-faint);
-    }
 
     /* Activity / Notes */
     .note-history-card {
@@ -1520,10 +1516,12 @@
                     <label for="managerMessage">Message</label>
                     <textarea id="managerMessage" rows="8" maxlength="4000" placeholder="Add clear guidance for the representative…"></textarea>
                   </div>
+                  <label class="form-check">
+                    <input id="notifyRep" type="checkbox" checked> Notify representative
+                  </label>
                   <button id="saveBtn" class="btn btn-primary" type="submit">
-                    <i class="fas fa-check"></i> Save note in this browser
+                    <i class="fas fa-check"></i> Save note to ACT
                   </button>
-                  <p class="form-hint">This note stays in this browser only. It is not sent to ACT or to the representative.</p>
                   <p id="formStatus" class="form-status" role="status"></p>
                 </form>
               </aside>
@@ -1679,6 +1677,9 @@
       // Live data only. Point the meta tag at the JSON endpoint, or set
       // window.MANAGER_CONSOLE_API_URL before this script runs.
       const DATA_URL = (window.MANAGER_CONSOLE_API_URL || document.querySelector('meta[name="manager-console-data-url"]')?.content || '/api/manager-console').trim();
+      // Endpoint that saves a manager note to ACT and sends the rep notice.
+      // Set window.MANAGER_CONSOLE_SAVE_URL or the meta tag above.
+      const SAVE_URL = (window.MANAGER_CONSOLE_SAVE_URL || document.querySelector('meta[name="manager-console-save-url"]')?.content || `${DATA_URL}/notes`).trim();
 
       let state = {
         accounts: [],
@@ -2324,7 +2325,7 @@
       }
 
       // -----------------------------------------------------------------------
-      // Manager form submit (saves the note in this browser only)
+      // Manager form submit: POST the note to ACT, then update the view.
       // -----------------------------------------------------------------------
       let saving = false;
       $('managerForm').addEventListener('submit', async e => {
@@ -2332,47 +2333,86 @@
         if (saving) return;
         const type = $('responseType').value;
         const message = $('managerMessage').value.trim();
+        const notify = $('notifyRep').checked;
         if (!message) {
           formStatus.className = 'form-status error';
           formStatus.textContent = 'Please add a message before saving.';
           return;
         }
+        const acc = state.accounts.find(a => a.id === state.selectedId);
+        if (!acc) {
+          formStatus.className = 'form-status error';
+          formStatus.textContent = 'Select an account before saving.';
+          return;
+        }
         saving = true;
         $('saveBtn').disabled = true;
         formStatus.className = 'form-status processing';
-        formStatus.textContent = 'Saving note in this browser…';
-        // Short delay so the saving state is visible.
-        await new Promise(r => setTimeout(r, 300));
-        const acc = state.accounts.find(a => a.id === state.selectedId);
-        if (acc) {
-          // Append a new manager note to this account's history
-          if (!state.notes[acc.id]) state.notes[acc.id] = [];
-          const note = {
-            id: `note-${acc.id}-${Date.now()}`,
-            author: managerAuthorLabel(),
-            date: new Date().toISOString(),
-            type: type === 'note' ? 'manager-note' : type === 'resolved' ? 'resolved' : 'help-response',
-            text: message,
-            actions: type === 'resolved' ? ['Resolved'] : []
-          };
-          state.notes[acc.id].unshift(note);
-          acc.notesCount = (acc.notesCount || 0) + 1;
-          if (type === 'resolved') {
-            acc.action = 'Resolved';
-            acc.helpFlag = false;
-          } else if (type === 'help-response') {
-            // responding to a help request clears the flag
-            acc.helpFlag = false;
-            acc.action = 'Manager note';
+        formStatus.textContent = 'Saving note to ACT…';
+        const localNote = {
+          id: `note-${acc.id}-${Date.now()}`,
+          author: managerAuthorLabel(),
+          date: new Date().toISOString(),
+          type: type === 'note' ? 'manager-note' : type === 'resolved' ? 'resolved' : 'help-response',
+          text: message,
+          actions: type === 'resolved' ? ['Resolved'] : []
+        };
+        let ok = false;
+        let savedNote = null;
+        try {
+          const res = await fetch(SAVE_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              accountId: acc.id,
+              company: acc.company,
+              rep: acc.rep,
+              type: localNote.type,
+              message,
+              notifyRep: notify,
+              note: localNote
+            })
+          });
+          if (res.ok) {
+            ok = true;
+            try {
+              const data = await res.json();
+              if (data && data.note && typeof data.note === 'object') savedNote = normalizeLiveNote(data.note, acc.id);
+            } catch (err) {
+              // No JSON body; the saved note stays as built above.
+            }
           }
-          persistSavedWork();
+        } catch (err) {
+          ok = false;
         }
+        if (!ok) {
+          saving = false;
+          $('saveBtn').disabled = false;
+          formStatus.className = 'form-status error';
+          formStatus.textContent = 'Could not save the note to ACT. Nothing was sent.';
+          toast('Could not save the note to ACT', 'error');
+          return;
+        }
+        // Append the saved note to this account's history
+        if (!state.notes[acc.id]) state.notes[acc.id] = [];
+        state.notes[acc.id].unshift(savedNote || localNote);
+        acc.notesCount = (acc.notesCount || 0) + 1;
+        if (type === 'resolved') {
+          acc.action = 'Resolved';
+          acc.helpFlag = false;
+        } else if (type === 'help-response') {
+          // responding to a help request clears the flag
+          acc.helpFlag = false;
+          acc.action = 'Manager note';
+        }
+        persistSavedWork();
         renderAccountList();
         renderAccountView();
         saving = false;
         $('saveBtn').disabled = false;
         formStatus.className = 'form-status success';
-        formStatus.textContent = 'Note saved in this browser only. Nothing was sent.';
+        formStatus.textContent = notify ? 'Note saved and rep notified.' : 'Note saved.';
+        toast(formStatus.textContent, 'success');
         $('managerMessage').value = '';
         setTimeout(() => {
           formStatus.className = 'form-status';
