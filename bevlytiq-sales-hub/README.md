@@ -1,10 +1,10 @@
 # BevLytiq Sales Hub (Dataverse-connected copy)
 
-Single-file sales hub for W.B. Mason Beverage Service inside sales reps and managers. It keeps the original demo pipeline and adds a live connection to Dataverse `org23279050.crm.dynamics.com`.
+Single-file sales hub for W.B. Mason Beverage Service inside sales reps and managers, connected to Dataverse `org23279050.crm.dynamics.com`. The production app includes no sample data: when signed out it shows an empty workspace and a sign-in prompt.
 
 ## Files
 
-- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 196,885 bytes, sha256 `f6c216512d0bcebf18196d05b108f8158f0af0003dbb66bce26d37dcb534c8b3`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28)
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 187,673 bytes, sha256 `0ef245da8dfae448d3dc92a68f2f4f38daec5e2ef4a2ce545927c2d23acf37f2`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28)
 - `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
 - `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
 - `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
@@ -25,7 +25,7 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 - Client ID: `afe649b6-9c70-4b1a-8592-78588284c8ee` (public browser app; no secret in the file)
 - Scope: `https://org23279050.crm.dynamics.com/user_impersonation`
 - Published (2026-12-28): `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html` — `BevLytiq_Sales_Hub.html` at the root of `main` in `WB-DT/daytona-utility` (GitHub Pages serves the repo root). The workspace build is `release/daytona-utility-main/BevLytiq_Sales_Hub.html`.
-- On a local server (`http://127.0.0.1:...`) the app runs and demo mode works, but Microsoft sign-in will not complete because that origin is not registered. The connection dialog says this.
+- On a local server (`http://127.0.0.1:...`) the app starts signed out with an empty workspace, but Microsoft sign-in will not complete because that origin is not registered. The connection dialog says this.
 - No env vars are needed; the app has no server side and no secrets to set.
 
 ## Live data check (2026-12-28)
@@ -35,16 +35,24 @@ Checked in live-stub mode (fake MSAL session; Dataverse Web API answered with th
 - Identity and role: `cr714_employeeinformation1` supplies the signed-in user's name, email, role, flags and reporting line; role and rep scope (Rep sees own rows, Manager sees all) follow that table.
 - `cr714_employeetable_crm_sync` is loaded and shown in the Data connection dialog and sync list only (display table; no deal fields come from it).
 - Writes: mapped native columns are written; the payload column `cr714_payload` is saved when present.
-- Not from Dataverse (app logic, not data fields): price book/catalog (`CAT`), guardrail rules (`RULES`), BSA text and the Flow 2 folder map, dropdown lists, and user UI settings kept in browser `localStorage`. Demo mode still uses the built-in fictional sample data.
+- Not from Dataverse (app logic, not data fields): price book/catalog (`CAT`), guardrail rules (`RULES`), BSA text and the Flow 2 folder map, dropdown lists, and user UI settings kept in browser `localStorage`. The app has no built-in sample data. Signed out, it starts with an empty workspace, blocks edits, and removes the old `bevlytiq-sales-hub-v1` and `bevlytiq-sales-hub-ui` browser keys.
 - No live tenant sign-in was possible here, so real column names and writes stay L1-L5 "Needs live test" (`TEST-REPORT.md`).
 
 ## Look changes approved in round 4 (2026-12-27)
 The user approved T5-T7 from `FIX-ORDER.md`:
-- The demo pill reads **Demo data** on desktop and phone (before: "Saved on this device" on desktop, a dot on the phone); tooltip "Sample data saved in this browser on this device. Use Export data to back it up..."; aria-label "Data connection: Demo data".
-- The phone pill shows the visible connection status label in every state ("Demo data", "Dataverse live", ...).
+- The phone pill shows the visible connection status label in every state.
+- (2026-12-28) The demo mode and its sample data were removed: the pill reads **Not connected** when signed out, and a banner offers **Sign in to Dataverse**.
 - Phone touch targets are at least 44 x 44 px (pill, avatar, Back, Mark done, stage chips, Add/Edit, title buttons, stepper, price input, tel links; modal chips, inputs and buttons at <=600 px). Visual circles stay 30 px (avatar) and 24 px (Mark done). Settings role buttons and Guided switch, Quick add, New opportunity and Mark as lost sheets: 0 controls under 44 px at 390 px (flag-fix pass 2026-12-28).
 
-The demo view is therefore not pixel-identical to the supplied HTML for these three items. Everything else keeps the supplied look.
+The signed-out view is therefore not pixel-identical to the supplied HTML for these items. Everything else keeps the supplied look.
+
+## Sample data removed (2026-12-28)
+
+- The built-in fictional accounts, people, deals and tasks (`sample()`, `TEAM`, `F`, `mk`) are gone from the production file. No sample or demo records ship in the app.
+- Signed out, the app shows an empty workspace, the pill reads **Not connected**, and a banner plus the Data connection and Settings dialogs offer **Sign in to Dataverse**. Edits and imports need a live or cached-live session.
+- The role switch and name field in Settings were removed; role and name come from `cr714_employeeinformation1` after sign-in.
+- Sign-out clears the live cache, outbox and overlay, and shows the empty signed-out workspace.
+- The Playwright suite was updated: 30 tests, including checks that the production HTML has no sample data, no `Jordan Reyes`, no `function sample(` and no "Demo data" label.
 
 ## Dataverse tables (Power Query sources)
 
@@ -79,7 +87,7 @@ The supplied data is three tables only. The app maps what it can to native colum
 **Data that has no table at all (stays in the app or the browser)**
 - Price book and equipment catalog, tier/floor/bundle/min-spend rules, approval guardrails: hard-coded in the app.
 - BSA Word template fields and the Flow 2 payload mapping: hard-coded in the app.
-- User settings (help level, guided mode, name in demo, view and list choices): browser localStorage. In live mode name and role come from the employee table.
+- User settings (help level, guided mode, view and list choices): browser localStorage. Name and role come from the employee table after sign-in.
 - Accounts list and rollups are computed from deals (no account table). Tasks and history live in the deal payload. Import and Export work on the browser only.
 - If any of these must be shared or editable by the team, they need new Dataverse tables or columns and a mapping change.
 
@@ -90,7 +98,7 @@ python -m http.server 4455 --bind 127.0.0.1 --directory release/daytona-utility-
 # open http://127.0.0.1:4455/BevLytiq_Sales_Hub.html
 ```
 
-Or point any static server at `release/daytona-utility-main`. Demo mode works at any static origin. There is no payload asset (no `act-payload:` images); the app is one file.
+Or point any static server at `release/daytona-utility-main`. Signed-out views work at any static origin; sign-in completes only on the registered Pages URL. There is no payload asset (no `act-payload:` images); the app is one file.
 
 ## Test
 
@@ -98,7 +106,7 @@ Or point any static server at `release/daytona-utility-main`. Demo mode works at
 npx playwright test tests/bevlytiq-sales-hub.spec.js --reporter=line
 ```
 
-The suite starts its own local server, injects a fake MSAL session and answers Dataverse calls from the fixtures. It never calls the real tenant. Last result (publish-pass build `f6c21651…`, 2026-12-28): **30 passed twice in a row** (16.3 s, 16.6 s), plus one run of the suite with the app file and spec unpacked from the release zip: 30 passed (19.5 s; see `REGRESSION.md`). Earlier on the round-4 build + review pass + flag-fix pass: 29 passed twice in a row (13.1 s, 13.7 s), plus one run with the app file and spec unpacked from the release zip: 29 passed (13.4 s). The 2026-12-28 review pass cut duplicate code and checks, fixed the modal textarea height rule, and replaced the old 27-test spec that the first round-4 zip had shipped. The 2026-12-28 flag-fix pass raised the Settings role buttons and Guided switch and the two dialog checkboxes to 44 px on phones. Review-pass build: 29 passed twice (16.7 s, 15.8 s) + unpacked run 29 passed (16.3 s). Round-3 build: 27 passed twice (16.0 s, 12.0 s); auditor re-run 27 passed (15.7 s). Red run on the round-3 build: 4 failed (old pill text, 24/30 px targets).
+The suite starts its own local server, injects a fake MSAL session and answers Dataverse calls from the fixtures. It never calls the real tenant. Last result (sample-data removal build `0ef245da…`, 2026-12-28): **30 passed** (16.2 s), plus one run of the suite with the app file and spec unpacked from the release zip: 30 passed (19.5 s; see `REGRESSION.md`). Earlier on the round-4 build + review pass + flag-fix pass: 29 passed twice in a row (13.1 s, 13.7 s), plus one run with the app file and spec unpacked from the release zip: 29 passed (13.4 s). The 2026-12-28 review pass cut duplicate code and checks, fixed the modal textarea height rule, and replaced the old 27-test spec that the first round-4 zip had shipped. The 2026-12-28 flag-fix pass raised the Settings role buttons and Guided switch and the two dialog checkboxes to 44 px on phones. Review-pass build: 29 passed twice (16.7 s, 15.8 s) + unpacked run 29 passed (16.3 s). Round-3 build: 27 passed twice (16.0 s, 12.0 s); auditor re-run 27 passed (15.7 s). Red run on the round-3 build: 4 failed (old pill text, 24/30 px targets).
 
 ## Guide deck and video
 

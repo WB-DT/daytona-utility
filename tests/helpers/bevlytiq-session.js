@@ -55,7 +55,7 @@ async function stubMsal(page, opts = {}) {
       acquireTokenPopup() { calls.acquireTokenPopup++; if (!cur) return Promise.reject(new Error("Sign-in required")); return Promise.resolve(token()); }
       loginPopup() {
         calls.loginPopup++;
-        cur = cfg.account;
+        cur = cfg.account || cfg.loginAccount;
         silentFails = false;
         try { sessionStorage.removeItem(sessionKey); sessionStorage.removeItem(failKey); } catch (e) {}
         return Promise.resolve({ account: cur, accessToken: "mock-token" });
@@ -79,7 +79,7 @@ async function stubMsal(page, opts = {}) {
       get: () => ({ PublicClientApplication, EventType: {}, LogLevel: {}, BrowserCacheLocation: { LocalStorage: "localStorage" }, InteractionRequiredAuthError: class extends Error {} }),
       set: () => {},
     });
-  }, { account: opts.account || null, silentFails: !!opts.silentFails });
+  }, { account: opts.account || null, loginAccount: opts.loginAccount || null, silentFails: !!opts.silentFails });
 }
 
 // opts.missing: logical names that answer 404; opts.metadataDenied: EntityDefinitions answer 403;
@@ -193,7 +193,7 @@ async function openApp(page, baseUrl, opts = {}) {
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push("console: " + m.text()); });
   const fixture = opts.fixture || dealFixture();
   const account = opts.signedOut ? null : (opts.account || ACCOUNTS.jordan);
-  await stubMsal(page, { account, silentFails: !!opts.silentFails });
+  await stubMsal(page, { account, loginAccount: opts.loginAccount || ACCOUNTS.jordan, silentFails: !!opts.silentFails });
   const network = await stubNetwork(page, baseUrl, fixture, opts);
   if (opts.viewport) await page.setViewportSize(opts.viewport);
   await page.goto(`${baseUrl}/BevLytiq_Sales_Hub.html`, { waitUntil: "domcontentloaded" });

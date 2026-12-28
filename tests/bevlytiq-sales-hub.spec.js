@@ -35,30 +35,44 @@ test("static: build tag, CSP, MSAL SRI and the three Power Query sources are wir
   expect(html).toContain("https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html");
   ["cr714_beveragelog", "cr714_employeeinformation1", "cr714_employeetable_crm_sync"].forEach((t) => expect(html).toContain(t));
   expect(html).not.toMatch(/client_secret|clientSecret|BEGIN PRIVATE KEY/i);
+  expect(html).not.toContain("Jordan Reyes");
+  expect(html).not.toContain("function sample(");
+  expect(html).not.toContain("useSample");
+  expect(html).not.toMatch(/sample data|Sample data|Demo data/i);
   expect((html.match(/<script\b/g) || []).length).toBe(1);
 });
 
-test("demo mode: no banner, the demo pill reads \"Demo data\" and opens sign-in from pill and Settings", async ({ page }) => {
+test("signed out: no sample data, the pill reads \"Not connected\" and opens sign-in from pill and Settings", async ({ page }) => {
   const { errors } = await H.openApp(page, baseUrl, { signedOut: true });
   const pill = page.locator("#desk .dh .sync");
-  await expect(pill).toHaveText("Demo data");
-  await expect(pill).toHaveAttribute("aria-label", "Data connection: Demo data");
-  await expect(page.locator("#desk .banner")).toHaveCount(0);
-  await expect(page.locator("#desk .me")).toContainText("Jordan Reyes");
+  await expect(pill).toHaveText("Not connected");
+  await expect(pill).toHaveAttribute("aria-label", "Data connection: Not connected");
+  await expect(pill).toHaveAttribute("title", /Not connected/);
+  const banner = page.locator("#desk .banner");
+  await expect(banner).toHaveCount(1);
+  await expect(banner).toContainText("Not connected");
+  await expect(banner.getByRole("button", { name: "Sign in to Dataverse" })).toBeVisible();
+  await expect(page.locator("#desk .me")).toContainText("Not signed in");
+  await expect(page.locator("#desk .me")).not.toContainText("Jordan Reyes");
   await page.locator("#desk .me").click();
   const sm = page.locator("#modal .dlg");
   await expect(sm.getByRole("heading", { name: "Settings" })).toBeVisible();
   await expect(sm.getByRole("button", { name: "Sign in to Dataverse" })).toBeVisible();
-  await sm.getByRole("button", { name: "Save" }).click();
+  await expect(sm.getByRole("button", { name: /Restore sample data/ })).toHaveCount(0);
+  await sm.getByRole("button", { name: "Close" }).click();
   await H.navButton(page, "Pipeline").click();
-  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("7 deals shown");
-  await expect(page.locator("#d-main")).toContainText("Summit Ridge Engineering");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("0 deals shown");
+  await expect(page.locator("#d-main")).not.toContainText("Summit Ridge Engineering");
+  await expect(page.locator("#d-main .oc")).toHaveCount(0);
+  await expect(page.locator("#d-main")).toContainText("Drop a deal here");
   await page.locator("#desk .dh .sync").click();
   const dlg = page.locator("#modal .dlg");
   await expect(dlg.getByRole("heading", { name: "Data connection" })).toBeVisible();
   await expect(dlg).toContainText("cr714_beveragelog");
   await expect(dlg).toContainText("cr714_employeeinformation1");
   await expect(dlg).toContainText("cr714_employeetable_crm_sync");
+  await expect(dlg).toContainText("Sign in to load live deals");
+  await expect(dlg).not.toContainText(/sample data/i);
   await expect(dlg).toContainText("Sign-in origin");
   await expect(dlg.getByRole("button", { name: "Sign in to Dataverse" })).toBeVisible();
   await dlg.getByRole("button", { name: "Close" }).click();
@@ -71,11 +85,12 @@ test("published origin: the full Pages app URL is the registered origin and show
   const published = "https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html";
   await page.route(published, (route) => route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: fs.readFileSync(H.APP_FILE, "utf8") }));
   await page.goto(published, { waitUntil: "domcontentloaded" });
-  await expect(page.locator("#desk .dh .sync")).toHaveText("Demo data");
+  await expect(page.locator("#desk .dh .sync")).toHaveText("Not connected");
   await page.locator("#desk .dh .sync").click();
   const dlg = page.locator("#modal .dlg");
   await expect(dlg.getByRole("heading", { name: "Data connection" })).toBeVisible();
-  await expect(dlg).toContainText("You are viewing sample data saved in this browser");
+  await expect(dlg).toContainText("Sign in to load live deals");
+  await expect(dlg).not.toContainText(/sample data/i);
   await expect(dlg).not.toContainText("Sign-in origin");
   await dlg.getByRole("button", { name: "Close" }).click();
 });
@@ -107,7 +122,8 @@ test("keyboard: Enter on the demo pill opens Data connection focused on Sign in;
 });
 
 test("keyboard: Tab stays inside an open dialog and wraps at both ends", async ({ page }) => {
-  const { errors } = await H.openApp(page, baseUrl, { signedOut: true });
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
   const pill = page.locator("#desk .dh .sync");
   await pill.focus();
   await page.keyboard.press("Enter");
@@ -467,22 +483,25 @@ test("unknown stage labels are mapped to the nearest app stage and listed in a n
   expect(errors).toEqual([]);
 });
 
-test("sign out clears the live cache, the outbox and the overlay, and returns to demo data", async ({ page }) => {
+test("sign out clears the live cache, the outbox and the overlay, and leaves no sample data", async ({ page }) => {
   const { errors } = await H.openApp(page, baseUrl);
   await H.waitPill(page, "Dataverse live");
   await page.locator("#desk .dh .sync").click();
   await page.locator("#modal .dlg").getByRole("button", { name: "Sign out" }).click();
-  await H.waitPill(page, "Demo data");
+  await H.waitPill(page, "Not connected");
   const keys = await page.evaluate(() => [
     localStorage.getItem("bevlytiq-sales-hub-live-v1"),
     localStorage.getItem("bevlytiq-sales-hub-outbox-v1"),
     localStorage.getItem("bevlytiq-sales-hub-overlay-v1"),
+    localStorage.getItem("bevlytiq-sales-hub-v1"),
   ]);
-  expect(keys).toEqual([null, null, null]);
+  expect(keys).toEqual([null, null, null, null]);
   expect(await page.evaluate(() => window.__msalCalls.logoutPopup)).toBe(1);
+  await expect(page.locator("#desk .banner")).toContainText("Not connected");
   await H.navButton(page, "Pipeline").click();
-  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("7 deals shown");
-  await expect(page.locator("#d-main")).toContainText("Summit Ridge Engineering");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("0 deals shown");
+  await expect(page.locator("#d-main")).not.toContainText("Summit Ridge Engineering");
+  await expect(page.locator("#d-main")).not.toContainText("Pinpoint Global Communications");
   expect(errors).toEqual([]);
 });
 
@@ -529,8 +548,9 @@ test("a signed-in user who is not in the employee table still loads live rows wi
   expect(errors).toEqual([]);
 });
 
-test("demo: HTML in an account name is shown as text, not run", async ({ page }) => {
-  const { errors } = await H.openApp(page, baseUrl, { signedOut: true });
+test("live: HTML in an account name is shown as text, not run", async ({ page }) => {
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
   const payload = '<img src=x onerror="window.__xss=1">';
   await page.getByRole("button", { name: "New opportunity" }).click();
   await page.locator("#mx-acct").fill(payload);
@@ -541,21 +561,28 @@ test("demo: HTML in an account name is shown as text, not run", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("mobile 390 px: no demo banner, connection dialog and pipeline fit without sideways scroll", async ({ page }) => {
+test("mobile 390 px: signed-out banner, connection dialog, sign-in and pipeline fit without sideways scroll", async ({ page }) => {
   const { errors } = await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 390, height: 844 } });
   const pill = page.locator("#mob .mtop .sync");
   await expect(pill).toBeVisible();
-  await expect(pill).toHaveAttribute("aria-label", "Data connection: Demo data");
-  await expect(pill).toHaveText("Demo data");
-  await expect(page.locator("#mob .banner")).toHaveCount(0);
-  await expect(page.locator("#mob .mbody")).toContainText(/Good (morning|afternoon|evening), Jordan/);
+  await expect(pill).toHaveAttribute("aria-label", "Data connection: Not connected");
+  await expect(pill).toHaveText("Not connected");
+  const banner = page.locator("#mob .banner");
+  await expect(banner).toHaveCount(1);
+  await expect(banner).toContainText("Not connected");
+  await expect(page.locator("#mob .mbody")).toContainText(/Good (morning|afternoon|evening)/);
+  await expect(page.locator("#mob .mbody")).not.toContainText("Jordan");
+  await expect(page.locator("#mob .mcard")).toHaveCount(0);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
   await pill.click();
   const dlg = page.locator("#modal .dlg");
   await expect(dlg.getByRole("heading", { name: "Data connection" })).toBeVisible();
   await expect(dlg.getByRole("button", { name: "Sign in to Dataverse" })).toBeVisible();
-  await dlg.getByRole("button", { name: "Close" }).click();
+  await dlg.getByRole("button", { name: "Sign in to Dataverse" }).click();
+  await H.waitPill(page, "Dataverse live");
+  await expect(page.locator("#mob .mbody")).toContainText(/Good (morning|afternoon|evening), Jordan/);
+  await expect(page.locator("#mob .mbody")).not.toContainText(/sample data/i);
   // Command palette (Ctrl+K) on a phone has only a search input: focus still moves in.
   await pill.focus();
   await page.keyboard.press("Control+K");
@@ -565,13 +592,13 @@ test("mobile 390 px: no demo banner, connection dialog and pipeline fit without 
   await expect(page.locator("#modal")).not.toHaveClass(/on/);
   await expect(pill).toBeFocused();
   await page.locator("#mob nav.mtab").getByRole("button", { name: /Pipeline/ }).click();
-  await expect(page.locator("#mob .mcard")).toHaveCount(7);
+  await expect(page.locator("#mob .mcard")).toHaveCount(5);
   const overflow2 = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow2).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });
 
-test("axe smoke on the demo page: no serious or critical WCAG A/AA violations", async ({ page }) => {
+test("axe smoke on the signed-out page: no serious or critical WCAG A/AA violations", async ({ page }) => {
   await H.openApp(page, baseUrl, { signedOut: true });
   const axeSource = fs.readFileSync(path.join(__dirname, "..", "node_modules", "axe-core", "axe.min.js"), "utf8");
   await page.addScriptTag({ content: axeSource });
@@ -584,7 +611,8 @@ test("axe smoke on the demo page: no serious or critical WCAG A/AA violations", 
 });
 
 test("keyboard: Enter in a single-line dialog field runs the primary action", async ({ page }) => {
-  const { errors } = await H.openApp(page, baseUrl, { signedOut: true });
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
   await page.getByRole("button", { name: "New opportunity" }).click();
   await page.locator("#mx-acct").fill("Enter Deal Co");
   await page.locator("#mx-acct").press("Enter");
@@ -600,7 +628,8 @@ test("keyboard: Enter in a single-line dialog field runs the primary action", as
 });
 
 test("mobile: Add consumable clamps negative price and minimum to 0", async ({ page }) => {
-  await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 390, height: 844 } });
+  const { network } = await H.openApp(page, baseUrl, { viewport: { width: 390, height: 844 } });
+  await H.waitPill(page, "Dataverse live");
   await page.locator("#mob nav.mtab").getByRole("button", { name: /Pipeline/ }).click();
   await page.locator("#mob .mcard", { hasText: "NYC Health + Hospitals" }).click();
   await page.locator('#mob [data-act="addPr"]').first().click();
@@ -608,10 +637,8 @@ test("mobile: Add consumable clamps negative price and minimum to 0", async ({ p
   await page.locator("#mx-pu").fill("-5");
   await page.locator("#mx-pm").fill("-100");
   await page.locator("#modal .dlg").getByRole("button", { name: "Add", exact: true }).click();
-  const stored = await page.evaluate(() => {
-    const s = JSON.parse(localStorage.getItem("bevlytiq-sales-hub-v1") || "{}");
-    return Object.values(s.opps || {}).flatMap((o) => o.pricing || []).find((p) => p.desc === "Neg probe");
-  });
+  const w = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && String(x.body.cr714_payload || "").includes("Neg probe"));
+  const stored = JSON.parse(w.body.cr714_payload).pricing.find((p) => p.desc === "Neg probe");
   expect(stored).toBeTruthy();
   expect(stored.unitPrice).toBe(0);
   expect(stored.minMonthly).toBe(0);
@@ -621,7 +648,8 @@ test("mobile: Add consumable clamps negative price and minimum to 0", async ({ p
 });
 
 test("mobile axe and headings: no serious violations, main landmark, one h1 per screen, ordered headings", async ({ page }) => {
-  await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 390, height: 844 } });
+  await H.openApp(page, baseUrl, { viewport: { width: 390, height: 844 } });
+  await H.waitPill(page, "Dataverse live");
   const axeSource = fs.readFileSync(path.join(__dirname, "..", "node_modules", "axe-core", "axe.min.js"), "utf8");
   await page.addScriptTag({ content: axeSource });
   const audit = async () =>
@@ -656,7 +684,8 @@ test("mobile axe and headings: no serious violations, main landmark, one h1 per 
 });
 
 test("desktop headings: each main screen has one h1 and no skipped heading level", async ({ page }) => {
-  await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 1440, height: 900 } });
+  await H.openApp(page, baseUrl, { viewport: { width: 1440, height: 900 } });
+  await H.waitPill(page, "Dataverse live");
   const axeSource = fs.readFileSync(path.join(__dirname, "..", "node_modules", "axe-core", "axe.min.js"), "utf8");
   await page.addScriptTag({ content: axeSource });
   for (const name of ["Today", "Pipeline", "Accounts", "Approvals", "Price book"]) {
@@ -674,18 +703,18 @@ test("desktop headings: each main screen has one h1 and no skipped heading level
   }
 });
 
-test("demo pill: desktop and phone show the visible label \"Demo data\", and the phone pill shows the live state", async ({ page }) => {
+test("signed-out pill: desktop and phone show \"Not connected\", and the phone pill shows the live state", async ({ page }) => {
   const { errors } = await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 1440, height: 900 } });
   const deskPill = page.locator("#desk .dh .sync");
   await expect(deskPill).toBeVisible();
-  await expect(deskPill).toHaveText("Demo data");
-  await expect(deskPill).toHaveAttribute("aria-label", "Data connection: Demo data");
-  await expect(deskPill).toHaveAttribute("title", /Sample data/);
+  await expect(deskPill).toHaveText("Not connected");
+  await expect(deskPill).toHaveAttribute("aria-label", "Data connection: Not connected");
+  await expect(deskPill).toHaveAttribute("title", /Not connected/);
   await page.setViewportSize({ width: 390, height: 844 });
   const mobPill = page.locator("#mob .mtop .sync");
   await expect(mobPill).toBeVisible();
-  await expect(mobPill).toHaveText("Demo data");
-  await expect(mobPill).toHaveAttribute("aria-label", "Data connection: Demo data");
+  await expect(mobPill).toHaveText("Not connected");
+  await expect(mobPill).toHaveAttribute("aria-label", "Data connection: Not connected");
   await mobPill.click();
   await page.locator("#modal .dlg").getByRole("button", { name: "Sign in to Dataverse" }).click();
   await expect(mobPill).toHaveText("Dataverse live");
@@ -716,7 +745,8 @@ test("mobile touch targets: phone views and sheets are at least 44 x 44 px", asy
       expect(overflow, `${where}: sideways scroll`).toBeLessThanOrEqual(1);
     }
   };
-  const { errors } = await H.openApp(page, baseUrl, { signedOut: true, viewport: { width: 390, height: 844 } });
+  const { errors } = await H.openApp(page, baseUrl, { viewport: { width: 390, height: 844 } });
+  await H.waitPill(page, "Dataverse live");
   await check("Today", "#mob");
   await page.locator('#mob .mtop .av[data-act="settings"]').click();
   await page.locator("#modal .dlg h2", { hasText: "Settings" }).waitFor();
