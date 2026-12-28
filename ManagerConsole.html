@@ -2175,7 +2175,7 @@
       }
 
       function splitInlineLabels(text) {
-        const labels = 'Note from Rep to Customer|Account Management Note \\(At time of email\\)|Masonville Link has been generated|Modified On|Modified By|Action Message|Action|Email information|Subject|To';
+        const labels = 'Note from Rep to Customer|Account Management Note \\(At time of email\\)|Masonville Link has been generated|Previous Follow-Up|New Follow-Up|Modified On|Modified By|Action Message|Action|Email information|Subject|To';
         const splitPattern = new RegExp(`(.)(?=(?:${labels})\\s*:)`, 'g');
         return text.split('\n').map(line => {
           if (/^\[[^\[\]]*\]$/.test(line.trim())) return line;
@@ -2221,13 +2221,13 @@
       }
 
       function renderEmailNote(text) {
-        const eventMatch = text.match(/\[Email\s+(Sent|Drafted)\]/i);
+        const eventMatch = text.match(/\[Email\s+(Sent|Drafted)(?:\s+via\s+Outlook\s+Web)?\]/i);
         const event = eventMatch ? eventMatch[1][0].toUpperCase() + eventMatch[1].slice(1).toLowerCase() : 'Sent';
         const readValue = (label, nextLabels) => {
           const next = nextLabels.map(v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
           const pattern = new RegExp(`(?:\\[)?${label}\\s*:\\s*([\\s\\S]*?)(?=\\s*(?:\\||\\]|${next})\\s*:|$)`, 'i');
           const found = text.match(pattern);
-          return found ? found[1].trim().replace(/^[\[(]+|[\])]+$/g, '').trim() : '';
+          return found ? found[1].trim().replace(/^[\[(]+/, '').replace(/[\])]+$/, '').replace(/\s*\|\s*$/, '').trim() : '';
         };
         const action = readValue('Action', ['Template', 'Subject']);
         const template = readValue('Template', ['Subject']);
@@ -2239,6 +2239,20 @@
         return `<div class="note-email-strip">${chips.join('')}</div>`;
       }
 
+      const NOTE_TAG_BANNERS = Object.freeze({
+        'act account note': 'Account Note',
+        'act call completed': 'Call Completed',
+        'act follow-up updated': 'Follow-Up Updated',
+        'help request': 'Help Request',
+        'help response': 'Manager Response',
+        'manager intervention': 'Manager Intervention',
+        'resolved': 'Resolved',
+        'system': 'System',
+        'logistics request': 'Logistics Request',
+        'lead conversion': 'Lead Converted',
+        'lead converted to customer': 'Lead Converted'
+      });
+
       function parseActNoteFields(text) {
         const fields = [];
         const body = [];
@@ -2247,6 +2261,10 @@
         const addField = (label, value) => {
           label = String(label || '').replace(/^\[+|\]+$/g, '').trim();
           value = String(value || '').replace(/^\[+|\]+$/g, '').replace(/[-–—\s]{3,}$/g, '').trim();
+          if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
+            const parsedDate = new Date(value);
+            if (!isNaN(parsedDate.getTime())) value = parsedDate.toLocaleString();
+          }
           if (!label || !value || value === '--' || /^[-–—\s._]+$/.test(value)) return;
           if (/^modified (?:on|by)$/i.test(label)) return;
           if (/^list$/i.test(label)) {
@@ -2274,20 +2292,28 @@
           }).trim();
           if (!t) return;
           if (/^email information:\s*$/i.test(t)) return;
+          const tagInline = t.match(/^\[([^\]]+)\]:\s*([\s\S]+)$/);
+          if (tagInline) {
+            const mapped = NOTE_TAG_BANNERS[tagInline[1].trim().toLowerCase()];
+            if (mapped) {
+              banner = banner ? (banner.includes(mapped) ? banner : `${banner} · ${mapped}`) : mapped;
+              body.push(tagInline[2].trim());
+              return;
+            }
+          }
           const bracket = t.match(/^\[([^\]]+)\]$/);
           if (bracket) {
             const inner = bracket[1].trim();
+            const tagBanner = NOTE_TAG_BANNERS[inner.toLowerCase()];
+            if (tagBanner) {
+              banner = banner ? (banner.includes(tagBanner) ? banner : `${banner} · ${tagBanner}`) : tagBanner;
+              return;
+            }
             const actionMatch = inner.match(/^(?:List:.*?\|\s*)?Action:\s*([^|]+)$/i);
             if (actionMatch) {
               const actionValue = actionMatch[1].trim();
               addField('Action', actionValue);
               if (!banner) banner = actionValue;
-              if (/^List:/i.test(inner)) {
-                inner.replace(/^List:\s*/i, '').split(/\s*\|\s*/).forEach(seg => {
-                  const m = seg.match(/^([A-Za-z][A-Za-z0-9 #\/&()_-]{1,60}):\s*([\s\S]+)$/);
-                  if (m && !/^action$/i.test(m[1])) addField(m[1], m[2]);
-                });
-              }
               return;
             }
             if (/^Lead Conversion:/i.test(inner)) {
@@ -2297,13 +2323,7 @@
               });
               return;
             }
-            if (/^List:/i.test(inner)) {
-              inner.replace(/^List:\s*/i, '').split(/\s*\|\s*/).forEach(seg => {
-                const m = seg.match(/^([A-Za-z][A-Za-z0-9 #\/&()_-]{1,60}):\s*([\s\S]+)$/);
-                if (m) addField(m[1], m[2]);
-              });
-              return;
-            }
+            if (/^List:/i.test(inner)) return;
             body.push(inner);
             return;
           }
@@ -2315,6 +2335,15 @@
               body.push(`${label}: ${value}`);
             } else if (/^modified (?:on|by)$/i.test(label)) {
               /* header already shows the note date and author */
+            } else if (/^action$/i.test(label)) {
+              const split = value.match(/^([A-Za-z0-9][A-Za-z0-9 #\/&._-]{0,30}?)([A-Z][a-z]+(?:[.,;:!?]?\s+[A-Za-z0-9'’.-]+){2,}.*)$/);
+              if (split) {
+                addField('Action', split[1].trim());
+                if (!banner) banner = split[1].trim();
+                body.push(split[2].trim());
+                return;
+              }
+              addField(label, value);
             } else {
               addField(label, value);
             }
@@ -2328,7 +2357,7 @@
       function formatActNoteHtml(raw) {
         const text = normalizeHistoryText(raw);
         if (!text) return '';
-        if (/\[Email\s+(?:Sent|Drafted)\]/i.test(text)) return renderEmailNote(text);
+        if (/\[Email\s+(?:Sent|Drafted)(?:\s+via\s+Outlook\s+Web)?\]/i.test(text)) return renderEmailNote(text);
         const parsed = parseActNoteFields(splitInlineLabels(text));
         const parts = [];
         if (parsed.banner) {
@@ -2347,7 +2376,16 @@
           parts.push(`<div class="note-fields">${parsed.fields.map(f => `<div class="note-field"><span class="note-field-label">${esc(f.label)}</span><span class="note-field-value">${formatInlineNote(f.value)}</span></div>`).join('')}</div>`);
         }
         if (parsed.body.length) {
-          parts.push(`<div class="note-body">${parsed.body.map(line => `<p class="note-line">${formatInlineNote(line)}</p>`).join('')}</div>`);
+          const mergedBody = [];
+          parsed.body.forEach(line => {
+            const prev = mergedBody[mergedBody.length - 1];
+            if (prev && /(?:\b(?:for|to|of|with|and|or|the|a|an)|,|:)$/i.test(prev)) {
+              mergedBody[mergedBody.length - 1] = `${prev} ${line}`;
+            } else {
+              mergedBody.push(line);
+            }
+          });
+          parts.push(`<div class="note-body">${mergedBody.map(line => `<p class="note-line">${formatInlineNote(line)}</p>`).join('')}</div>`);
         }
         return parts.join('');
       }
@@ -2359,19 +2397,102 @@
         return dvAll(path);
       }
 
+      function parseHistoryEntries(raw) {
+        const text = normalizeHistoryText(raw);
+        if (!text) return [];
+        const chunks = text
+          .split(/(?:^|\n)[ \t]*-{20,}[ \t]*(?=\n|$)/)
+          .map(chunk => chunk.trim())
+          .filter(Boolean);
+        if (chunks.length <= 1) return [];
+        const entries = [];
+        chunks.forEach(chunk => {
+          let body = chunk;
+          let author = '';
+          let dateText = '';
+          const dateMatch = body.match(/Modified On:\s*([^\n]+)/i);
+          if (dateMatch) {
+            dateText = dateMatch[1].trim();
+            body = body.replace(dateMatch[0], '');
+          }
+          const authorMatch = body.match(/(?:Modified By:|by:)\s*([^\n]+)/i);
+          if (authorMatch) {
+            author = authorMatch[1].trim();
+            body = body.replace(authorMatch[0], '');
+          }
+          body = body.trim();
+          if (!body) return;
+          entries.push({ author, dateText, raw: body });
+        });
+        return entries.length > 1 ? entries : [];
+      }
+
+      function entryDateIso(dateText, fallback) {
+        if (!dateText) return fallback;
+        const parsed = new Date(dateText);
+        return isNaN(parsed.getTime()) ? fallback : parsed.toISOString();
+      }
+
+      function noteTypeFromText(text, fallbackType) {
+        if (/\[manager intervention\]|\[resolved\]/i.test(text)) return 'resolved';
+        if (/\[help response\]/i.test(text)) return 'help-response';
+        if (/\[help request\]/i.test(text)) return 'help-request';
+        return fallbackType || 'note';
+      }
+
       function activitiesToNotes(activities) {
         const notes = [];
         activities.forEach(activity => {
           const help = /help/i.test(`${activity.type} ${activity.action} ${activity.note} ${activity.actionMessage}`);
           const repAuthor = activity.rep ? `${activity.rep} (Rep)` : 'ACT note';
           if (activity.note) {
-            notes.push({ id: activity.id, author: repAuthor, date: activity.date, type: help ? 'help-request' : 'note', text: activity.note, html: formatActNoteHtml(activity.note), actions: [] });
+            const entries = parseHistoryEntries(activity.note);
+            if (entries.length > 1) {
+              entries.forEach((entry, index) => {
+                const fallbackType = help ? 'help-request' : 'note';
+                notes.push({
+                  id: `${activity.id}-entry-${index}`,
+                  author: entry.author || repAuthor,
+                  date: entryDateIso(entry.dateText, activity.date),
+                  type: noteTypeFromText(entry.raw, fallbackType),
+                  text: entry.raw,
+                  html: formatActNoteHtml(entry.raw),
+                  actions: []
+                });
+              });
+            } else {
+              notes.push({
+                id: activity.id,
+                author: repAuthor,
+                date: activity.date,
+                type: noteTypeFromText(activity.note, help ? 'help-request' : 'note'),
+                text: activity.note,
+                html: formatActNoteHtml(activity.note),
+                actions: []
+              });
+            }
           }
           if (activity.actionMessage && !activity.note) {
-            notes.push({ id: `${activity.id}-msg`, author: repAuthor, date: activity.date, type: help ? 'help-request' : 'note', text: activity.actionMessage, actions: [] });
+            notes.push({
+              id: `${activity.id}-msg`,
+              author: repAuthor,
+              date: activity.date,
+              type: noteTypeFromText(activity.actionMessage, help ? 'help-request' : 'note'),
+              text: activity.actionMessage,
+              html: formatActNoteHtml(activity.actionMessage),
+              actions: []
+            });
           }
           if (activity.managerNote) {
-            notes.push({ id: `${activity.id}-manager`, author: managerAuthorLabel(), date: activity.date, type: 'manager-note', text: activity.managerNote, html: formatActNoteHtml(activity.managerNote), actions: [] });
+            notes.push({
+              id: `${activity.id}-manager`,
+              author: managerAuthorLabel(),
+              date: activity.date,
+              type: 'manager-note',
+              text: activity.managerNote,
+              html: formatActNoteHtml(activity.managerNote),
+              actions: []
+            });
           }
         });
         return notes.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
