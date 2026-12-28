@@ -1238,12 +1238,10 @@ if(!window.KPIObserverHub){
       if (kind === 'ready') {
           el.classList.add('last-review-ready');
           window.setConnectionStatus('archive', 'ok', 'Archive: Found', message || 'Prior review search completed and matching archive results were found.');
-      }
-      if (kind === 'warning') {
+      } else if (kind === 'warning') {
           el.classList.add('last-review-warning');
           window.setConnectionStatus('archive', 'warning', 'Archive: Not Found', message || 'Prior review search completed, but no matching archive result was found.');
-      }
-      if (kind === 'error') {
+      } else if (kind === 'error') {
           el.classList.add('last-review-warning');
           window.setConnectionStatus('archive', 'error', label || 'Archive: Unavailable', message || 'Archive search failed. Check the connection and try again.');
       }
@@ -2646,7 +2644,6 @@ if(!window.KPIObserverHub){
             () => {
               if (lookupGeneration !== window.__employeeLookupGeneration) return;
               try { window.__historyRequestController?.abort?.(); } catch (_) {}
-              window.setConnectionStatus?.('archive','warning','Archive: Timed Out','Archive lookup exceeded 30 seconds. Continue the review or retry the lookup.');
               setLastReviewStatus('error', 'Prior review search timed out', 'Archive: Timed Out');
             }
           );
