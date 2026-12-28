@@ -273,6 +273,15 @@ if(!window.KPIObserverHub){
     });
     return window.__assetPromises[href];
   };
+  window.ensureMammothReady = function() {
+    if (typeof mammoth !== 'undefined') return Promise.resolve(mammoth);
+    if (!window.__mammothWarmupPromise) {
+      window.__mammothWarmupPromise = window.loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js', 'mammoth')
+        .then(() => (typeof mammoth !== 'undefined' ? mammoth : null))
+        .catch(err => { console.warn('Mammoth warmup failed:', err); return null; });
+    }
+    return Promise.resolve(window.__mammothWarmupPromise).then(lib => lib || (typeof mammoth !== 'undefined' ? mammoth : null));
+  };
   window.ensureDocumentLibraries = async function(kind = 'all') {
     const needsPdf = kind === 'all' || kind === 'pdf';
     const needsDocx = kind === 'all' || kind === 'docx';
@@ -288,7 +297,7 @@ if(!window.KPIObserverHub){
       // Mammoth is only needed for KPI text extraction. Load it in parallel, but do not
       // delay the visible side-by-side document while the extractor downloads.
       if (typeof mammoth === 'undefined' && !window.__mammothWarmupPromise) {
-        window.__mammothWarmupPromise = window.loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js', 'mammoth').catch(err => { console.warn('Mammoth warmup failed:', err); return null; });
+        window.ensureMammothReady();
       }
     }
     await Promise.all(jobs);
@@ -2239,8 +2248,8 @@ if(!window.KPIObserverHub){
                           // Silent Background Parse
                           await pdfLibraryPromise;
                           if (typeof pdfjsLib !== 'undefined') {
-                              const loadingTask = pdfjsLib.getDocument({data: bytes});
-                              loadingTask.promise.then(async function(pdf) {
+                              try {
+                                  const pdf = await pdfjsLib.getDocument({data: bytes}).promise;
                                   const cellResult = await window.extractPdfTableCells(pdf);
                                   const parseText = cellResult && cellResult.text ? cellResult.text : '';
                                   if (parseText) {
@@ -2255,7 +2264,9 @@ if(!window.KPIObserverHub){
                                   }
                                   const dateText = cellResult && cellResult.allText ? cellResult.allText : parseText;
                                   setLastReviewCompletedFromText(dateText, fileName);
-                              }).catch(err => console.error("PDF Parse Error:", err));
+                              } catch (pdfParseError) {
+                                  console.error("PDF Parse Error:", pdfParseError);
+                              }
                           }
                       } else {
                           await window.ensureDocumentLibraries('docx');
@@ -2316,13 +2327,19 @@ if(!window.KPIObserverHub){
                           }
 
                           // Silent Background Parse
-                          if (typeof mammoth !== 'undefined') {
-                              const bufferCopy = bytes.buffer.slice(0);
-                              mammoth.extractRawText({ arrayBuffer: bufferCopy }).then(res => {
+                          const mammothLib = await window.ensureMammothReady?.();
+                          if (mammothLib || typeof mammoth !== 'undefined') {
+                              try {
+                                  const bufferCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                                  const res = await (typeof mammoth !== 'undefined' ? mammoth : mammothLib).extractRawText({ arrayBuffer: bufferCopy });
                                   const cleanedText = cleanupPriorReviewText(res.value);
                                   window.parseLastMonthMetrics(cleanedText, fileName);
                                   setLastReviewCompletedFromText(cleanedText, fileName);
-                              }).catch(err => console.error("DOCX Parse Error:", err));
+                              } catch (docxParseError) {
+                                  console.error("DOCX Parse Error:", docxParseError);
+                              }
+                          } else {
+                              console.warn('DOCX parsing skipped because the Mammoth extractor did not load.');
                           }
                       }
                   } catch (decodeErr) {
@@ -3928,7 +3945,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   return {pages:sections.length,tables,textLength:text.length};
  }
  async function mammothFallback(arrayBuffer,container,fileName,reason){
-  await window.ensureDocumentLibraries('docx');
+  await window.ensureMammothReady?.();
   if(typeof mammoth==='undefined')throw reason||new Error('Both DOCX renderers are unavailable.');
   const result=await mammoth.convertToHtml({arrayBuffer:arrayBuffer.slice(0)},{
    includeDefaultStyleMap:true,
@@ -4597,16 +4614,31 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       .split(/\n+/).map(clean).filter(Boolean)
       .filter(x=>!/^page\s+\d+\s+of\s+\d+/i.test(x)&&!/^wb\s*mason\s*\|/i.test(x));
   }
+  const PERIOD_ONLY_LINE=/^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|(?:Q[1-4]|First|Second|Third|Fourth)\s+(?:Quarter\s+)?\d{4}|\d{4}-\d{2})$/i;
+  const RATING_ONLY_LINE=/^(?:[↑→↓▶]\s*)?(?:EE|ME|BE|N\/A|NA)$/i;
+  const PLACEHOLDER_VALUE_LINE=/^(?:[—–-]+|N\/A|NA)$/i;
   function looksLikeMetricLabel(line){
     const t=clean(line);
     if(!t||t.length>115) return false;
+    if(PERIOD_ONLY_LINE.test(t)) return false;
     if(/^(last|this|current)\s+month\b/i.test(t)) return false;
-    if(/^(date|agent name|manager|subject|summary|opportunities|best practices|action plan|statement|signature)/i.test(t)) return false;
+    if(/^(?:period|ratings?|legend|performance\s+scorecard|monthly\s+results|coaching|observed\s+opportunities|date|agent name|manager|subject|summary|opportunities|best practices|action plan|statement|signature)\b/i.test(t)) return false;
     return /[A-Za-z]/.test(t) && !/^[↑→↓▶]?\s*(?:\d|EE\b|ME\b|BE\b|N\/A\b)/i.test(t);
   }
   function looksLikeMetricValue(line){
     const t=clean(line);
-    return /^(?:[↑→↓▶]\s*)?(?:\d|EE\b|ME\b|BE\b|N\/A\b|NA\b)/i.test(t);
+    if(RATING_ONLY_LINE.test(t)) return false;
+    return /^(?:[↑→↓▶]\s*)?(?:\d|EE\b|ME\b|BE\b|N\/A\b|NA\b|[—–-])/i.test(t);
+  }
+  function metricLineKind(line){
+    const t=clean(line);
+    if(!t) return '';
+    if(RATING_ONLY_LINE.test(t)) return 'rating';
+    if(PERIOD_ONLY_LINE.test(t)) return 'period';
+    if(/^(?:ratings?\b|legend\b|performance\s+scorecard\b|monthly\s+results\b|coaching\b|observed\s+opportunities\b)/i.test(t)) return 'noise';
+    if(PLACEHOLDER_VALUE_LINE.test(t)||looksLikeMetricValue(t)) return 'value';
+    if(looksLikeMetricLabel(t)) return 'label';
+    return '';
   }
   function normalizeParsedKpiValue(label,value){
     const key=norm(label),raw=clean(value).replace(/^\s*[↑→↓▶]\s*/, '').trim();
@@ -4645,30 +4677,57 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     labels.forEach((item,index)=>{if(index>=values.length)return;const value=normalizeParsedKpiValue(item.canonical,values[index]);if(value&&!Object.keys(result).some(key=>norm(key)===norm(item.canonical)))result[item.canonical]=value});
     return result;
   }
-  function parseMetricBlock(lines,start,end){
-    const block=lines.slice(start+1,end).map(clean).filter(Boolean);
-    if(block.length<2)return {};
-    // Word/PDF extraction emits all KPI labels first and all values second. Select the
-    // boundary with the greatest number of valid one-to-one pairs instead of treating
-    // an early N/A cell or a numeric-looking label as the boundary.
-    let best=null;
-    for(let split=1;split<block.length;split++){
-      const labels=block.slice(0,split).filter(looksLikeMetricLabel);
-      const values=block.slice(split).filter(looksLikeMetricValue);
-      if(!labels.length||!values.length)continue;
-      const pairs=Math.min(labels.length,values.length);
-      const imbalance=Math.abs(labels.length-values.length);
-      const contamination=block.slice(0,split).filter(looksLikeMetricValue).length+block.slice(split).filter(looksLikeMetricLabel).length;
-      const score=pairs*20-imbalance*4-contamination*7;
-      if(!best||score>best.score)best={score,labels,values};
-    }
-    if(!best)return {};
+  function parseMetricPairs(block){
     const result={};
-    best.labels.map(label=>({label,key:canonicalParsedKpiLabel(label)})).filter(item=>item.key!=='__IGNORE__').slice(0,best.values.length).forEach((item,i)=>{
-      const label=item.label,key=item.key,value=normalizeParsedKpiValue(key,best.values[i]);
-      if(key&&value&&!Object.keys(result).some(existing=>norm(existing)===norm(key)))result[key]=value;
+    const add=(label,value)=>{
+      const key=canonicalParsedKpiLabel(label);
+      if(!key||key==='__IGNORE__')return;
+      const normalized=normalizeParsedKpiValue(key,value);
+      if(!normalized)return;
+      if(!Object.keys(result).some(existing=>norm(existing)===norm(key)))result[key]=normalized;
+    };
+    for(let i=0;i<block.length;){
+      const kind=metricLineKind(block[i]);
+      if(kind!=='label'){i++;continue;}
+      const labels=[];
+      while(i<block.length&&metricLineKind(block[i])==='label'){labels.push(clean(block[i]));i++;}
+      const values=[];
+      while(i<block.length){
+        const nextKind=metricLineKind(block[i]);
+        if(nextKind==='label')break;
+        if(nextKind==='value'){values.push(clean(block[i]));i++;continue;}
+        i++;
+      }
+      labels.slice(0,values.length).forEach((label,index)=>add(label,values[index]));
+    }
+    return result;
+  }
+  function parseMetricBlock(lines,start,end,headerLabels){
+    const block=lines.slice(start+1,end).map(clean).filter(Boolean).filter(line=>{
+      const kind=metricLineKind(line);
+      return kind==='label'||kind==='value';
     });
-    return recoverKnownKpiPairs(block,result);
+    if(block.length<2)return {};
+    let result=parseMetricPairs(block);
+    const headers=Array.isArray(headerLabels)?headerLabels.map(clean).filter(Boolean):[];
+    if(headers.length&&metricLineKind(block[0])==='value'){
+      const withHeaders=parseMetricPairs(headers.concat(block));
+      if(Object.keys(withHeaders).length>Object.keys(result).length)result=withHeaders;
+    }
+    if(!Object.keys(result).length)result=recoverKnownKpiPairs(block,result);
+    return result;
+  }
+  function metricHeaderLabelsBefore(lines,index){
+    const labels=[];
+    for(let i=index-1;i>=Math.max(0,index-24);i--){
+      const t=clean(lines[i]);
+      if(!t)continue;
+      if(PERIOD_ONLY_LINE.test(t))continue;
+      if(looksLikeMetricLabel(t)){labels.unshift(t);continue;}
+      if(labels.length)break;
+      if(/^(?:performance\s+scorecard|monthly\s+results|ratings?)\b/i.test(t))break;
+    }
+    return labels;
   }
   function addLegacyAliases(metrics){
     const aliases={
@@ -4727,10 +4786,18 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const lastIndex=lines.findIndex(x=>previousHeader.test(x));
     const thisIndex=lines.findIndex((x,i)=>i>lastIndex&&currentHeader.test(x));
     const stopIndex=lines.findIndex((x,i)=>i>(thisIndex>-1?thisIndex:lastIndex)&&/^(?:(?:last|previous)\s+(?:month|quarter)\s+(?:daily|monthly)|opportunities\s+(?:last|previous)\s+(?:month|quarter))/i.test(x));
-    const metrics=lastIndex>-1 ? parseMetricBlock(lines,lastIndex,thisIndex>-1?thisIndex:(stopIndex>-1?stopIndex:lines.length)) : {};
+    const headerLabels=lastIndex>-1?metricHeaderLabelsBefore(lines,lastIndex):[];
+    const metrics=lastIndex>-1 ? parseMetricBlock(lines,lastIndex,thisIndex>-1?thisIndex:(stopIndex>-1?stopIndex:lines.length),headerLabels) : {};
     addLegacyAliases(metrics);
     const header=lines[lastIndex]||'', headerMatch=header.match(previousHeader);
-    let previousPeriod=headerMatch?clean(header.slice(headerMatch[0].length).replace(/^\s*[-:]?\s*/,'')):'';
+    let previousPeriod=headerMatch?clean(header.slice(headerMatch[0].length).replace(/^[\s\-–—:|]+/,'').replace(/^[(\[]+|[)\]]+$/g,'')):'';
+    if(!previousPeriod&&lastIndex>-1){
+      for(let i=lastIndex+1;i<Math.min(lines.length,lastIndex+4);i++){
+        const t=clean(lines[i]);
+        if(PERIOD_ONLY_LINE.test(t)){previousPeriod=t;break;}
+        if(looksLikeMetricValue(t)||looksLikeMetricLabel(t))break;
+      }
+    }
     if(!previousPeriod||/^(?:month\s+year|quarter|qtr)$/i.test(previousPeriod)){
       const summary=lines.find(x=>/performance\s+(?:mom|for)\b/i.test(x))||'';
       const periods=[...summary.matchAll(/(?:Q[1-4]|First|Second|Third|Fourth|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+20\d{2}/gi)].map(x=>clean(x[0]));
@@ -4751,7 +4818,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const applyParsedOpportunities=()=>{
       const field=document.getElementById('eom-opportunities-last-month');
       if(!field||!parsedOpportunities)return false;
-      field.value=parsedOpportunities;field.setAttribute('value',parsedOpportunities);field.readOnly=true;field.dataset.source='parsed-prior-review';
+      field.value=parsedOpportunities;field.setAttribute('value',parsedOpportunities);field.readOnly=false;field.dataset.source='parsed-prior-review';
       field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));return true;
     };
     applyParsedOpportunities();setTimeout(applyParsedOpportunities,100);setTimeout(applyParsedOpportunities,750);setTimeout(applyParsedOpportunities,2000);
@@ -10628,7 +10695,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
  function apply(value,source='parsed-retry'){
   const field=document.getElementById('eom-opportunities-last-month');value=clean(value);
   if(!field||!value)return false;
-  field.value=value;field.setAttribute('value',value);field.readOnly=true;field.dataset.source=source;field.dataset.previousOpportunityLoaded='true';
+  field.value=value;field.setAttribute('value',value);field.readOnly=false;field.dataset.source=source;field.dataset.previousOpportunityLoaded='true';
   window.previousReviewOpportunitiesLastMonth=value;
   window.previousReviewSnapshot=window.previousReviewSnapshot||{fileName:'',metrics:{}};
   window.previousReviewSnapshot.opportunities=value;window.previousReviewSnapshot.opportunitiesLastMonth=value;
