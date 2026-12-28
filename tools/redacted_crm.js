@@ -571,8 +571,16 @@
     }
     var brand = $('.crm-brand', host);
     var quick = document.getElementById('crm-quickviews');
+    var filterBar = document.getElementById('filter-bar-container');
     var popover = document.getElementById('topbar-utility-controls');
-    [brand, quick, metrics, session, toolbar, popover].forEach(function (node) {
+    if (quick) {
+      if (filterBar) {
+        if (quick.parentElement !== filterBar) filterBar.insertBefore(quick, filterBar.firstChild);
+      } else {
+        host.appendChild(quick);
+      }
+    }
+    [brand, metrics, session, toolbar, popover].forEach(function (node) {
       if (node) host.appendChild(node);
     });
   }
@@ -593,6 +601,7 @@
     if (!$('#crm-quickviews')) {
       var bar = document.createElement('nav');
       bar.id = 'crm-quickviews';
+      bar.className = 'crm-filter-views';
       bar.setAttribute('aria-label', 'Quick account views');
       bar.innerHTML =
         '<div class="crm-qv-tabs" role="group" aria-label="Quick views">' +
@@ -603,7 +612,8 @@
           '<button type="button" class="crm-qv" data-crm-view="intro" aria-pressed="false">Intros</button>' +
         '</div>' +
         '<button type="button" class="crm-filter-toggle" id="crm-filter-toggle" aria-expanded="false">All filters</button>';
-      host.insertBefore(bar, toolbar);
+      if (filterBar) filterBar.insertBefore(bar, filterBar.firstChild);
+      else host.insertBefore(bar, toolbar);
       if (filterBar) toolbar.appendChild(filterBar);
       $all('.crm-qv', bar).forEach(function (button) {
         button.addEventListener('click', function () { applyQuickView(button.getAttribute('data-crm-view')); });
@@ -708,6 +718,14 @@
     }
     var historyLabel = document.querySelector('.history-title-line .text-xs');
     if (historyLabel && /History Feed/i.test(historyLabel.textContent || '')) historyLabel.textContent = 'Activity timeline';
+    var reviewBtn = document.querySelector('#history-column #ar-launch');
+    if (reviewBtn && !reviewBtn.hasAttribute('aria-label')) reviewBtn.setAttribute('aria-label', 'Open Review Workspace');
+    var altBody = document.querySelector('#history-column #alt-address-body');
+    if (altBody) {
+      if (!altBody.hasAttribute('tabindex')) altBody.setAttribute('tabindex', '0');
+      if (!altBody.hasAttribute('role')) altBody.setAttribute('role', 'region');
+      if (!altBody.hasAttribute('aria-label')) altBody.setAttribute('aria-label', 'Alternate addresses');
+    }
     var search = document.getElementById('search-bar');
     if (search) {
       search.setAttribute('placeholder', 'Search accounts, contacts, account no...');
@@ -718,11 +736,336 @@
     bindThemeToggle();
   }
 
+  // The host email modal markup has no handlers for Bold, Italic, Underline,
+  // Insert Link and Insert Image. Wire those toolbar controls here so the host
+  // page stays unchanged outside the crm-redesign blocks.
+  var EMAIL_SAVED_RANGE = null;
+  var EMAIL_INSERT_RANGE = null;
+
+  function emailEditorNode() { return document.getElementById('email-modal-body'); }
+
+  function emailModalOpen() {
+    var modal = document.getElementById('email-modal');
+    return !!modal && modal.style.display !== 'none' && !modal.classList.contains('hidden');
+  }
+
+  function rangeInsideEmail(editor, range) {
+    if (!editor || !range) return false;
+    var container = range.commonAncestorContainer;
+    if (container && container.nodeType === 3) container = container.parentNode;
+    return !!container && (container === editor || editor.contains(container));
+  }
+
+  function emailRangeInEditor(editor) {
+    var selection = window.getSelection ? window.getSelection() : null;
+    if (!selection || !selection.rangeCount) return null;
+    var range = selection.getRangeAt(0);
+    return rangeInsideEmail(editor, range) ? range.cloneRange() : null;
+  }
+
+  function rememberEmailRange() {
+    var editor = emailEditorNode();
+    if (!editor) return;
+    var range = emailRangeInEditor(editor);
+    if (range) EMAIL_SAVED_RANGE = range.cloneRange();
+  }
+
+  function emailSelectionRange(editor) {
+    return emailRangeInEditor(editor) || (rangeInsideEmail(editor, EMAIL_SAVED_RANGE) ? EMAIL_SAVED_RANGE.cloneRange() : null);
+  }
+
+  function focusEmailEditorAt(editor, range) {
+    editor.focus();
+    var selection = window.getSelection ? window.getSelection() : null;
+    if (!selection) return null;
+    selection.removeAllRanges();
+    if (range && rangeInsideEmail(editor, range)) {
+      selection.addRange(range);
+      return range.cloneRange();
+    }
+    var end = document.createRange();
+    end.selectNodeContents(editor);
+    end.collapse(false);
+    selection.addRange(end);
+    return end.cloneRange();
+  }
+
+  function notifyEmailEditorChange(editor) {
+    try { editor.dispatchEvent(new Event('input', { bubbles: true })); } catch (error) { /* keep going */ }
+  }
+
+  function emailDefaultInsertRange(editor) {
+    var range = document.createRange();
+    var signature = editor.querySelector('.act-email-signature');
+    while (signature && signature.parentNode && signature.parentNode !== editor) signature = signature.parentNode;
+    if (signature && signature.parentNode === editor) range.setStartBefore(signature);
+    else { range.selectNodeContents(editor); range.collapse(false); }
+    return range;
+  }
+
+  function updateEmailFormatState() {
+    var editor = emailEditorNode();
+    var active = { bold: false, italic: false, underline: false };
+    if (editor && emailModalOpen() && document.activeElement === editor) {
+      ['bold', 'italic', 'underline'].forEach(function (command) {
+        try { active[command] = document.queryCommandState(command); } catch (error) { active[command] = false; }
+      });
+    }
+    $all('#email-modal .outlook-tool-btn[data-crm-email-format]').forEach(function (button) {
+      var command = button.getAttribute('data-crm-email-format');
+      button.setAttribute('aria-pressed', active[command] ? 'true' : 'false');
+    });
+  }
+
+  function toggleEmailFormat(command) {
+    var editor = emailEditorNode();
+    if (!editor || !emailModalOpen()) return false;
+    focusEmailEditorAt(editor, emailSelectionRange(editor));
+    var applied = false;
+    try { applied = document.execCommand(command, false, null); } catch (error) { applied = false; }
+    rememberEmailRange();
+    updateEmailFormatState();
+    return applied;
+  }
+
+  function normalizeEmailLink(raw) {
+    var value = String(raw == null ? '' : raw).trim();
+    if (!value || /\s/.test(value)) return '';
+    var scheme = value.match(/^(https?:\/\/|mailto:|tel:)(.*)$/i);
+    if (scheme) return scheme[2].replace(/^\/+/, '') ? value : '';
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return '';
+    if (value.indexOf('//') === 0) return 'https:' + value;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'mailto:' + value;
+    return 'https://' + value;
+  }
+
+  function promptEmailLink() {
+    var editor = emailEditorNode();
+    if (!editor || !emailModalOpen()) return false;
+    var range = emailSelectionRange(editor);
+    EMAIL_INSERT_RANGE = range ? range.cloneRange() : null;
+    var raw = window.prompt('Link URL (web, email or phone):', 'https://');
+    if (raw === null) return false;
+    var url = normalizeEmailLink(raw);
+    if (!url) {
+      notify('Enter a valid link', 'Use a web address, email address or phone number.', 'error');
+      return false;
+    }
+    focusEmailEditorAt(editor, range || EMAIL_INSERT_RANGE || emailDefaultInsertRange(editor));
+    var selection = window.getSelection ? window.getSelection() : null;
+    if (!selection) return false;
+    var current = selection.rangeCount ? selection.getRangeAt(0) : null;
+    var linked = false;
+    if (current && !current.collapsed) {
+      try { linked = document.execCommand('createLink', false, url); } catch (error) { linked = false; }
+    }
+    if (!linked) {
+      var target = current && rangeInsideEmail(editor, current) ? current.cloneRange() : emailDefaultInsertRange(editor);
+      selection.removeAllRanges();
+      selection.addRange(target);
+      var anchor = document.createElement('a');
+      anchor.setAttribute('href', url);
+      if (!target.collapsed) {
+        anchor.appendChild(target.extractContents());
+      } else {
+        anchor.textContent = url.replace(/^mailto:/i, '');
+      }
+      target.insertNode(anchor);
+      var caret = document.createRange();
+      if (target.collapsed) {
+        var spacer = document.createTextNode(' ');
+        anchor.parentNode.insertBefore(spacer, anchor.nextSibling);
+        caret.setStartAfter(spacer);
+      } else {
+        caret.setStartAfter(anchor);
+      }
+      caret.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(caret);
+    }
+    rememberEmailRange();
+    updateEmailFormatState();
+    notifyEmailEditorChange(editor);
+    return true;
+  }
+
+  function ensureEmailImageInput() {
+    var input = document.getElementById('crm-email-image-input');
+    if (input) return input;
+    input = document.createElement('input');
+    input.type = 'file';
+    input.id = 'crm-email-image-input';
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
+    input.className = 'hidden';
+    input.setAttribute('aria-hidden', 'true');
+    input.tabIndex = -1;
+    input.addEventListener('change', handleEmailImageSelection);
+    document.body.appendChild(input);
+    return input;
+  }
+
+  function readEmailImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('read')); };
+      reader.onload = function () {
+        var dataUrl = String(reader.result || '');
+        var image = new Image();
+        image.onerror = function () { reject(new Error('decode')); };
+        image.onload = function () {
+          var width = image.naturalWidth || image.width || 1;
+          var height = image.naturalHeight || image.height || 1;
+          var maxSide = 1200;
+          var scale = Math.min(1, maxSide / width, maxSide / height);
+          if (scale === 1 && dataUrl.length <= 1000000) { resolve(dataUrl); return; }
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width * scale));
+          canvas.height = Math.max(1, Math.round(height * scale));
+          var context = canvas.getContext('2d');
+          if (!context) { resolve(dataUrl); return; }
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          if (/^image\/(png|gif)$/i.test(file.type || '')) {
+            var png = canvas.toDataURL('image/png');
+            resolve(png.length > 1500000 ? canvas.toDataURL('image/jpeg', 0.85) : png);
+          } else {
+            resolve(canvas.toDataURL('image/jpeg', 0.85));
+          }
+        };
+        image.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function insertEmailImage(editor, dataUrl, alt) {
+    var range = rangeInsideEmail(editor, EMAIL_INSERT_RANGE) ? EMAIL_INSERT_RANGE.cloneRange() : emailSelectionRange(editor);
+    focusEmailEditorAt(editor, range || emailDefaultInsertRange(editor));
+    var selection = window.getSelection ? window.getSelection() : null;
+    if (!selection || !selection.rangeCount) return false;
+    var target = selection.getRangeAt(0);
+    if (!rangeInsideEmail(editor, target)) {
+      target = emailDefaultInsertRange(editor);
+      selection.removeAllRanges();
+      selection.addRange(target);
+    }
+    if (!target.collapsed) target.deleteContents();
+    var image = document.createElement('img');
+    image.setAttribute('src', dataUrl);
+    image.setAttribute('alt', alt || 'Inserted image');
+    image.setAttribute('style', 'max-width:100%;height:auto;');
+    target.insertNode(image);
+    var caret = document.createRange();
+    caret.setStartAfter(image);
+    caret.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    EMAIL_SAVED_RANGE = caret.cloneRange();
+    EMAIL_INSERT_RANGE = null;
+    updateEmailFormatState();
+    notifyEmailEditorChange(editor);
+    return true;
+  }
+
+  function handleEmailImageSelection(event) {
+    var input = event.target;
+    var file = input && input.files && input.files[0];
+    if (input) input.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpe?g|gif|webp|bmp)$/i.test(file.type || '')) {
+      notify('Choose an image file', 'Use a PNG, JPG, GIF, WebP or BMP image.', 'error');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      notify('Image too large', 'Choose an image under 10 MB.', 'error');
+      return;
+    }
+    readEmailImageFile(file).then(function (dataUrl) {
+      var editor = emailEditorNode();
+      if (!dataUrl || !editor || !emailModalOpen()) return;
+      insertEmailImage(editor, dataUrl, file.name || 'Inserted image');
+    }).catch(function () {
+      notify('Could not insert that image', 'Try another image file.', 'error');
+    });
+  }
+
+  function openEmailImagePicker() {
+    var editor = emailEditorNode();
+    if (!editor || !emailModalOpen()) return false;
+    var range = emailSelectionRange(editor);
+    EMAIL_INSERT_RANGE = range ? range.cloneRange() : null;
+    var input = ensureEmailImageInput();
+    input.value = '';
+    input.click();
+    return true;
+  }
+
+  function runEmailToolbarAction(name) {
+    var key = String(name || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (key === 'bold' || key === 'italic' || key === 'underline') return toggleEmailFormat(key);
+    if (key === 'createlink' || key === 'link' || key === 'insertlink') return promptEmailLink();
+    if (key === 'insertimage' || key === 'image') return openEmailImagePicker();
+    return false;
+  }
+
+  function bindEmailToolbar() {
+    var modal = document.getElementById('email-modal');
+    var editor = emailEditorNode();
+    if (!modal || !editor || modal.dataset.crmEmailToolbar === '1') return;
+    modal.dataset.crmEmailToolbar = '1';
+    if (typeof window.formatEmailDoc !== 'function') {
+      window.formatEmailDoc = function (command) { return runEmailToolbarAction(command); };
+    }
+    var actions = {
+      bold: { kind: 'format', command: 'bold' },
+      italic: { kind: 'format', command: 'italic' },
+      underline: { kind: 'format', command: 'underline' },
+      'insert link': { kind: 'link' },
+      'insert image': { kind: 'image' }
+    };
+    $all('.outlook-tool-btn', modal).forEach(function (button) {
+      var title = clean(button.getAttribute('title') || '').toLowerCase();
+      var action = actions[title];
+      if (!action || button.hasAttribute('onclick')) return;
+      button.setAttribute('type', 'button');
+      if (!button.hasAttribute('aria-label')) button.setAttribute('aria-label', button.getAttribute('title'));
+      if (action.kind === 'format') {
+        button.setAttribute('data-crm-email-format', action.command);
+        button.setAttribute('aria-pressed', 'false');
+      }
+      button.addEventListener('mousedown', function (event) {
+        event.preventDefault();
+        rememberEmailRange();
+      });
+      button.addEventListener('click', function () {
+        if (action.kind === 'format') runEmailToolbarAction(action.command);
+        else if (action.kind === 'link') runEmailToolbarAction('createLink');
+        else runEmailToolbarAction('insertImage');
+      });
+    });
+    ['keyup', 'mouseup', 'focus', 'input'].forEach(function (type) {
+      editor.addEventListener(type, rememberEmailRange);
+    });
+    document.addEventListener('selectionchange', function () {
+      if (!emailModalOpen()) return;
+      if (emailRangeInEditor(editor)) rememberEmailRange();
+      updateEmailFormatState();
+    });
+    editor.addEventListener('blur', function () { setTimeout(updateEmailFormatState, 0); });
+    if (typeof MutationObserver !== 'undefined') {
+      new MutationObserver(function () {
+        if (!emailModalOpen()) EMAIL_INSERT_RANGE = null;
+        updateEmailFormatState();
+      }).observe(modal, { attributes: true, attributeFilter: ['class', 'style'] });
+    }
+    ensureEmailImageInput();
+  }
+
   function bindEvents() {
     installBrandGuards();
     bindThemeToggle();
     bindStepActions();
     bindToolsMenu();
+    bindEmailToolbar();
     bindClick('#crm-save-btn', function () {
       if (!window.hasUnsavedChanges) { notify('No unsaved changes', 'Edit a note or field before saving.', 'info'); return; }
       if (typeof window.handleCustomSave !== 'function') return;

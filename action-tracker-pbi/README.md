@@ -1,8 +1,15 @@
-# Action Tracker — Power BI project
+# Action Tracker — Power BI project (local/test)
 
 Power BI project (PBIP) for tracking ACT actions from start to finish. It focuses on the Action fields (Action, Action Tag and Effective Action) with per action counts such as Total Assigned, Emails Sent, Notes Saved and Actions Completed, then compares the Dataverse Audit Log with the Fact Table and the upcoming 3 Month Only Fact Table by Rep, SR Manager, Manager, Department and ActivityType. MVGO has a dedicated normalized view on page 14.
 
-> This folder is the local test build (JSON test data via `DataFolder`). The live-source build is in [`../action-tracker-live/`](../action-tracker-live/README.md).
+## Folder roles (source of truth)
+
+- **`action-tracker-pbi/` (this folder):** local/test PBIP. Uses local JSON test data (`DataFolder` -> `test-data/`). Use this for safe edits, demos, and test refreshes.
+- **`action-tracker-live/`:** live-source PBIP. Points to real Dataverse/SQL/Excel sources. Use this for live refresh and production changes.
+- **`release/action-tracker/`:** HTML demo app for the Action Tracker.
+- **`Action Tracker.pbix` (repo root):** separate root PBIX copy. Do not treat it as the PBIP source of truth.
+
+> The live-source build is in [`../action-tracker-live/`](../action-tracker-live/README.md).
 
 ## What is in this folder
 

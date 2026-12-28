@@ -10,13 +10,21 @@ const OUT_DIR = path.join(__dirname, "..", "test-results", "top-secret", "playwr
 const SHOT_DIR = path.join(__dirname, "..", "test-results", "top-secret", "roundtable", "screenshots");
 const AXE_PATH = require.resolve("axe-core/axe.min.js");
 
-// Relative luminance of an "rgb(r, g, b)" string: dark themes sit below 0.08, light above 0.6.
+// Relative luminance of an "rgb(r, g, b)" or "color(srgb r g b)" string: dark themes sit below 0.08, light above 0.6.
 function luminance(rgb) {
-  const parts = String(rgb).match(/[\d.]+/g).slice(0, 3).map(Number).map(v => {
-    const c = v / 255;
+  const text = String(rgb);
+  const isSrgb = /^color\(srgb\s/i.test(text);
+  const parts = (text.match(/[\d.]+/g) || []).slice(0, 3).map(Number).map(v => {
+    const c = isSrgb ? v : v / 255;
     return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
   });
   return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+}
+
+function contrastRatio(foreground, background) {
+  const first = luminance(foreground);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
 async function stubExternals(page, errors) {
@@ -180,7 +188,7 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
   expect(fonts.historySub).toBeGreaterThanOrEqual(11);
   expect(fonts.filterToggle).toBeGreaterThanOrEqual(11);
 
-  // Compact top bar: brand, quick views, metrics and session share row 1; filter bar is row 2.
+  // Compact top bar: brand and Tools share row 1 with grouped metrics and session; quick views live in the filter bar on row 2.
   const layout = await page.evaluate(() => {
     const box = sel => {
       const node = document.querySelector(sel);
@@ -191,6 +199,8 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
     const header = box("#header-panel");
     const grid = box(".app-grid");
     const tabs = document.querySelector("#crm-quickviews .crm-qv-tabs");
+    const quickButton = document.querySelector("#crm-quickviews .crm-qv");
+    const quickStyle = getComputedStyle(quickButton);
     return {
       header,
       brand: box(".crm-brand"),
@@ -198,11 +208,27 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
       metrics: box(".crm-metrics"),
       session: box("#header-session-area"),
       filter: box("#filter-bar-container"),
+      sort: box("#sort-dropdown"),
+      toggle: box("#crm-filter-toggle"),
+      reset: box("#filter-reset-toolbar-btn"),
       grid,
+      toolsInBrand: document.querySelector(".crm-brand").contains(document.getElementById("crm-tools-btn")),
       filterInHeader: document.getElementById("header-panel").contains(document.getElementById("filter-bar-container")),
+      quickInFilter: document.getElementById("filter-bar-container").contains(document.getElementById("crm-quickviews")),
       tabsFit: tabs ? tabs.scrollWidth <= tabs.clientWidth + 1 : false,
       overflow: document.documentElement.scrollWidth - window.innerWidth,
       themeInSession: document.getElementById("header-session-area").contains(document.getElementById("theme-toggle-btn")),
+      quickButton: {
+        borderWidth: quickStyle.borderTopWidth,
+        borderStyle: quickStyle.borderTopStyle,
+        radius: parseFloat(quickStyle.borderTopLeftRadius),
+        height: quickButton.getBoundingClientRect().height,
+        background: quickStyle.backgroundColor,
+        pressed: quickButton.getAttribute("aria-pressed")
+      },
+      cardBorder: getComputedStyle(document.querySelector(".col-left .card")).borderTopColor,
+      filterBorder: getComputedStyle(document.getElementById("filter-bar-container")).borderTopColor,
+      cardBg: getComputedStyle(document.querySelector(".col-left .card")).backgroundColor,
       lightBody: getComputedStyle(document.body).backgroundColor,
       lightHeader: getComputedStyle(document.getElementById("header-panel")).backgroundColor
     };
@@ -210,12 +236,28 @@ test("Redacted CRM: theme toggle, compact top bar, tools keyboard flow and filte
   expect(layout.header.h).toBeLessThanOrEqual(108);
   expect(layout.filterInHeader).toBe(true);
   expect(layout.themeInSession).toBe(true);
-  expect(Math.abs(layout.brand.y - layout.quick.y)).toBeLessThanOrEqual(8);
-  expect(layout.quick.x).toBeGreaterThanOrEqual(layout.brand.right - 1);
-  expect(layout.metrics.x).toBeGreaterThanOrEqual(layout.quick.right - 1);
+  expect(layout.toolsInBrand, "Tools sits in the brand group").toBe(true);
+  expect(layout.quickInFilter, "quick views sit in the filter bar").toBe(true);
+  expect(Math.abs(layout.brand.y - layout.metrics.y), "brand and metrics share row 1").toBeLessThanOrEqual(8);
+  expect(Math.abs(layout.metrics.y - layout.session.y), "metrics and session share row 1").toBeLessThanOrEqual(8);
+  expect(layout.metrics.x).toBeGreaterThanOrEqual(layout.brand.right - 1);
   expect(layout.session.x).toBeGreaterThanOrEqual(layout.metrics.right - 1);
-  expect(layout.filter.y).toBeGreaterThanOrEqual(layout.quick.bottom - 1);
+  expect(layout.filter.y).toBeGreaterThanOrEqual(Math.max(layout.brand.bottom, layout.metrics.bottom, layout.session.bottom) - 1);
   expect(layout.filter.bottom).toBeLessThanOrEqual(layout.header.bottom + 1);
+  expect(layout.quick.y, "quick views start inside the filter bar").toBeGreaterThanOrEqual(layout.filter.y - 1);
+  expect(layout.quick.bottom, "quick views end inside the filter bar").toBeLessThanOrEqual(layout.filter.bottom + 1);
+  expect(Math.abs(layout.quick.y - layout.sort.y), "quick views and sort share the filter row").toBeLessThanOrEqual(2);
+  expect(Math.abs(layout.quick.y - layout.toggle.y), "quick views and All filters share the filter row").toBeLessThanOrEqual(2);
+  expect(layout.reset.x, "Reset Filters stays at the right of the filter bar").toBeGreaterThan(layout.toggle.right);
+  expect(layout.quickButton.borderWidth, "quick view buttons have a visible border").toBe("1px");
+  expect(layout.quickButton.borderStyle).toBe("solid");
+  expect(layout.quickButton.radius, "quick view buttons have rounded corners").toBeGreaterThanOrEqual(4);
+  expect(layout.quickButton.height, "quick view button height").toBeGreaterThanOrEqual(28);
+  expect(layout.quickButton.pressed).toBe("true");
+  expect(luminance(layout.quickButton.background), "quick view button light surface").toBeGreaterThan(0.8);
+  expect(contrastRatio(layout.cardBorder, layout.cardBg), "light card border contrast").toBeGreaterThanOrEqual(2);
+  expect(contrastRatio(layout.filterBorder, layout.cardBg), "light filter bar border contrast").toBeGreaterThanOrEqual(2);
+  expect(contrastRatio(layout.cardBg, layout.lightBody), "light card and canvas separation").toBeGreaterThanOrEqual(1.15);
   expect(layout.tabsFit).toBe(true);
   expect(layout.overflow).toBeLessThanOrEqual(0);
   // Bottom workspace keeps the space freed by the tighter header.
@@ -373,7 +415,7 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
   test.setTimeout(200000);
   const cases = [
     { width: 1024, height: 768, name: "tablet-1024.png", maxHeader: 144, tabsFit: true, checkPopover: true },
-    { width: 390, height: 844, name: "phone-390.png", maxHeader: 140, tabsFit: true, checkPopover: true, singleRowFilter: true },
+    { width: 390, height: 844, name: "phone-390.png", maxHeader: 140, tabsFit: true, checkPopover: true, phoneFilterBar: true },
     { width: 320, height: 568, name: "small-320.png", maxHeader: 178, tabsFit: false }
   ];
   for (const item of cases) {
@@ -403,13 +445,17 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
         theme: { w: themeBox.width, h: themeBox.height, visible: getComputedStyle(theme).display !== "none", parent: theme.parentElement.id },
         tabsFit: tabs ? tabs.scrollWidth <= tabs.clientWidth + 1 : false,
         overflow: document.documentElement.scrollWidth - window.innerWidth,
+        quickInFilter: document.getElementById("filter-bar-container").contains(document.getElementById("crm-quickviews")),
         quickCount: document.querySelectorAll("#crm-quickviews .crm-qv").length,
         resetAria: document.getElementById("filter-reset-toolbar-btn")?.getAttribute("aria-label") || ""
       };
     });
     expect(info.overflow, `${item.width}px page overflow`).toBeLessThanOrEqual(0);
     expect(info.header.h, `${item.width}px header height`).toBeLessThanOrEqual(item.maxHeader);
+    expect(info.quickInFilter, `${item.width}px quick views inside filter bar`).toBe(true);
     expect(info.quick.right, `${item.width}px quick views inside header`).toBeLessThanOrEqual(info.header.right + 1);
+    expect(info.quick.y, `${item.width}px quick views inside filter bar top`).toBeGreaterThanOrEqual(info.filter.y - 1);
+    expect(info.quick.bottom, `${item.width}px quick views inside filter bar bottom`).toBeLessThanOrEqual(info.filter.bottom + 1);
     expect(info.tabs.right, `${item.width}px tabs inside header`).toBeLessThanOrEqual(info.header.right + 1);
     expect(info.quickCount).toBe(5);
     expect(info.theme.visible, `${item.width}px theme button visible`).toBe(true);
@@ -430,10 +476,11 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
     await page.locator("#filter-reset-toolbar-btn").click();
     await page.waitForTimeout(250);
 
-    if (item.singleRowFilter) {
+    if (item.phoneFilterBar) {
       expect(info.reset.w).toBeLessThanOrEqual(36);
       expect(info.resetAria).toBe("Reset filters");
-      expect(info.filter.h).toBeLessThanOrEqual(44);
+      expect(info.filter.h, `${item.width}px phone filter bar height`).toBeLessThanOrEqual(88);
+      expect(info.reset.right, `${item.width}px reset stays inside the filter bar`).toBeLessThanOrEqual(info.filter.right + 1);
     }
 
     if (item.checkPopover) {
@@ -471,7 +518,7 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
     expect(Math.abs(after.h - before.h), `${item.width}px filter overlay keeps header height`).toBeLessThanOrEqual(1);
     expect(Math.abs(after.gy - before.gy), `${item.width}px filter overlay keeps workspace position`).toBeLessThanOrEqual(1);
     expect(after.insideX, `${item.width}px filter overlay stays inside header width`).toBe(true);
-    if (item.singleRowFilter) {
+    if (item.phoneFilterBar) {
       // On phones a filter choice collapses the overlay and returns focus to the toggle.
       await page.locator('.crm-advanced-filters input[type="checkbox"]').first().check();
       await page.waitForTimeout(250);
@@ -488,7 +535,7 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
     await context.close();
   }
 
-  // Width sweep: no page overflow, quick views stay inside the header, tabs fit above 332px.
+  // Width sweep: no page overflow, quick views stay inside the filter bar, tabs fit above 332px.
   const context = await browser.newContext({ viewport: { width: 1440, height: 800 } });
   const page = await context.newPage();
   const errors = [];
@@ -506,10 +553,12 @@ test("Redacted CRM: responsive top bar, overlays and width sweep 320-1440", asyn
         fit: tabs.scrollWidth <= tabs.clientWidth + 1,
         h: header.height,
         quickOver: quick.right - header.right,
+        quickInFilter: document.getElementById("filter-bar-container").contains(document.getElementById("crm-quickviews")),
         overflow: document.documentElement.scrollWidth - window.innerWidth
       };
     });
     expect(m.overflow, `${width}px overflow`).toBeLessThanOrEqual(0);
+    expect(m.quickInFilter, `${width}px quick views inside filter bar`).toBe(true);
     expect(m.quickOver, `${width}px quick views inside header`).toBeLessThanOrEqual(1);
     if (width > 332) expect(m.fit, `${width}px tabs fit`).toBe(true);
     if (width > 1028) expect(m.h, `${width}px header height`).toBeLessThanOrEqual(108);
@@ -844,15 +893,32 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
     const quick = Array.from(document.querySelectorAll("#quick-action-grid .quick-action-btn"));
     const tileTargets = Array.from(document.querySelectorAll("#contact-sticky-header .grid.grid-cols-4 > div:not(.hidden) > label, #contact-sticky-header .grid.grid-cols-4 > div:not(.hidden) > input"));
     const footerBtns = Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary"));
+    const history = document.getElementById("history-column");
+    const altLabel = document.getElementById("alt-address-show-inactive")?.closest("label");
+    const altSpan = altLabel?.querySelector("span");
+    const historyToolbar = Array.from(document.querySelectorAll("#history-column .history-toolbar > *")).filter(el => el.getBoundingClientRect().width > 0);
     return {
       quickClipped: quick.filter(b => b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1).map(b => b.textContent.trim()),
       smallTiles: tileTargets.filter(el => el.getBoundingClientRect().height < 24).length,
-      footerHeights: [...new Set(footerBtns.map(b => Math.round(b.getBoundingClientRect().height)))]
+      footerHeights: [...new Set(footerBtns.map(b => Math.round(b.getBoundingClientRect().height)))],
+      historyExists: !!history,
+      historyOverflow: history ? history.scrollWidth - history.clientWidth : 999,
+      historyToolbarHeights: [...new Set(historyToolbar.map(el => Math.round(el.getBoundingClientRect().height)))],
+      historyClipped: Array.from(document.querySelectorAll("#history-column .history-logistics-toggle span, #history-column .history-compact-toggle, #history-column .history-up-select-button span")).filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim()),
+      altFilter: altLabel ? { w: altLabel.getBoundingClientRect().width, h: altLabel.getBoundingClientRect().height, labelShown: !!altSpan && altSpan.getBoundingClientRect().width > 0 && getComputedStyle(altSpan).display !== "none" } : null,
+      altExpand: document.querySelector("#alt-address-section .alt-address-expand")?.getBoundingClientRect().height || 0
     };
   });
   expect(middle.quickClipped, "quick-action labels are not clipped").toEqual([]);
   expect(middle.smallTiles, "contact tile targets are at least 24px").toBe(0);
   expect(middle.footerHeights, "footer buttons share one height").toEqual([34]);
+  expect(middle.historyExists, "note history column is visible at 1440").toBe(true);
+  expect(middle.historyOverflow, "note history column has no horizontal overflow").toBeLessThanOrEqual(0);
+  expect(middle.historyToolbarHeights, "note history toolbar controls share one height").toEqual([32]);
+  expect(middle.historyClipped, "note history toolbar labels are not clipped").toEqual([]);
+  expect(middle.altFilter?.labelShown, "Show inactive label is visible").toBe(true);
+  expect(middle.altFilter?.h, "Show inactive target is at least 24px").toBeGreaterThanOrEqual(24);
+  expect(middle.altExpand, "alt-address expand target is at least 24px").toBeGreaterThanOrEqual(24);
   await loadAxe(page);
   for (const theme of ["midnight", "oled", "matt", "gatsby", "ocean", "forest", "sunset"]) {
     const result = await page.evaluate(async (name) => {
@@ -1096,4 +1162,403 @@ test("Redacted CRM: Competitor menu stays attached, shows every option and does 
   })).toBe(true);
   expect(phoneErrors).toEqual([]);
   await phoneCtx.close();
+});
+
+test("Redacted CRM: timeline long-note controls, bulk header wrap and expanded alt-address cards fit", async ({ page }) => {
+  test.setTimeout(150000);
+  const errors = [];
+  await stubExternals(page, errors);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page);
+
+  const firstCardText = await page.locator(".gallery-item").first().innerText();
+  const accountNumber = (firstCardText.match(/C\d{7}/) || ["C9100036"])[0];
+  const dayAgo = offset => new Date(Date.now() - offset * 86400000).toISOString();
+  const longNote = "Long customer note: " + Array.from({ length: 16 }, (_, i) =>
+    `Sent updated pricing sheet ${i + 1} and confirmed the delivery window for the branch office.`
+  ).join(" ") + " Reference: https://example.test/" + "a".repeat(64);
+  const timelineRows = [
+    {
+      cr714_dt_act_fctblid: "stub-long-note", cr714_activitydate: dayAgo(1), cr714_notedate: dayAgo(1),
+      cr714_activitytype: "General Note", cr714_notetext: longNote, cr714_notetextraw: longNote,
+      cr714_emailsubject: "", cr714_emailbody: "", cr714_sourcetype: "ACT Fact Table",
+      cr714_sourcetable: "cr714_dt_act_fctbls", cr714_repfromnote: "Test Rep", cr714_accountnumber: accountNumber
+    },
+    {
+      cr714_dt_act_fctblid: "stub-short-note", cr714_activitydate: dayAgo(2), cr714_notedate: dayAgo(2),
+      cr714_activitytype: "Save", cr714_notetext: "Short follow-up note for the account.", cr714_notetextraw: "Short follow-up note for the account.",
+      cr714_emailsubject: "", cr714_emailbody: "", cr714_sourcetype: "ACT Fact Table",
+      cr714_sourcetable: "cr714_dt_act_fctbls", cr714_repfromnote: "Test Rep", cr714_accountnumber: accountNumber
+    }
+  ];
+  // The local shelf filter compares ISO dates as numbers and drops timeline rows; stub the
+  // authorized GET with the same row shape the live timeline reads, then click a real card.
+  await page.evaluate(rows => {
+    const original = window.actAuthorizedFetch;
+    window.actAuthorizedFetch = async function (url, options = {}, scope, allowInteractive) {
+      const href = String(url || "");
+      const json = body => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (href.includes("/cr714_dt_act_fctbls") && String(options.method || "GET").toUpperCase() === "GET") return json({ value: rows });
+      if (href.includes("/Account_ActivityPointers")) return json({ value: [] });
+      if (href.includes("/customeraddresses")) return json({ value: Array.isArray(window.__altStubRows) ? window.__altStubRows : [] });
+      return original.call(this, url, options, scope, allowInteractive);
+    };
+  }, timelineRows);
+  await page.locator(".gallery-item").first().click();
+  await expect(page.locator("#acct-number-header")).toHaveText(accountNumber);
+  const timelineSection = "#history-column #qb-notes-preview .tlsec-cohesive";
+  const longBody = page.locator(`${timelineSection} .tlbody.is-note-preview`);
+  await expect(longBody).toHaveCount(1);
+  await expect(longBody).toBeVisible();
+  await expect(page.locator(`${timelineSection} .tlnote-expand`)).toBeVisible();
+  await expect(page.locator(`${timelineSection} .tlnote-preview-label`)).toBeVisible();
+
+  const note = await page.evaluate(() => {
+    const section = document.querySelector("#history-column #qb-notes-preview .tlsec-cohesive");
+    const body = section.querySelector(".tlbody.is-note-preview");
+    const card = body.closest(".tlcard");
+    const expand = section.querySelector(".tlnote-expand");
+    const label = section.querySelector(".tlnote-preview-label");
+    const wrap = section.querySelector(".tlnote-expand-wrap");
+    const after = getComputedStyle(body, "::after");
+    const labelStyle = getComputedStyle(label);
+    const labelBefore = getComputedStyle(label, "::before");
+    const cardRect = card.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    return {
+      cardBg: getComputedStyle(card).backgroundColor,
+      bodyFont: parseFloat(getComputedStyle(body).fontSize),
+      expandFont: parseFloat(getComputedStyle(expand).fontSize),
+      expandHeight: expand.getBoundingClientRect().height,
+      expandText: expand.innerText.trim(),
+      labelFont: parseFloat(labelStyle.fontSize),
+      labelHeight: label.getBoundingClientRect().height,
+      labelText: label.innerText.trim(),
+      labelBg: labelStyle.backgroundColor,
+      labelColor: labelStyle.color,
+      labelBeforeContent: labelBefore.content,
+      labelBeforeColor: labelBefore.color,
+      labelBorderTopWidth: labelStyle.borderTopWidth,
+      labelBorderRightWidth: labelStyle.borderRightWidth,
+      labelBorderBottomWidth: labelStyle.borderBottomWidth,
+      labelBorderLeftWidth: labelStyle.borderLeftWidth,
+      labelBorderLeftStyle: labelStyle.borderLeftStyle,
+      labelRadius: labelStyle.borderRadius,
+      labelBoxShadow: labelStyle.boxShadow,
+      labelCursor: labelStyle.cursor,
+      labelPointerEvents: labelStyle.pointerEvents,
+      labelUserSelect: labelStyle.userSelect,
+      fade: {
+        content: after.content,
+        display: after.display,
+        position: after.position,
+        height: parseFloat(after.height),
+        background: after.backgroundImage,
+        pointerEvents: after.pointerEvents
+      },
+      wrapInsideCard: wrapRect.left >= cardRect.left - 1 && wrapRect.right <= cardRect.right + 1,
+      wrapOverflow: wrap.scrollWidth - wrap.clientWidth,
+      bodyOverflow: body.scrollWidth - body.clientWidth,
+      cardOverflow: card.scrollWidth - card.clientWidth,
+      feedOverflow: document.getElementById("qb-notes-preview").scrollWidth - document.getElementById("qb-notes-preview").clientWidth,
+      historyOverflow: document.getElementById("history-column").scrollWidth - document.getElementById("history-column").clientWidth,
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+    };
+  });
+  expect(note.bodyFont, "preview note text font size").toBeGreaterThanOrEqual(11);
+  expect(note.bodyFont, "preview note text font size").toBeLessThanOrEqual(12);
+  expect(note.expandFont, "Read full note font size").toBeGreaterThanOrEqual(11);
+  expect(note.expandFont, "Read full note font size").toBeLessThanOrEqual(12);
+  expect(note.labelFont, "note preview label font size").toBeGreaterThanOrEqual(11);
+  expect(note.labelFont, "note preview label font size").toBeLessThanOrEqual(12);
+  expect(note.expandHeight, "Read full note control height").toBeGreaterThanOrEqual(28);
+  expect(note.expandHeight, "Read full note control height").toBeLessThanOrEqual(32);
+  expect(note.labelHeight, "note preview label height").toBeGreaterThanOrEqual(28);
+  expect(note.labelHeight, "note preview label height").toBeLessThanOrEqual(32);
+  expect(note.expandText).toMatch(/Read full note/i);
+  expect(note.labelText).toMatch(/7-line summary/i);
+  expect(note.labelBeforeContent).toMatch(/Preview/);
+  expect(luminance(note.labelBg), "light note preview label background").toBeGreaterThan(0.8);
+  expect(note.labelBg, "light status label uses the card surface, not a pill fill").toBe(note.cardBg);
+  expect(contrastRatio(note.labelColor, note.labelBg), "light note preview label contrast").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(note.labelBeforeColor, note.labelBg), "light Preview tag contrast").toBeGreaterThanOrEqual(4.5);
+  expect(note.labelBorderTopWidth, "light status label has no top border").toBe("0px");
+  expect(note.labelBorderRightWidth, "light status label has no right border").toBe("0px");
+  expect(note.labelBorderBottomWidth, "light status label has no bottom border").toBe("0px");
+  expect(note.labelBorderLeftWidth, "light status label has a left accent line").toBe("2px");
+  expect(note.labelBorderLeftStyle, "light status label left accent style").toBe("solid");
+  expect(note.labelRadius, "light status label is not a rounded pill").toBe("0px");
+  expect(note.labelBoxShadow, "light status label has no elevation").toBe("none");
+  expect(note.labelCursor, "light status label cursor is not a click cursor").toBe("default");
+  expect(note.labelPointerEvents, "light status label ignores pointer events").toBe("none");
+  expect(note.labelUserSelect, "light status label text is not selectable").toBe("none");
+  expect(note.fade.display).not.toBe("none");
+  expect(note.fade.content).not.toBe("none");
+  expect(note.fade.position).toBe("absolute");
+  expect(note.fade.height, "preview fade height").toBeGreaterThanOrEqual(28);
+  expect(note.fade.height, "preview fade height").toBeLessThanOrEqual(32);
+  expect(note.fade.background).toContain("linear-gradient");
+  expect(note.fade.pointerEvents).toBe("none");
+  expect(note.wrapInsideCard, "long-note controls stay inside the card").toBe(true);
+  expect(note.wrapOverflow, "long-note controls overflow").toBeLessThanOrEqual(1);
+  expect(note.bodyOverflow, "preview note overflow").toBeLessThanOrEqual(1);
+  expect(note.cardOverflow, "timeline card overflow").toBeLessThanOrEqual(1);
+  expect(note.feedOverflow, "timeline feed overflow").toBeLessThanOrEqual(0);
+  expect(note.historyOverflow, "history column overflow").toBeLessThanOrEqual(0);
+  expect(note.pageOverflow, "page overflow with long note").toBeLessThanOrEqual(0);
+
+  // The cohesive timeline does not render a bulk-owner bar; add the host .tlsec + .tlbulkwrap
+  // markup and check it drops onto its own wrapped row inside the column.
+  const bulk = await page.evaluate(() => {
+    const feed = document.getElementById("qb-notes-preview");
+    const section = document.createElement("section");
+    section.className = "tlsec";
+    section.innerHTML = '<div class="tlhead"><div><b>★ Note History</b><small>Bulk owner correction</small></div><div class="tlbulkwrap"><span class="tlbulkstatus">3 notes need an owner</span><button type="button" class="tlbulkowner"><i class="fas fa-users-gear mr-1"></i>Bulk correct owners (3)</button><span class="tlcount">3</span></div></div>';
+    (feed.querySelector(".tlgrid") || feed).appendChild(section);
+    const head = section.querySelector(".tlhead");
+    const title = head.firstElementChild;
+    const wrap = head.querySelector(".tlbulkwrap");
+    const button = wrap.querySelector(".tlbulkowner");
+    const headRect = head.getBoundingClientRect();
+    const titleRect = title.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    const result = {
+      flexWrap: getComputedStyle(head).flexWrap,
+      titleBottom: titleRect.bottom,
+      wrapTop: wrapRect.top,
+      headOverflow: head.scrollWidth - head.clientWidth,
+      wrapOverflow: wrap.scrollWidth - wrap.clientWidth,
+      wrapInsideHead: wrapRect.left >= headRect.left - 1 && wrapRect.right <= headRect.right + 1,
+      buttonInsideHead: buttonRect.left >= headRect.left - 1 && buttonRect.right <= headRect.right + 1,
+      feedOverflow: feed.scrollWidth - feed.clientWidth
+    };
+    section.remove();
+    return result;
+  });
+  expect(bulk.flexWrap, "timeline header wraps with .tlbulkwrap").toBe("wrap");
+  expect(bulk.wrapTop, "bulk-owner bar starts on its own line").toBeGreaterThanOrEqual(bulk.titleBottom - 1);
+  expect(bulk.wrapInsideHead, "bulk-owner bar stays inside the header").toBe(true);
+  expect(bulk.buttonInsideHead, "bulk-owner button stays inside the header").toBe(true);
+  expect(bulk.headOverflow, "timeline header overflow").toBeLessThanOrEqual(1);
+  expect(bulk.wrapOverflow, "bulk-owner bar overflow").toBeLessThanOrEqual(1);
+  expect(bulk.feedOverflow, "timeline feed overflow with bulk bar").toBeLessThanOrEqual(0);
+
+  const altRows = [
+    {
+      name: "HQ Receiving", line1: "100 Main Street", city: "Boston", stateorprovince: "MA", postalcode: "02110", country: "USA",
+      addresstypecode: 1, "addresstypecode@OData.Community.Display.V1.FormattedValue": "Primary",
+      mss_modeofdelivery: 1, "mss_modeofdelivery@OData.Community.Display.V1.FormattedValue": "Delivery",
+      mss_altaddressrecid: "ALT-100", mss_addressstatus: 1
+    },
+    {
+      name: "Warehouse and Distribution Receiving Dock North Campus", line1: "2500 Industrial Parkway",
+      line2: "Suite 400 Building C LoadingBayNorthCampusReceivingDoor", city: "Worcester", stateorprovince: "MA", postalcode: "01604", country: "USA",
+      addresstypecode: 2, "addresstypecode@OData.Community.Display.V1.FormattedValue": "Shipping",
+      mss_modeofdelivery: 2, "mss_modeofdelivery@OData.Community.Display.V1.FormattedValue": "Pickup",
+      mss_altaddressrecid: "ALT-200", mss_addressstatus: 1
+    },
+    {
+      name: "West Coast Returns Hub", line1: "88 Long Wharf Avenue", line2: "Bay 12", city: "New Bedford", stateorprovince: "MA", postalcode: "02740", country: "USA",
+      addresstypecode: 2, "addresstypecode@OData.Community.Display.V1.FormattedValue": "Shipping",
+      mss_modeofdelivery: 1, "mss_modeofdelivery@OData.Community.Display.V1.FormattedValue": "Delivery",
+      mss_altaddressrecid: "ALT-300", mss_addressstatus: 1
+    }
+  ];
+  const altFetched = await page.evaluate(async rows => {
+    window.__altStubRows = rows;
+    const fetched = await window.fetchD365AltAddresses("11111111-1111-1111-1111-111111111111");
+    window.renderD365AltAddresses(fetched);
+    return { fetched: fetched.length, stored: (window.__d365AltAddressRows || []).length };
+  }, altRows);
+  expect(altFetched, "alt-address rows come through the authorized lookup").toEqual({ fetched: 3, stored: 3 });
+  await expect(page.locator("#alt-address-count")).toHaveText("3");
+  const altToggle = page.getByRole("button", { name: /Alternate Addresses\s+\d+/ });
+  if ((await altToggle.getAttribute("aria-expanded")) !== "true") await altToggle.click();
+  await expect(altToggle).toHaveAttribute("aria-expanded", "true");
+  const altCards = page.locator("#history-column #alt-address-body .alt-address-card");
+  await expect(altCards).toHaveCount(3);
+  await expect(altCards.first()).toBeVisible();
+
+  const alt = await page.evaluate(() => {
+    const section = document.getElementById("alt-address-section");
+    const body = document.getElementById("alt-address-body");
+    const list = body.querySelector(".alt-address-group-list");
+    const bodyStyle = getComputedStyle(body);
+    const listRect = list.getBoundingClientRect();
+    const cards = Array.from(body.querySelectorAll(".alt-address-card"));
+    return {
+      open: section.classList.contains("is-open"),
+      count: cards.length,
+      contentWidth: body.clientWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight),
+      listWidth: list.clientWidth,
+      listLeft: listRect.left,
+      listRight: listRect.right,
+      cards: cards.map(card => {
+        const rect = card.getBoundingClientRect();
+        const grid = card.querySelector(".alt-address-grid");
+        const gridStyle = getComputedStyle(grid);
+        const values = Array.from(card.querySelectorAll(".alt-address-value"));
+        const fields = Array.from(card.querySelectorAll(".alt-address-field"));
+        return {
+          left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width,
+          gridColumns: gridStyle.gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length,
+          gridOverflow: grid.scrollWidth - grid.clientWidth,
+          cardOverflow: card.scrollWidth - card.clientWidth,
+          fieldOverflow: Math.max(0, ...fields.map(field => field.scrollWidth - field.clientWidth)),
+          valueOverflow: Math.max(0, ...values.map(value => value.scrollWidth - value.clientWidth))
+        };
+      }),
+      bodyOverflow: body.scrollWidth - body.clientWidth,
+      historyOverflow: document.getElementById("history-column").scrollWidth - document.getElementById("history-column").clientWidth,
+      feedOverflow: document.getElementById("qb-notes-preview").scrollWidth - document.getElementById("qb-notes-preview").clientWidth,
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+    };
+  });
+  expect(alt.open, "alternate address section is expanded").toBe(true);
+  expect(alt.count, "alternate address cards").toBe(3);
+  expect(alt.listWidth, "card column fills the body content width").toBeGreaterThanOrEqual(alt.contentWidth - 1);
+  expect(alt.listWidth, "card column fills the body content width").toBeLessThanOrEqual(alt.contentWidth + 1);
+  expect(alt.cards[0].width, "card width equals the single column width").toBeCloseTo(alt.listWidth, 0);
+  for (const card of alt.cards) {
+    expect(card.gridColumns, "expanded card field grid is one column").toBe(1);
+    expect(Math.abs(card.width - alt.contentWidth), "card width fills the single column content width").toBeLessThanOrEqual(1.5);
+    expect(Math.abs(card.width - alt.listWidth), "card fills the single column width").toBeLessThanOrEqual(1.5);
+    expect(Math.abs(card.left - alt.cards[0].left), "cards stack in one column").toBeLessThanOrEqual(1);
+    expect(card.left, "card starts inside the address column").toBeGreaterThanOrEqual(alt.listLeft - 1);
+    expect(card.right, "card ends inside the address column").toBeLessThanOrEqual(alt.listRight + 1);
+    expect(card.cardOverflow, "alt-address card overflow").toBeLessThanOrEqual(1);
+    expect(card.gridOverflow, "alt-address field grid overflow").toBeLessThanOrEqual(1);
+    expect(card.fieldOverflow, "alt-address field overflow").toBeLessThanOrEqual(1);
+    expect(card.valueOverflow, "alt-address value overflow").toBeLessThanOrEqual(1);
+  }
+  for (let i = 1; i < alt.cards.length; i += 1) {
+    expect(alt.cards[i].top, "cards stack vertically").toBeGreaterThanOrEqual(alt.cards[i - 1].bottom - 1);
+  }
+  expect(alt.bodyOverflow, "alt-address body overflow").toBeLessThanOrEqual(0);
+  expect(alt.historyOverflow, "history column overflow with cards").toBeLessThanOrEqual(0);
+  expect(alt.feedOverflow, "timeline feed overflow with cards").toBeLessThanOrEqual(0);
+  expect(alt.pageOverflow, "page overflow with cards").toBeLessThanOrEqual(0);
+
+  // The long-note toggle leaves the preview state and comes back with the same controls.
+  const expandControl = page.locator(`${timelineSection} .tlnote-expand`);
+  const previewLabel = page.locator(`${timelineSection} .tlnote-preview-label`);
+  await expandControl.click();
+  await expect(page.locator(`${timelineSection} .tlbody.is-note-preview`)).toHaveCount(0);
+  await expect(expandControl).toContainText(/Show less/i);
+  await expect(previewLabel).toHaveText(/Full note/i);
+  const expandedFade = await page.evaluate(() => {
+    const body = document.querySelector("#history-column #qb-notes-preview .tlsec-cohesive .tlbody");
+    const after = getComputedStyle(body, "::after");
+    return { preview: body.classList.contains("is-note-preview"), content: after.content, display: after.display };
+  });
+  expect(expandedFade.preview, "expanded note drops the preview class").toBe(false);
+  expect(expandedFade.content === "none" || expandedFade.display === "none", "expanded note drops the fade").toBe(true);
+  const expandedLabel = await page.evaluate(() => {
+    const label = document.querySelector("#history-column #qb-notes-preview .tlsec-cohesive .tlnote-preview-label");
+    const style = getComputedStyle(label);
+    const before = getComputedStyle(label, "::before");
+    return {
+      state: label.dataset.state,
+      height: label.getBoundingClientRect().height,
+      bg: style.backgroundColor,
+      color: style.color,
+      beforeContent: before.content,
+      beforeColor: before.color,
+      borderTopWidth: style.borderTopWidth,
+      borderRadius: style.borderRadius,
+      pointerEvents: style.pointerEvents,
+      cursor: style.cursor
+    };
+  });
+  expect(expandedLabel.state, "light expanded status label state").toBe("full");
+  expect(expandedLabel.height, "light expanded status label height").toBeGreaterThanOrEqual(28);
+  expect(expandedLabel.height, "light expanded status label height").toBeLessThanOrEqual(32);
+  expect(expandedLabel.beforeContent, "light expanded status label tag").toMatch(/Showing/);
+  expect(contrastRatio(expandedLabel.color, expandedLabel.bg), "light expanded status label contrast").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(expandedLabel.beforeColor, expandedLabel.bg), "light expanded Showing tag contrast").toBeGreaterThanOrEqual(4.5);
+  expect(expandedLabel.borderTopWidth, "light expanded status label has no top border").toBe("0px");
+  expect(expandedLabel.borderRadius, "light expanded status label is not a rounded pill").toBe("0px");
+  expect(expandedLabel.pointerEvents, "light expanded status label ignores pointer events").toBe("none");
+  expect(expandedLabel.cursor, "light expanded status label cursor is not a click cursor").toBe("default");
+  await expandControl.click();
+  await expect(page.locator(`${timelineSection} .tlbody.is-note-preview`)).toHaveCount(1);
+  await expect(expandControl).toContainText(/Read full note/i);
+  await expect(previewLabel).toHaveText(/7-line summary/i);
+  const restoredFade = await page.evaluate(() => {
+    const body = document.querySelector("#history-column #qb-notes-preview .tlsec-cohesive .tlbody.is-note-preview");
+    const after = getComputedStyle(body, "::after");
+    return { display: after.display, height: parseFloat(after.height), background: after.backgroundImage };
+  });
+  expect(restoredFade.display, "collapsed note restores the fade").not.toBe("none");
+  expect(restoredFade.height, "restored fade height").toBeGreaterThanOrEqual(28);
+  expect(restoredFade.height, "restored fade height").toBeLessThanOrEqual(32);
+  expect(restoredFade.background, "restored fade gradient").toContain("linear-gradient");
+
+  // Dark theme: the same long-note controls, label and fade use dark surfaces and readable colors.
+  await page.locator("#theme-toggle-btn").click();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "midnight");
+  const darkNote = await page.evaluate(() => {
+    const section = document.querySelector("#history-column #qb-notes-preview .tlsec-cohesive");
+    const body = section.querySelector(".tlbody.is-note-preview");
+    const card = body.closest(".tlcard");
+    const expand = section.querySelector(".tlnote-expand");
+    const label = section.querySelector(".tlnote-preview-label");
+    const fade = getComputedStyle(body, "::after");
+    const expandStyle = getComputedStyle(expand);
+    const labelStyle = getComputedStyle(label);
+    const labelBefore = getComputedStyle(label, "::before");
+    const bodyStyle = getComputedStyle(body);
+    return {
+      theme: document.body.getAttribute("data-theme"),
+      cardBg: getComputedStyle(card).backgroundColor,
+      bodyFont: parseFloat(bodyStyle.fontSize),
+      bodyColor: bodyStyle.color,
+      expandFont: parseFloat(expandStyle.fontSize),
+      expandHeight: expand.getBoundingClientRect().height,
+      expandBg: expandStyle.backgroundColor,
+      expandColor: expandStyle.color,
+      labelFont: parseFloat(labelStyle.fontSize),
+      labelHeight: label.getBoundingClientRect().height,
+      labelText: label.innerText.trim(),
+      labelBg: labelStyle.backgroundColor,
+      labelColor: labelStyle.color,
+      labelBeforeContent: labelBefore.content,
+      labelBeforeColor: labelBefore.color,
+      fade: {
+        content: fade.content,
+        display: fade.display,
+        height: parseFloat(fade.height),
+        background: fade.backgroundImage
+      }
+    };
+  });
+  expect(darkNote.theme).toBe("midnight");
+  expect(darkNote.labelText).toMatch(/7-line summary/i);
+  expect(darkNote.labelBeforeContent).toMatch(/Preview/);
+  expect(luminance(darkNote.cardBg), "dark timeline card background").toBeLessThan(0.08);
+  expect(luminance(darkNote.expandBg), "dark Read full note background").toBeLessThan(0.08);
+  expect(luminance(darkNote.labelBg), "dark note preview label background").toBeLessThan(0.08);
+  expect(darkNote.bodyFont, "dark preview note text font size").toBeGreaterThanOrEqual(11);
+  expect(darkNote.bodyFont, "dark preview note text font size").toBeLessThanOrEqual(12);
+  expect(darkNote.expandFont, "dark Read full note font size").toBeGreaterThanOrEqual(11);
+  expect(darkNote.expandFont, "dark Read full note font size").toBeLessThanOrEqual(12);
+  expect(darkNote.expandHeight, "dark Read full note height").toBeGreaterThanOrEqual(28);
+  expect(darkNote.expandHeight, "dark Read full note height").toBeLessThanOrEqual(32);
+  expect(darkNote.labelFont, "dark note preview label font size").toBeGreaterThanOrEqual(11);
+  expect(darkNote.labelFont, "dark note preview label font size").toBeLessThanOrEqual(12);
+  expect(darkNote.labelHeight, "dark note preview label height").toBeGreaterThanOrEqual(28);
+  expect(darkNote.labelHeight, "dark note preview label height").toBeLessThanOrEqual(32);
+  expect(contrastRatio(darkNote.bodyColor, darkNote.cardBg), "dark note text contrast").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(darkNote.expandColor, darkNote.expandBg), "dark Read full note contrast").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(darkNote.labelColor, darkNote.labelBg), "dark note preview label contrast").toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(darkNote.labelBeforeColor, darkNote.labelBg), "dark Preview tag contrast").toBeGreaterThanOrEqual(4.5);
+  expect(darkNote.fade.content, "dark fade exists").not.toBe("none");
+  expect(darkNote.fade.display, "dark fade display").not.toBe("none");
+  expect(darkNote.fade.height, "dark fade height").toBeGreaterThanOrEqual(28);
+  expect(darkNote.fade.height, "dark fade height").toBeLessThanOrEqual(32);
+  expect(darkNote.fade.background, "dark fade gradient").toContain("linear-gradient");
+  expect(darkNote.fade.background, "dark fade blends into the dark card").toContain(darkNote.cardBg);
+  expect(darkNote.fade.background, "dark fade does not use the white gradient").not.toContain("rgb(255, 255, 255)");
+  expect(errors).toEqual([]);
 });

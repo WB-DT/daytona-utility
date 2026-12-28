@@ -90,10 +90,23 @@
   // ---------------------------------------------------------------------------
   // Data loading and filtering
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // Data source (live Dataverse via dv-live.js, or demo fallback)
+  // ---------------------------------------------------------------------------
+  const DATA_MODE = (window.DATA_MODE || 'live');
+  const DV = (window.DV || null);
+
   async function loadData() {
-    const response = await fetch('test-data.json', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`test data returned ${response.status}`);
-    const data = await response.json();
+    let data;
+    if (DATA_MODE === 'url' && DV && DV.exportUrl) {
+      data = await window.AT.loadFromUrl(DV.exportUrl, DV.exportToken);
+    } else if (DATA_MODE === 'live' && window.AT) {
+      const acct = await window.AT.dvReady();
+      if (!acct) { window.AT.dvSignInRedirect(); data = await window.AT.loadDemo(); }
+      else data = await window.AT.loadFromDataverse();
+    } else {
+      data = await window.AT.loadDemo();
+    }
     state.data = data;
     for (const row of data.org || []) state.orgByRep.set(row.Rep, row);
     for (const fact of data.facts || []) {
@@ -108,6 +121,7 @@
       if (!state.auditsByFact.has(audit.FactRecordID)) state.auditsByFact.set(audit.FactRecordID, []);
       state.auditsByFact.get(audit.FactRecordID).push(audit);
     }
+    return data;
   }
 
   function populateFilters() {
@@ -1292,6 +1306,23 @@
       }
     });
     installTooltipHandlers();
+    const dvBtn = byId('dvSignInBtn');
+    if (dvBtn) dvBtn.addEventListener('click', async () => {
+      dvBtn.disabled = true;
+      dvBtn.textContent = 'Signing in…';
+      try {
+        if (window.AT && window.AT.dvSignIn) await window.AT.dvSignIn();
+        const data = await loadData();
+        populateFilters();
+        renderAll();
+        dvBtn.textContent = 'Loaded: ' + (data.meta && data.meta.label ? data.meta.label : 'Dataverse');
+      } catch (e) {
+        dvBtn.textContent = 'Sign in to Dataverse';
+        dvBtn.disabled = false;
+        const loading = byId('loadingState');
+        if (loading) { loading.hidden = false; loading.textContent = 'Dataverse load failed: ' + (e && e.message ? e.message : e); loading.style.color = '#b42318'; }
+      }
+    });
   }
 
   async function init() {
@@ -1306,7 +1337,7 @@
     } catch (error) {
       const loading = byId('loadingState');
       if (loading) {
-        loading.textContent = `Could not load local test data: ${error.message}. Check that test-data.json sits next to index.html.`;
+        loading.textContent = `Could not load data: ${error.message}. Sign in to Dataverse or check dv-live.js / test-data.json.`;
         loading.style.color = '#b42318';
       }
     }

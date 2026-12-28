@@ -177,6 +177,21 @@ const APPS = [
     ]
   },
   {
+    id: 'mvgo',
+    name: 'MVGO Catalog Counts',
+    mark: 'MVGO',
+    tone: 'blue',
+    build: 'Local visual report · filters, leaderboard, CSV export',
+    summary: 'Catalog counts from ACT Catalog Activity and Manual Catalog Request by rep, manager, department and branch. Filters, rolling 14-day leaderboard, last 2 weeks export and activity type guide.',
+    versions: [
+      {
+        id: 'local', label: 'Local data', note: 'No sign-in. Reads test-data.json exported from the Power BI model.',
+        root: 'release/mvgo-catalog', prefix: '/mvgo/', entry: 'index.html',
+        files: ['index.html', 'styles.css', 'app.js', 'test-data.json']
+      }
+    ]
+  },
+  {
     id: 'top-secret',
     name: 'TOP SECRET',
     mark: 'TS',
@@ -201,6 +216,7 @@ const ROUTES = [
   { prefix: '/redacted/', base: 'release/redacted' },
   { prefix: '/action-tracker/', base: 'release/action-tracker' },
   { prefix: '/reporting-suite/', base: 'release/reporting-suite' },
+  { prefix: '/mvgo/', base: 'release/mvgo-catalog' },
   { prefix: '/guide/', base: 'guide' }
 ];
 

@@ -1230,7 +1230,7 @@ if(!window.KPIObserverHub){
           el.title = '';
       }
   }
-  function setLastReviewStatus(kind, message) {
+  function setLastReviewStatus(kind, message, label) {
       const el = document.getElementById('last-review-date');
       if (typeof window.setPanel1ArchiveLock === 'function') window.setPanel1ArchiveLock(false);
       if (!el) return;
@@ -1243,8 +1243,12 @@ if(!window.KPIObserverHub){
           el.classList.add('last-review-warning');
           window.setConnectionStatus('archive', 'warning', 'Archive: Not Found', message || 'Prior review search completed, but no matching archive result was found.');
       }
+      if (kind === 'error') {
+          el.classList.add('last-review-warning');
+          window.setConnectionStatus('archive', 'error', label || 'Archive: Unavailable', message || 'Archive search failed. Check the connection and try again.');
+      }
       if (message) el.value = message;
-      el.title = kind === 'ready' ? 'Prior review result found.' : 'Prior review search completed.';
+      el.title = kind === 'ready' ? 'Prior review result found.' : (kind === 'error' ? 'Prior review search failed.' : 'Prior review search completed.');
   }
   function updateArrowSelectStatus(baseId) {
       const el = document.getElementById(baseId + '-arrow') || document.getElementById(baseId);
@@ -2408,7 +2412,7 @@ if(!window.KPIObserverHub){
           if (linksBox) linksBox.innerHTML = '<div style="padding:10px; font-size:0.85rem; color:var(--danger);">SharePoint archive is unavailable. Check your connection, then open Review archive again.</div>';
           console.error("SharePoint Tunnel Error:", err);
           if (historyRequestId === window.__historyRequestSequence && !historyController.signal.aborted) {
-              setLastReviewStatus('warning', 'Prior review search unavailable');
+              setLastReviewStatus('error', 'Prior review search unavailable');
           }
           const loader = document.getElementById('iframe-loader');
           if (loader) loader.style.display = 'none';
@@ -2643,7 +2647,7 @@ if(!window.KPIObserverHub){
               if (lookupGeneration !== window.__employeeLookupGeneration) return;
               try { window.__historyRequestController?.abort?.(); } catch (_) {}
               window.setConnectionStatus?.('archive','warning','Archive: Timed Out','Archive lookup exceeded 30 seconds. Continue the review or retry the lookup.');
-              setLastReviewStatus('warning', 'Prior review search timed out');
+              setLastReviewStatus('error', 'Prior review search timed out', 'Archive: Timed Out');
             }
           );
           const metricsResultPromise = boundedLookupV52493(
@@ -7336,12 +7340,14 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
   function value(id){ return String(document.getElementById(id)?.value || '').trim(); }
   function normalizeMonthKey(input){
     const raw=String(input||'').trim();if(!raw)return'';
+    if(/^20\d{2}-(0[1-9]|1[0-2])$/.test(raw))return raw;
     const cleaned=raw.replace(/%2b/ig,' ').replace(/%25/ig,'%').replace(/\.(docx?|pdf)$/i,' ').replace(/\(v\s*\d+\)/ig,' ');
     const names={jan:1,january:1,feb:2,february:2,mar:3,march:3,apr:4,april:4,may:5,jun:6,june:6,jul:7,july:7,aug:8,august:8,sep:9,sept:9,september:9,oct:10,october:10,nov:11,november:11,dec:12,december:12};
     const key=(y,m)=>{y=Number(y);m=Number(m);return y>=2000&&y<=2099&&m>=1&&m<=12?`${y}-${String(m).padStart(2,'0')}`:''};let m;
     m=cleaned.toLowerCase().match(/(?:^|[^0-9])(0?[1-9]|[12]\d|3[01])[._\-\/ ]+(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[._\-\/ ,]+(20\d{2})(?:[^0-9]|$)/);if(m)return key(m[3],names[m[2]]);
     m=cleaned.toLowerCase().match(/(?:^|[^a-z])(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[._\-\/ ]+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[._\-\/ ,]+(20\d{2})(?:[^0-9]|$)/);if(m)return key(m[3],names[m[1]]);
-    m=cleaned.match(/(?:^|[^0-9])(20\d{2})[._\-\/ ]?(0?[1-9]|1[0-2])(?:[._\-\/ ]?(?:0?[1-9]|[12]\d|3[01]))?(?:[^0-9]|$)/);if(m)return key(m[1],m[2]);
+    m=cleaned.toLowerCase().match(/(?:^|[^a-z])(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[._\-\/ ]*(20\d{2})\d*(?:[^0-9]|$)/);if(m)return key(m[2],names[m[1]]);
+    m=cleaned.match(/(?:^|[^0-9])(20\d{2})[._\-\/ ]?(1[0-2]|0?[1-9])(?:[._\-\/ ]?(?:0?[1-9]|[12]\d|3[01]))?(?:[^0-9]|$)/);if(m)return key(m[1],m[2]);
     m=cleaned.match(/(?:^|[^0-9])(\d{1,2})[._\-\/ ](\d{1,2})[._\-\/ ](20\d{2})(?:[^0-9]|$)/);if(m){if(+m[1]<1||+m[1]>12||+m[2]<1||+m[2]>31)return'';return key(m[3],m[1])}
     m=cleaned.match(/(?:^|[^0-9])(0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(20\d{2})(?:[^0-9]|$)/);if(m)return key(m[2],m[1]);
     m=cleaned.toLowerCase().match(/(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[^0-9]*(20\d{2})|(20\d{2})[^a-z]*(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)/);if(m)return key(m[2]||m[3],names[m[1]||m[4]]);
@@ -7385,13 +7391,24 @@ window.addEventListener('pagehide',()=>{try{const c=document.getElementById('com
     return matching.slice().sort((a,b) => score(b,target)-score(a,target))[0] || null;
   }
   function dedupeFiles(files){
-    const byKey = new Map();
-    files.forEach(file => {
-      const key = fileId(file) || [fileName(file).toLowerCase(),filePeriod(file),String(file.modifiedDate||file.createdDate||'')].join('|');
-      const current = byKey.get(key);
-      if (!current || score(file,desiredPriorPeriod()) > score(current,desiredPriorPeriod())) byKey.set(key,file);
+    const target = desiredPriorPeriod();
+    const keepBetter = (map, key, file) => {
+      const current = map.get(key);
+      if (!current || score(file,target) > score(current,target)) map.set(key,file);
+    };
+    const byId = new Map();
+    files.forEach(file => keepBetter(byId, fileId(file) || [fileName(file).toLowerCase(),filePeriod(file),String(file.modifiedDate||file.createdDate||'')].join('|'), file));
+    // Same document name and period in two folders: keep the newest or final copy.
+    const byName = new Map();
+    byId.forEach(file => keepBetter(byName, [fileName(file).toLowerCase().replace(/\s+/g,' ').trim(),filePeriod(file),String(file.reviewType||'').toLowerCase()].join('|'), file));
+    // One historical review per month and review type (for example June2026 and June20261).
+    const byPeriod = new Map();
+    byName.forEach(file => {
+      const period = filePeriod(file);
+      const key = period ? 'period:' + period + '|' + String(file.reviewType||'').toLowerCase() : 'file:' + fileId(file);
+      keepBetter(byPeriod, key, file);
     });
-    return Array.from(byKey.values()).sort((a,b) => {
+    return Array.from(byPeriod.values()).sort((a,b) => {
       const ad=Date.parse(a.modifiedDate||a.createdDate||0)||0, bd=Date.parse(b.modifiedDate||b.createdDate||0)||0;
       return bd-ad || fileName(a).localeCompare(fileName(b));
     });

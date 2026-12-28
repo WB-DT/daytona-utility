@@ -484,25 +484,9 @@
         if (app) app.style.display = 'block';
       } catch (_) {}
     };
-    const DEMO_RATINGS = { BE: 'below', EE: 'exceeds', ME: 'meets' };
-    const applyDemoRatings = () => {
-      const state = window.__demoReviewLoader?.state;
-      const ratings = state?.data?.ratings;
-      if (!state?.active || !ratings) return;
-      [['eom-overall-rating', ratings.overall], ['eom-attendance-rating', ratings.attendance]].forEach(([id, rating]) => {
-        const select = document.getElementById(id);
-        const value = DEMO_RATINGS[String(rating || '').toUpperCase()];
-        if (!select || !value || select.value || select.dataset.demoUserEdited === '1') return;
-        if (!Array.from(select.options).some(option => option.value === value)) return;
-        select.value = value;
-        select.dispatchEvent(new Event('input', { bubbles: true }));
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-    };
     window.addEventListener('saved-review-restored', () => {
       if (window.__demoReviewLoader?.state?.active) {
         window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'local-shelf' } }));
-        setTimeout(applyDemoRatings, 0);
       }
     }, true);
     let demoLoading = false;
@@ -517,8 +501,7 @@
           .catch(() => {})
           .then(() => {
             demoLoading = false;
-            if (window.__demoReviewLoader?.state?.active) applyDemoRatings();
-            else if (demoRetries < 1) {
+            if (!window.__demoReviewLoader?.state?.active && demoRetries < 1) {
               demoRetries += 1;
               setTimeout(loadDemo, 250);
             }

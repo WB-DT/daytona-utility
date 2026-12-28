@@ -43,7 +43,8 @@ def measure(name: str, dax: str, fmt: str, folder: str, desc: str) -> str:
 
 
 def column(name: str, data_type: str, source: str | None = None, *, hidden: bool = False,
-           summarize: str = "none", fmt: str | None = None, desc: str | None = None) -> str:
+           summarize: str = "none", fmt: str | None = None, desc: str | None = None,
+           sort_by: str | None = None) -> str:
     out = ""
     if desc:
         out += f"\t/// {desc}\n"
@@ -51,6 +52,8 @@ def column(name: str, data_type: str, source: str | None = None, *, hidden: bool
     out += f"\t\tdataType: {data_type}\n"
     if fmt:
         out += f"\t\tformatString: {fmt}\n"
+    if sort_by:
+        out += f"\t\tsortByColumn: {q(sort_by)}\n"
     if hidden:
         out += "\t\tisHidden\n"
     out += f"\t\tsummarizeBy: {summarize}\n"
@@ -128,6 +131,7 @@ sales_columns = [
     c("OrderAccount", "string", desc="Account number on the invoice."),
     c("ItemID", "string", desc="Item identifier."),
     c("SalesRep", "string", desc="Rep on the invoice."),
+    c("SalesRepKey", "string", hidden=True, desc="Normalized rep key used to join Sales to Sales Reps and ACT_Org_Hierarchy."),
     c("Action", "string", desc="Action on the account at the time of the sale."),
     c("Status", "string", desc="Action status on the account at the time of the sale."),
     c("DeliveryMode", "string", desc="Route Delivery, Will Call, Direct Ship or Courier."),
@@ -152,7 +156,8 @@ write(TABLES / "Customers.tmdl", build_table(
 write(TABLES / "Sales Reps.tmdl", build_table(
     "Sales Reps", "Sales rep dimension. Grain: one row per rep.",
     [("Sales Rep Count", "COUNTROWS('Sales Reps')", "#,##0", "01 Headline", "Reps in the sales rep dimension.")],
-    [c("Rep Name", "string"), c("Rep Group", "string"), c("Manager", "string"), c("SR Manager", "string"),
+    [c("RepKey", "string", hidden=True, desc="Normalized rep key used to join Sales Reps to Sales and ACT_Org_Hierarchy."),
+     c("Rep Name", "string"), c("Rep Group", "string"), c("Manager", "string"), c("SR Manager", "string"),
      c("Department", "string"), c("Status", "string")],
     "sales_reps.json"))
 
@@ -167,7 +172,8 @@ write(TABLES / "Calendar.tmdl", build_table(
     "Calendar", "Date dimension for the 12-month sales window. Grain: one row per day.",
     [("Calendar Days", "COUNTROWS(Calendar)", "#,##0", "01 Headline", "Days in the sales calendar.")],
     [c("Date", "datetime", fmt="mm/dd/yyyy"), c("Year", "int64"), c("Month Number", "int64"),
-     c("Month Name", "string"), c("Month Key", "string"), c("Quarter", "string"), c("Month Sort", "int64")],
+     c("Month Name", "string", sort_by="Month Sort"), c("Month Key", "string"), c("Quarter", "string"),
+     c("Month Sort", "int64")],
     "calendar.json"))
 
 # ---------------------------------------------------------------------------
@@ -179,9 +185,9 @@ login_measures = [
     ("Logged In Today", "VAR Latest = MAX(Logins[LoginDate]) RETURN CALCULATE(DISTINCTCOUNT(Logins[AgentName]), Logins[LoginDate] = Latest)", "#,##0", "01 Headline", "Agents with a login on the latest data day. In a live refresh this is today."),
     ("Login Days", "DISTINCTCOUNT(Logins[LoginDate])", "#,##0", "01 Headline", "Distinct login dates in context."),
     ("Avg Hours Worked", "AVERAGE(Logins[HoursWorked])", "0.0", "02 Shift quality", "Average hours worked per login row."),
-    ("Short Shifts", "COUNTROWS(FILTER(Logins, Logins[ShiftFlag] = \"Short\"))", "#,##0", "02 Shift quality", "Login rows flagged as a short shift."),
-    ("Extended Shifts", "COUNTROWS(FILTER(Logins, Logins[ShiftFlag] = \"Extended\"))", "#,##0", "02 Shift quality", "Login rows flagged as an extended shift."),
-    ("Still Logged In", "COUNTROWS(FILTER(Logins, Logins[IsLatestDay] = TRUE() && (ISBLANK(Logins[LogoutTime]) || Logins[LogoutTime] = \"\")))", "#,##0", "02 Shift quality", "Rows on the latest day with no logout time."),
+    ("Short Shifts", "COUNTROWS(FILTER(Logins, Logins[ShiftFlag] = \"Short\")) + 0", "#,##0", "02 Shift quality", "Login rows flagged as a short shift."),
+    ("Extended Shifts", "COUNTROWS(FILTER(Logins, Logins[ShiftFlag] = \"Extended\")) + 0", "#,##0", "02 Shift quality", "Login rows flagged as an extended shift."),
+    ("Still Logged In", "COUNTROWS(FILTER(Logins, Logins[IsLatestDay] = TRUE() && (ISBLANK(Logins[LogoutTime]) || Logins[LogoutTime] = \"\"))) + 0", "#,##0", "02 Shift quality", "Rows on the latest day with no logout time."),
 ]
 login_columns = [
     c("LoginDate", "datetime", fmt="mm/dd/yyyy", desc="Login date."),
@@ -203,7 +209,7 @@ write(TABLES / "Login Monthly.tmdl", build_table(
     [("Monthly Logins", "SUM('Login Monthly'[Logins])", "#,##0", "01 Headline", "Login rows in the month."),
      ("Monthly Agents", "AVERAGE('Login Monthly'[Agents])", "#,##0", "01 Headline", "Average distinct agents per month."),
      ("Monthly Avg Hours", "AVERAGE('Login Monthly'[AvgHours])", "0.0", "01 Headline", "Average hours worked per login row in the month.")],
-    [c("MonthKey", "string"), c("MonthName", "string"), c("Year", "int64"), c("MonthNumber", "int64"),
+    [c("MonthKey", "string"), c("MonthName", "string", sort_by="MonthKey"), c("Year", "int64"), c("MonthNumber", "int64"),
      c("Logins", "int64", summarize="sum"), c("Agents", "int64", summarize="sum"),
      c("AvgHours", "double", fmt="0.00"), c("ShortShifts", "int64", summarize="sum"),
      c("ExtendedShifts", "int64", summarize="sum")],
@@ -214,17 +220,19 @@ write(TABLES / "Login Monthly.tmdl", build_table(
 # ---------------------------------------------------------------------------
 call_measures = [
     ("Total Calls", "SUM(Calls[Calls])", "#,##0", "01 Headline", "Total calls in context."),
-    ("Inbound Calls", "CALCULATE([Total Calls], Calls[Direction] = \"Inbound\")", "#,##0", "01 Headline", "Inbound calls."),
-    ("Outbound Calls", "CALCULATE([Total Calls], Calls[Direction] = \"Outbound\")", "#,##0", "01 Headline", "Outbound calls."),
-    ("Established Calls", "CALCULATE([Total Calls], Calls[Result] = \"Established\")", "#,##0", "02 Outcomes", "Calls with an established result."),
-    ("Missed Calls", "CALCULATE([Total Calls], Calls[Result] = \"Missed\")", "#,##0", "02 Outcomes", "Calls with a missed result."),
-    ("Answer Rate %", "DIVIDE([Established Calls], [Total Calls])", "0.0%", "02 Outcomes", "Established calls divided by total calls."),
+    ("Inbound Calls", "CALCULATE([Total Calls], KEEPFILTERS(Calls[Direction] = \"Inbound\")) + 0", "#,##0", "01 Headline", "Inbound calls."),
+    ("Outbound Calls", "CALCULATE([Total Calls], KEEPFILTERS(Calls[Direction] = \"Outbound\")) + 0", "#,##0", "01 Headline", "Outbound calls."),
+    ("Established Calls", "CALCULATE([Total Calls], KEEPFILTERS(Calls[Result] = \"Established\")) + 0", "#,##0", "02 Outcomes", "Calls with an established result."),
+    ("Missed Calls", "CALCULATE([Total Calls], KEEPFILTERS(Calls[Result] = \"Missed\")) + 0", "#,##0", "02 Outcomes", "Calls with a missed result."),
+    ("Answer Rate %", "DIVIDE([Established Calls], [Total Calls], 0)", "0.0%", "02 Outcomes", "Established calls divided by total calls."),
     ("Call Minutes", "SUM(Calls[DurationMinutes])", "#,##0.0", "02 Outcomes", "Total call duration in minutes."),
     ("Avg Call Minutes", "DIVIDE([Call Minutes], [Total Calls])", "0.00", "02 Outcomes", "Average call duration in minutes."),
     ("Call Reps", "DISTINCTCOUNT(Calls[RepName])", "#,##0", "01 Headline", "Distinct reps with calls in context."),
 ]
 call_columns = [
     c("CallMonth", "string", desc="Call month in yyyy-MM form."),
+    c("CallDate", "datetime", fmt="mm/dd/yyyy", desc="First day of the call month; joins Calls to Calendar."),
+    c("CallKey", "string", hidden=True, desc="Unique month x rep x direction x result key."),
     c("RepName", "string", desc="Rep or owner name."),
     c("Direction", "string", desc="Inbound or Outbound."),
     c("Result", "string", desc="Established, Missed or No Answer."),
@@ -238,10 +246,13 @@ write(TABLES / "Calls.tmdl", build_table(
     call_measures, call_columns, "calls.json"))
 
 write(TABLES / "Call Hours.tmdl", build_table(
-    "Call Hours", "Calls by hour of day. Grain: one row per hour.",
+    "Call Hours", "Calls by month and hour of day. Grain: one row per call month x hour. Joins Calendar on CallDate.",
     [("Hour Calls", "SUM('Call Hours'[Calls])", "#,##0", "01 Headline", "Calls in the hour bucket."),
      ("Hour Minutes", "SUM('Call Hours'[DurationMinutes])", "#,##0.0", "01 Headline", "Call minutes in the hour bucket.")],
-    [c("CallHour", "int64"), c("Calls", "int64", summarize="sum"), c("DurationMinutes", "double", fmt="#,##0.0", summarize="sum")],
+    [c("CallMonth", "string", desc="Call month in yyyy-MM form."),
+     c("CallDate", "datetime", fmt="mm/dd/yyyy", desc="First day of the call month; joins Call Hours to Calendar."),
+     c("CallHour", "int64"), c("Calls", "int64", summarize="sum"),
+     c("DurationMinutes", "double", fmt="#,##0.0", summarize="sum")],
     "call_hours.json"))
 
 # ---------------------------------------------------------------------------
@@ -341,14 +352,24 @@ write(TABLES / "Performance Reviews.tmdl", build_table(
     "performance_reviews.json"))
 
 write(TABLES / "MVGO Requests.tmdl", build_table(
-    "MVGO Requests", "MVGO manual requests from the MVGO Counts workbook. Grain: one row per request. Local extract keeps the most recent 1,500 rows.",
+    "MVGO Requests", "MVGO manual requests from the MVGO Counts workbook. Grain: one row per request. Local extract keeps the most recent 5,000 rows.",
     [("MVGO Requests", "COUNTROWS('MVGO Requests')", "#,##0", "01 Headline", "MVGO manual requests in context."),
-     ("MVGO Completed", "COUNTROWS(FILTER('MVGO Requests', NOT ISBLANK('MVGO Requests'[CompletionTime])))", "#,##0", "01 Headline", "Requests with a completion time."),
-     ("MVGO Completion %", "DIVIDE([MVGO Completed], [MVGO Requests])", "0.0%", "01 Headline", "Completed requests divided by all requests."),
+     ("MVGO Reps", "DISTINCTCOUNT('MVGO Requests'[EmployeeName])", "#,##0", "01 Headline", "Distinct reps that submitted MVGO requests."),
+     ("MVGO Accounts", "DISTINCTCOUNT('MVGO Requests'[Company])", "#,##0", "01 Headline", "Distinct companies on MVGO requests."),
+     ("MVGO Notes Saved", "COUNTROWS(FILTER('MVGO Requests', NOT ISBLANK('MVGO Requests'[Notes]) && TRIM('MVGO Requests'[Notes]) <> \"\"))", "#,##0", "01 Headline", "MVGO requests with a saved request note."),
+     ("MVGO Notes Saved %", "DIVIDE([MVGO Notes Saved], [MVGO Requests])", "0.0%", "02 Status", "Share of MVGO requests with a saved note."),
+     ("MVGO Action Requests", "COUNTROWS(FILTER('MVGO Requests', NOT ISBLANK('MVGO Requests'[RequestedAction]) && TRIM('MVGO Requests'[RequestedAction]) <> \"Unspecified\"))", "#,##0", "01 Headline", "Requests with a requested action other than Unspecified."),
+     ("MVGO Category Requests", "COUNTROWS(FILTER('MVGO Requests', NOT ISBLANK('MVGO Requests'[CategoryOpportunity]) && TRIM('MVGO Requests'[CategoryOpportunity]) <> \"\"))", "#,##0", "01 Headline", "Requests with at least one category opportunity."),
+     ("MVGO Pricing Concerns", "COUNTROWS(FILTER('MVGO Requests', CONTAINSSTRING(LOWER('MVGO Requests'[Concern]), \"pricing\")))", "#,##0", "02 Status", "Requests with Pricing in the concern field."),
+     ("MVGO Completed", "COUNTROWS(FILTER('MVGO Requests', NOT ISBLANK('MVGO Requests'[CompletionTime])))", "#,##0", "02 Status", "Requests with a completion time."),
+     ("MVGO Completion %", "DIVIDE([MVGO Completed], [MVGO Requests])", "0.0%", "02 Status", "Completed requests divided by all requests."),
      ("MVGO Active", "COUNTROWS(FILTER('MVGO Requests', 'MVGO Requests'[Status] = \"Active\"))", "#,##0", "02 Status", "Requests with Active status.")],
-    [c("RequestDate", "datetime", fmt="mm/dd/yyyy"), c("EmployeeName", "string"), c("Company", "string"),
+    [c("RequestID", "string", hidden=True, desc="MVGO request key."),
+     c("RequestDate", "datetime", fmt="mm/dd/yyyy"), c("RequestMonth", "string"),
+     c("EmployeeName", "string"), c("Company", "string"),
      c("AccountNumber", "string"), c("RequestedAction", "string"), c("CategoryOpportunity", "string"),
-     c("Concern", "string"), c("Status", "string"), c("StartTime", "datetime", fmt="mm/dd/yyyy"),
+     c("PrimaryCategory", "string"), c("Concern", "string"), c("PrimaryConcern", "string"),
+     c("Status", "string"), c("StartTime", "datetime", fmt="mm/dd/yyyy"),
      c("CompletionTime", "datetime", fmt="mm/dd/yyyy"), c("Notes", "string")],
     "mvgo_requests.json"))
 
@@ -372,8 +393,8 @@ write(TABLES / "Data Sources.tmdl", build_table(
     "data_sources.json"))
 
 write(TABLES / "Report Catalog.tmdl", build_table(
-    "Report Catalog", "Page and measure catalog for the Garage and Avaya reports that were ingested as metadata.",
-    [("Catalog Items", "COUNTROWS('Report Catalog')", "#,##0", "01 Headline", "Pages and measures in the report catalog.")],
+    "Report Catalog", "Page, field and measure catalog for the Garage and Avaya reports that were ingested as metadata.",
+    [("Catalog Items", "COUNTROWS('Report Catalog')", "#,##0", "01 Headline", "Pages, fields and measures in the report catalog.")],
     [c("Source", "string"), c("Report", "string"), c("Kind", "string"), c("Name", "string"), c("Detail", "string")],
     "report_catalog.json"))
 
@@ -417,10 +438,13 @@ rels_path = DEF / "relationships.tmdl"
 rels = rels_path.read_text(encoding="utf-8").replace("\r\n", "\n")
 new_rels = [
     ("Sales to Customers", "Sales.OrderAccount", "Customers.'Account Number'"),
-    ("Sales to Sales Reps", "Sales.SalesRep", "'Sales Reps'.'Rep Name'"),
+    ("Sales to Sales Reps", "Sales.SalesRepKey", "'Sales Reps'.RepKey"),
     ("Sales to Items", "Sales.ItemID", "Items.'Item ID'"),
     ("Sales to Calendar", "Sales.InvoiceDate", "Calendar.Date"),
-    ("Sales Reps to Org", "'Sales Reps'.'Rep Name'", "ACT_Org_Hierarchy.Rep"),
+    ("Sales Reps to Org", "'Sales Reps'.RepKey", "ACT_Org_Hierarchy.RepKey"),
+    ("Calls to Calendar", "Calls.CallDate", "Calendar.Date"),
+    ("Call Hours to Calendar", "'Call Hours'.CallDate", "Calendar.Date"),
+    ("Logins to Login Monthly", "Logins.LoginMonth", "'Login Monthly'.MonthKey"),
 ]
 for name, _, _ in new_rels:
     rels = re.sub(rf"\n*relationship {q(name)}\n(?:[ \t].*\n?)*", "\n", rels)
@@ -447,4 +471,4 @@ if "expression DataFolder =" not in expressions:
     expressions = expressions.rstrip() + '\n\nexpression DataFolder = "test-data" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
     write(expr_path, expressions)
 
-print("Suite model updated: 19 suite tables, measures, 5 relationships, Field Label normalization")
+print("Suite model updated: 19 suite tables, measures, 8 relationships, Field Label normalization")

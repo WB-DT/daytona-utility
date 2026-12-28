@@ -111,13 +111,13 @@ try {
 
   const stateRes = await fetch(`${base}/api/state`, { cache: 'no-store' });
   const state = await stateRes.json();
-  const appIds = ['act', 'manager', 'portal', 'reporting', 'docx', 'action-tracker', 'reporting-suite', 'top-secret'];
-  const expectedVersions = { act: ['live', 'package', 'snapshot'], manager: ['live', 'package', 'snapshot'], portal: ['live', 'package'], reporting: ['live', 'package'], docx: ['live'], 'action-tracker': ['local'], 'reporting-suite': ['local'], 'top-secret': ['local'] };
+  const appIds = ['act', 'manager', 'portal', 'reporting', 'docx', 'action-tracker', 'reporting-suite', 'mvgo', 'top-secret'];
+  const expectedVersions = { act: ['live', 'package', 'snapshot'], manager: ['live', 'package', 'snapshot'], portal: ['live', 'package'], reporting: ['live', 'package'], docx: ['live'], 'action-tracker': ['local'], 'reporting-suite': ['local'], mvgo: ['local'], 'top-secret': ['local'] };
   const secretApp = state.apps.find(app => app.id === 'top-secret');
   const trackerApp = state.apps.find(app => app.id === 'action-tracker');
-  check('state API describes 8 apps and 14 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 8 && state.summary.versions === 14 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
+  check('state API describes 9 apps and 15 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 9 && state.summary.versions === 15 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
   const versions = state.apps.flatMap(app => app.versions);
-  check('every app version has its entry and file list', versions.length === 14 && appIds.every(id => expectedVersions[id].every(vid => versionOf(state, id, vid))) && versions.every(version => version.entryOk === true && version.files >= 1 && /^[0-9a-f]{8}$/.test(version.version || '') && Array.isArray(version.missing)), JSON.stringify(versions.filter(version => !version.entryOk || version.files < 1).map(version => [version.id, version.entryOk, version.files])));
+  check('every app version has its entry and file list', versions.length === 15 && appIds.every(id => expectedVersions[id].every(vid => versionOf(state, id, vid))) && versions.every(version => version.entryOk === true && version.files >= 1 && /^[0-9a-f]{8}$/.test(version.version || '') && Array.isArray(version.missing)), JSON.stringify(versions.filter(version => !version.entryOk || version.files < 1).map(version => [version.id, version.entryOk, version.files])));
   const missingSync = [];
   for (const id of ['act', 'manager', 'portal', 'reporting']) {
     for (const vid of ['live', 'package']) {
@@ -135,7 +135,7 @@ try {
     const res = await fetch(base + version.url, { method: 'HEAD' });
     versionRoutes.push([version.url, res.status, res.headers.get('content-type')]);
   }
-  check('all 14 version routes answer with HTML', versionRoutes.length === 14 && versionRoutes.every(([, status, type]) => status === 200 && (type || '').startsWith('text/html')), JSON.stringify(versionRoutes.filter(([, status, type]) => status !== 200 || !(type || '').startsWith('text/html'))));
+  check('all 15 version routes answer with HTML', versionRoutes.length === 15 && versionRoutes.every(([, status, type]) => status === 200 && (type || '').startsWith('text/html')), JSON.stringify(versionRoutes.filter(([, status, type]) => status !== 200 || !(type || '').startsWith('text/html'))));
 
   const bypassRes = await fetch(`${base}/__local/auth-bypass.js`, { cache: 'no-store' });
   const bypassText = await bypassRes.text();
@@ -418,6 +418,9 @@ try {
   const expectedOverallRating = demoRatingValues[demoReviewData.ratings.overall];
   const expectedAttendanceRating = demoRatingValues[demoReviewData.ratings.attendance];
   const expectedOverallClass = demoRatingClasses[demoReviewData.ratings.overall];
+  const alternateRating = value => (value === 'exceeds' ? 'below' : 'exceeds');
+  const alternateOverall = alternateRating(expectedOverallRating);
+  const alternateAttendance = alternateRating(expectedAttendanceRating);
   const normalizeDemoPlan = value => (Array.isArray(value) ? value.join('\n') : String(value || '')).replace(/\s+/g, ' ').trim();
   const expectedDemoPlan = normalizeDemoPlan(demoReviewData.smartActionPlan);
   const portalFieldIds = ['manager-name', 'job-title', 'department', 'sr-manager-name', 'reviewer-name', 'review-date', 'review-period'];
@@ -494,6 +497,24 @@ try {
       await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
       // The saved-review startup restore runs at about 2.5 s and starts a fresh archive lookup.
       // Wait until it is done and the archive state has stayed unchanged for 700 ms.
+      // The plan textarea and the isolated editor sync a moment after the demo loads; the
+      // textarea can briefly hold the plan without line breaks. Wait for both to match.
+      await page.waitForFunction(expected => {
+        const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
+        const source = document.getElementById('eom-smart-plan');
+        const editor = document.getElementById('eom-smart-plan-isolated-editor');
+        let editorText = '';
+        try {
+          const doc = editor?.contentDocument;
+          if (doc?.body) {
+            const clone = doc.body.cloneNode(true);
+            clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+            clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
+            editorText = clone.textContent || '';
+          }
+        } catch (_) {}
+        return Boolean(editor) && norm(source?.value) === expected && norm(editorText) === expected;
+      }, expectedDemoPlan, { timeout: 15000, polling: 100 });
       flow.earlyPlan = await page.evaluate(() => {
         const source = document.getElementById('eom-smart-plan');
         const editor = document.getElementById('eom-smart-plan-isolated-editor');
@@ -764,7 +785,7 @@ try {
     });
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
-    const flow = { ok: false, ratings: null, page3: null, pageErrors };
+    const flow = { ok: false, ratings: null, page3: null, reload: null, manual: null, pageErrors };
     try {
       await page.goto(base + '/live/index.html', { waitUntil: 'commit', timeout: 15000 });
       await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
@@ -790,6 +811,36 @@ try {
           frameReady: (() => { try { return frame?.contentDocument?.readyState || ''; } catch (_) { return 'blocked'; } })()
         };
       });
+      const setAlternateRatings = () => page.evaluate(values => {
+        [['eom-overall-rating', values.overall], ['eom-attendance-rating', values.attendance]].forEach(([id, value]) => {
+          const select = document.getElementById(id);
+          if (!select) return;
+          select.value = value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }, { overall: alternateOverall, attendance: alternateAttendance });
+      const manualExpected = { overall: expectedOverallRating, attendance: expectedAttendanceRating };
+      const waitForManualRatings = () => page.waitForFunction(expected => window.__demoReviewLoader?.state?.active === true && (document.getElementById('eom-overall-rating')?.value || '') === expected.overall && (document.getElementById('eom-attendance-rating')?.value || '') === expected.attendance, manualExpected, { timeout: 10000 });
+      const ratingSnapshot = () => page.evaluate(() => ({
+        overall: document.getElementById('eom-overall-rating')?.value || '',
+        overallClass: document.getElementById('eom-overall-rating')?.className || '',
+        overallInvalid: document.getElementById('eom-overall-rating')?.getAttribute('aria-invalid') || '',
+        attendance: document.getElementById('eom-attendance-rating')?.value || '',
+        active: window.__demoReviewLoader?.state?.active === true,
+        surfaceOpen: document.getElementById('demo-review-surface')?.classList.contains('is-open') === true
+      }));
+      await setAlternateRatings();
+      flow.reloadBefore = await ratingSnapshot();
+      await page.locator('#btn-load-demo-review').click();
+      await waitForManualRatings();
+      flow.reload = await ratingSnapshot();
+      await page.locator('#demo-review-close').click();
+      await page.waitForFunction(() => window.__demoReviewLoader?.state?.active === false && !document.getElementById('demo-review-surface')?.classList.contains('is-open'), null, { timeout: 5000 });
+      await setAlternateRatings();
+      flow.manualBefore = await ratingSnapshot();
+      await page.locator('#btn-load-demo-review').click();
+      await waitForManualRatings();
+      flow.manual = await ratingSnapshot();
       flow.ok = true;
       return flow;
     } catch (error) {
@@ -799,7 +850,7 @@ try {
       await context.close().catch(() => {});
     }
   })();
-  check('Portal demo fills ratings and reaches Page 3 with one click', portalRatingFlow.ok && portalRatingFlow.ratings?.overall === expectedOverallRating && portalRatingFlow.ratings?.attendance === expectedAttendanceRating && portalRatingFlow.ratings?.overallClass.includes(expectedOverallClass) && portalRatingFlow.ratings?.overallInvalid === '' && portalRatingFlow.page3?.panel3 !== 'none' && portalRatingFlow.page3?.demoOpen === true && portalRatingFlow.page3?.frameSrc.includes('demo-review-october-2026-review.html') && portalRatingFlow.page3?.frameReady === 'complete' && portalRatingFlow.pageErrors.length === 0, JSON.stringify(portalRatingFlow));
+  check('Portal demo fills ratings on shelf load and manual load and reaches Page 3 with one click', portalRatingFlow.ok && portalRatingFlow.ratings?.overall === expectedOverallRating && portalRatingFlow.ratings?.attendance === expectedAttendanceRating && portalRatingFlow.ratings?.overallClass.includes(expectedOverallClass) && portalRatingFlow.ratings?.overallInvalid === '' && portalRatingFlow.page3?.panel3 !== 'none' && portalRatingFlow.page3?.demoOpen === true && portalRatingFlow.page3?.frameSrc.includes('demo-review-october-2026-review.html') && portalRatingFlow.page3?.frameReady === 'complete' && portalRatingFlow.reloadBefore?.overall === alternateOverall && portalRatingFlow.reloadBefore?.attendance === alternateAttendance && portalRatingFlow.reload?.overall === expectedOverallRating && portalRatingFlow.reload?.attendance === expectedAttendanceRating && portalRatingFlow.reload?.overallClass.includes(expectedOverallClass) && portalRatingFlow.reload?.overallInvalid === '' && portalRatingFlow.reload?.active === true && portalRatingFlow.manualBefore?.overall === alternateOverall && portalRatingFlow.manualBefore?.attendance === alternateAttendance && portalRatingFlow.manual?.overall === expectedOverallRating && portalRatingFlow.manual?.attendance === expectedAttendanceRating && portalRatingFlow.manual?.overallClass.includes(expectedOverallClass) && portalRatingFlow.manual?.overallInvalid === '' && portalRatingFlow.manual?.active === true && portalRatingFlow.manual?.surfaceOpen === true && portalRatingFlow.pageErrors.length === 0, JSON.stringify(portalRatingFlow));
 
   const manifest = JSON.parse(readFileSync(join(ROOT, 'release', 'packages', 'MANIFEST.json'), 'utf8'));
   const manifestFiles = name => (manifest.packages.find(pkg => pkg.name === name)?.files || []).map(file => (typeof file === 'string' ? file : file && file.file)).filter(Boolean);
@@ -888,7 +939,7 @@ try {
   let fState = await getState(fBase);
   const actLive0 = versionOf(fState, 'act', 'live');
   const actPkg0 = versionOf(fState, 'act', 'package');
-  check('fixture starts with no changes and both ACT files in sync', fState.ok === true && fState.summary.apps === 8 && fState.summary.versions === 14 && Array.isArray(fState.changes) && fState.changes.length === 0 && actLive0.entryOk === true && actLive0.files === 2 && actPkg0.entryOk === true && actPkg0.files === 2 && actLive0.sync.ok === true && actPkg0.sync.ok === true && actLive0.sync.diff.length === 0 && Number.isFinite(Date.parse(actLive0.updatedAt)), JSON.stringify({ summary: fState.summary, live: actLive0, pkg: actPkg0 }));
+  check('fixture starts with no changes and both ACT files in sync', fState.ok === true && fState.summary.apps === 9 && fState.summary.versions === 15 && Array.isArray(fState.changes) && fState.changes.length === 0 && actLive0.entryOk === true && actLive0.files === 2 && actPkg0.entryOk === true && actPkg0.files === 2 && actLive0.sync.ok === true && actPkg0.sync.ok === true && actLive0.sync.diff.length === 0 && Number.isFinite(Date.parse(actLive0.updatedAt)), JSON.stringify({ summary: fState.summary, live: actLive0, pkg: actPkg0 }));
   check('fixture reports missing versions and routes as unavailable', versionOf(fState, 'act', 'snapshot').entryOk === false && versionOf(fState, 'act', 'snapshot').missing.includes('ACTPrerelease.html') && (await fetch(`${fBase}/snapshot/ACTPrerelease.html`)).status === 404 && (await fetch(`${fBase}/live/ACTPrerelease.html`)).status === 200 && (await fetch(`${fBase}/live/ACT101_Email_Assets.payload.txt`)).status === 200);
 
   const liveHashBefore = actLive0.version;
@@ -954,7 +1005,7 @@ try {
   await page.goto(`${fBase}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => /^Watching /.test(document.getElementById('watchPill')?.textContent || '') && /^Live /.test(document.getElementById('pollPill')?.textContent || ''), null, { timeout: 8000 });
   const cards = await page.locator('#apps .app h2').allTextContents();
-  check('shelf page lists all apps, the round table and version rows', JSON.stringify(cards) === JSON.stringify(['ACT Prerelease', 'Manager Console', 'Performance Review Portal', 'Performance Review Reporting', 'Docx Reader', 'Action Tracker', 'Reporting Suite', 'TOP SECRET', 'Agent Round Table']) && await page.locator('#apps .version').count() === 15 && await page.locator('#changeEmpty').isVisible() && await page.locator('#changeList .change').count() === 0, JSON.stringify(cards));
+  check('shelf page lists all apps, the round table and version rows', JSON.stringify(cards) === JSON.stringify(['ACT Prerelease', 'Manager Console', 'Performance Review Portal', 'Performance Review Reporting', 'Docx Reader', 'Action Tracker', 'Reporting Suite', 'MVGO Catalog Counts', 'TOP SECRET', 'Agent Round Table']) && await page.locator('#apps .version').count() === 16 && await page.locator('#changeEmpty').isVisible() && await page.locator('#changeList .change').count() === 0, JSON.stringify(cards));
 
   const actRow = page.locator('#apps .app').nth(0).locator('.version').nth(0);
   const managerRow = page.locator('#apps .app').nth(1).locator('.version').nth(0);
@@ -1079,7 +1130,7 @@ try {
   const rtRoot = join(tempRoot, 'roundtable-isolated');
   mkdirSync(join(rtRoot, 'tools'), { recursive: true });
   copyFileSync(join(ROOT, 'agent-roundtable.html'), join(rtRoot, 'agent-roundtable.html'));
-  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs', 'team-hub.mjs', 'roundtable-fix-requests.mjs', 'watch-fix-requests.mjs']) {
+  for (const rel of ['agent-roundtable-server.mjs', 'xlsx-export.mjs', 'roundtable-tracker.mjs', 'roundtable-media.mjs', 'roundtable-log.mjs', 'team-hub.mjs', 'team-hub-conversations.mjs', 'roundtable-fix-requests.mjs', 'roundtable-workflows.mjs', 'watch-fix-requests.mjs']) {
     copyFileSync(join(ROOT, 'tools', rel), join(rtRoot, 'tools', rel));
   }
   cpSync(join(ROOT, 'tools', 'roundtable'), join(rtRoot, 'tools', 'roundtable'), { recursive: true });

@@ -6,7 +6,7 @@ const { test, expect } = require("@playwright/test");
 const fs = require("fs");
 const path = require("path");
 
-const BASE_URL = "http://127.0.0.1:4440/action-tracker/index.html";
+const BASE_URL = "http://127.0.0.1:4440/action-tracker/index.html?demo=1";
 const OUT_DIR = path.join(__dirname, "..", "test-results", "action-tracker", "demo");
 
 const STEPS = [
