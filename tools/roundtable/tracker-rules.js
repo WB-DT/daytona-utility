@@ -42,7 +42,8 @@
       checks: Math.round(positiveNumber(source.checks)),
       hoursSaved: round2(positiveNumber(source.hoursSaved)),
       costSavings: round2(positiveNumber(source.costSavings)),
-      notes: typeof source.notes === 'string' ? source.notes.replace(/\r\n?/g, '\n').trim() : ''
+      notes: typeof source.notes === 'string' ? source.notes.replace(/\r\n?/g, '\n').trim() : '',
+      source: ['count-derived', 'log-derived', 'kept', 'documented'].includes(source.source) ? source.source : ''
     };
   }
 

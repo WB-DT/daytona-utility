@@ -33,6 +33,18 @@
       input.value = value ? String(value) : '';
     });
     document.getElementById('mNotes').value = entry.notes || '';
+    const sourceEl = document.getElementById('day-source');
+    if (sourceEl) {
+      const source = entry.source || (entry.costSavings > 0 ? 'documented' : '');
+      const labels = { 'count-derived': 'Count-derived (work, bugs, checks)', 'log-derived': 'Log-derived (live log span)', 'kept': 'Kept (original documented value)', 'documented': 'Documented (original tracker value)' };
+      if (source && labels[source]) {
+        sourceEl.textContent = `Hours source: ${labels[source]}`;
+        sourceEl.hidden = false;
+      } else {
+        sourceEl.textContent = '';
+        sourceEl.hidden = true;
+      }
+    }
     el.dayClear.hidden = !exists;
     el.dayClear.disabled = false;
     setDayError('');

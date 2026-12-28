@@ -440,7 +440,8 @@ function sanitizeTrackerEntry(raw) {
     checks: Math.round(boundedNumber(clean.checks, 1000000)),
     hoursSaved: boundedNumber(clean.hoursSaved, 100000, 2),
     costSavings: boundedNumber(clean.costSavings, 1000000000, 2),
-    notes: clean.notes.slice(0, 2000)
+    notes: clean.notes.slice(0, 2000),
+    source: ['count-derived', 'log-derived', 'kept', 'documented'].includes(clean.source) ? clean.source : ''
   };
   return entryHasData(entry) ? entry : null;
 }
