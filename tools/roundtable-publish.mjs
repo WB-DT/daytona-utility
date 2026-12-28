@@ -81,7 +81,10 @@ function writeSnapshot(snapshot) {
         const file = src.split('/').pop();
         if (!file) continue;
         const srcPath = join(ROOT, 'test-results', app.id, 'roundtable', src);
-        if (!existsSync(srcPath)) continue;
+        if (!existsSync(srcPath)) {
+          console.warn(`[roundtable-publish] missing screenshot file: ${srcPath} (referenced by ${app.id})`);
+          continue;
+        }
         const dstDir = join(MEDIA_DIR, app.id);
         mkdirSync(dstDir, { recursive: true });
         const dstPath = join(dstDir, file);
