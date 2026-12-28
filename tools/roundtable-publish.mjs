@@ -12,7 +12,7 @@
 // Usage:
 //   node tools/roundtable-publish.mjs [--once] [--dry-run] [--port 4417]
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ const dryRun = argv.includes('--dry-run');
 const portIdx = argv.indexOf('--port');
 const PORT = portIdx >= 0 && Number(argv[portIdx + 1]) > 0 ? Number(argv[portIdx + 1]) : (Number(process.env.ROUNDTABLE_PORT) || 4417);
 const PUBLISH_DIR = join(ROOT, 'roundtable-published');
+const MEDIA_DIR = join(PUBLISH_DIR, 'media');
 const SNAPSHOT_FILES = ['state.json', 'team-hub.json', 'meta.json'];
 const PUSH_ATTEMPTS = 3;
 const INTERVAL_MS = 5 * 60 * 1000;
@@ -52,17 +53,49 @@ async function fetchState() {
   return { state, teamHub, fetchedAt: new Date().toISOString() };
 }
 
+function collectMediaFiles(dir, base, out) {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectMediaFiles(full, base, out);
+    else if (entry.isFile()) out.push({ path: full, repoPath: 'roundtable-published/' + full.slice(base.length + 1).replace(String.fromCharCode(92), '/') });
+  }
+}
+
 function writeSnapshot(snapshot) {
   mkdirSync(PUBLISH_DIR, { recursive: true });
   writeFileSync(join(PUBLISH_DIR, 'state.json'), JSON.stringify(snapshot.state, null, 2) + '\n', 'utf8');
   if (snapshot.teamHub) writeFileSync(join(PUBLISH_DIR, 'team-hub.json'), JSON.stringify(snapshot.teamHub, null, 2) + '\n', 'utf8');
   writeFileSync(join(PUBLISH_DIR, 'meta.json'), JSON.stringify({ publishedAt: snapshot.fetchedAt, port: PORT }, null, 2) + '\n', 'utf8');
+  // Copy screenshot files referenced by app feeds so online images stay in sync.
+  mkdirSync(MEDIA_DIR, { recursive: true });
+  for (const app of (snapshot && snapshot.state && snapshot.state.apps) || []) {
+    if (!app || !app.id) continue;
+    for (const message of (app.feed || [])) {
+      const shots = (message && message.screenshots) || {};
+      for (const slot of ['before', 'after']) {
+        const src = shots[slot] && typeof shots[slot].src === 'string' ? shots[slot].src : '';
+        if (!src) continue;
+        const file = src.split('/').pop();
+        if (!file) continue;
+        const srcPath = join(ROOT, 'test-results', app.id, 'roundtable', src);
+        if (!existsSync(srcPath)) continue;
+        const dstDir = join(MEDIA_DIR, app.id);
+        mkdirSync(dstDir, { recursive: true });
+        const dstPath = join(dstDir, file);
+        try { copyFileSync(srcPath, dstPath); } catch (e) {}
+      }
+    }
+  }
 }
 
 function snapshotFiles() {
-  return SNAPSHOT_FILES
+  const files = SNAPSHOT_FILES
     .filter(name => existsSync(join(PUBLISH_DIR, name)))
     .map(name => ({ path: join(PUBLISH_DIR, name), repoPath: `roundtable-published/${name}` }));
+  const media = [];
+  collectMediaFiles(MEDIA_DIR, PUBLISH_DIR, media);
+  return files.concat(media);
 }
 
 // Builds a snapshot commit whose parent is the fetched origin/main tip.
