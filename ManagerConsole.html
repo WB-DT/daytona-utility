@@ -883,6 +883,15 @@
       color: var(--text-muted);
       font-size: 12px;
     }
+    .activity-stream-status {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 6px 12px 14px;
+      color: var(--text-muted);
+      font-size: 11px;
+    }
     .activity-list {
       padding: 8px 12px 14px;
     }
@@ -1939,6 +1948,10 @@
                   <p>Loading activity…</p>
                 </div>
                 <div id="activityList" class="activity-list" role="log" aria-live="polite"></div>
+                <div class="activity-stream-status" id="activityStreamStatus" hidden>
+                  <div class="startup-spinner" style="width:16px;height:16px;border-width:2px;"></div>
+                  <span id="activityStreamText">Loading earlier notes…</span>
+                </div>
               </div>
             </aside>
           </div>
@@ -2072,6 +2085,8 @@
       const activityList = $('activityList');
       const activityCount = $('activityCount');
       const activityLoading = $('activityLoading');
+      const activityStreamStatus = $('activityStreamStatus');
+      const activityStreamText = $('activityStreamText');
       const formStatus = $('formStatus');
       const reportCount = $('reportCount');
       const reportScope = $('reportScope');
@@ -2141,6 +2156,7 @@
         accounts: [],
         notes: {},          // ACT note history by account id
         activities: {},     // raw ACT fact rows by account id
+        activityLoad: {},   // per-account streaming progress
         reps: [],           // derived from accounts
         notifications: [],
         rosterRows: [],
@@ -2155,6 +2171,7 @@
         loadError: '',
         managerName: ''
       };
+      let activityLoadSeq = 0;
 
       // Author shown on a saved note: the signed-in manager, or a neutral label.
       function managerAuthorLabel() {
@@ -2458,6 +2475,21 @@
       }
 
       function normalizeActivity(row) {
+        const rawRep = noteText(row[ACT_CONFIG.fields.rep]);
+        let note = noteText(row[ACT_CONFIG.fields.note]);
+        let rep = cleanText(rawRep || row[ACT_CONFIG.fields.accountRep]);
+        // Some legacy ACT rows store the whole joined note in cr714_repfromnote
+        // and leave only dash separators in cr714_notetext.
+        const repLooksLikeNote = !!rawRep && (
+          rawRep.length > 80 ||
+          /\b(?:Modified\s+On|Modified\s+By|Account Management Update|Account Management Note(?:\s*\([^)]*\))?|Email information|Action Message)\s*:/.test(rawRep) ||
+          /-{20,}/.test(rawRep)
+        );
+        if (repLooksLikeNote && (!note || /^[-–—\s._]+$/.test(note))) {
+          const lead = rawRep.match(/^([A-Za-z][A-Za-z .'’-]{1,50}?)(?=(?:Account Management Update|Modified\s+On:|Modified\s+By:|Please contact|Email information:|Action\s*:|Note from Rep)[\s:(])/i);
+          note = noteText(rawRep);
+          rep = cleanText(lead ? lead[1] : row[ACT_CONFIG.fields.accountRep]);
+        }
         return {
           id: cleanText(row[ACT_CONFIG.fields.activityId]),
           etag: row['@odata.etag'] || '',
@@ -2466,9 +2498,9 @@
           type: cleanText(row[ACT_CONFIG.fields.activityType]),
           action: cleanText(row[ACT_CONFIG.fields.action]),
           actionMessage: noteText(row[ACT_CONFIG.fields.actionMessage]),
-          note: noteText(row[ACT_CONFIG.fields.note]),
+          note,
           managerNote: noteText(row[ACT_CONFIG.fields.managerNote]),
-          rep: cleanText(row[ACT_CONFIG.fields.rep] || row[ACT_CONFIG.fields.accountRep])
+          rep
         };
       }
 
@@ -2489,7 +2521,7 @@
           if (decoded === source) break;
           source = decoded;
         }
-        source = source.replace(/<a\b[^>]*href\s*=\s*(['"])([^'"]+)\1[^>]*>([\s\S]*?)<\/a>/gi, (m, q, url, label) => `${label && label.trim() ? label.trim() : ''} ${url}`.trim());
+        source = source.replace(/<a\b[^>]*href\s*=\s*(['"])([^'"]+)\1[^>]*>([\s\S]*?)<\/a>/gi, (m, q, url, label) => `${label && label.trim() ? label.trim() + ' ' : ''}${url} `);
         return source
           .replace(/<\s*\/?\s*br\s*\/?\s*>/gi, '\n')
           .replace(/<\s*\/?\s*(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
@@ -2504,12 +2536,17 @@
       }
 
       function splitInlineLabels(text) {
-        const labels = 'Note from Rep to Customer|Account Management Note \\(At time of email\\)|Masonville Link has been generated|Previous Follow-Up|New Follow-Up|Modified On|Modified By|Action Message|Action|Email information|Subject|To';
+        const labels = 'Account Management Update|Account Management Note \\(At time of email\\)|Account Management Notes|Note from Rep to Customer|Masonville Link has been generated|Previous Follow-Up|New Follow-Up|Modified On|Modified By|Action Message|Action|Email information|Subject|To';
         const splitPattern = new RegExp(`(.)(?=(?:${labels})\\s*:)`, 'g');
+        const protect = '\uE000';
         return text.split('\n').map(line => {
           if (/^\[[^\[\]]*\]$/.test(line.trim())) return line;
-          const withBreaks = line.replace(splitPattern, (m, prev) => (prev === '[' || prev === '\n') ? m : prev + '\n');
-          return withBreaks.replace(/Please contact/g, '\nPlease contact');
+          // Keep the phrase "Email was generated for Action: X" as one sentence.
+          let working = line.replace(/\b(for\s+)Action\s*:/gi, `$1Act${protect}ion:`);
+          let withBreaks = working.replace(splitPattern, (m, prev) => (prev === '[' || prev === '\n') ? m : prev + '\n');
+          withBreaks = withBreaks.replace(/([^\n])(?=Masonville Link has been generated!)/gi, '$1\n');
+          withBreaks = withBreaks.replace(/([^\n])(?=Please contact\b)/gi, '$1\n');
+          return withBreaks.replace(new RegExp(`Act${protect}ion:`, 'g'), 'Action:');
         }).join('\n');
       }
 
@@ -2875,7 +2912,12 @@
             return '';
           }).trim();
           if (!t) return;
-          if (/^email information:\s*$/i.test(t)) return;
+          if (/^(?:email information|note from rep to customer|account management note(?:\s*\([^)]*\))?|account management notes|subject|to|action message|action|modified on|modified by):\s*$/i.test(t)) return;
+          if (/^masonville link has been generated!/i.test(t)) {
+            const urlMatch = t.match(/https?:\/\/[^\s<>"']+/i);
+            if (urlMatch) body.push(`Masonville link: ${urlMatch[0]}`);
+            return;
+          }
           const tagInline = t.match(/^\[([^\]]+)\]:\s*([\s\S]+)$/);
           if (tagInline) {
             const mapped = NOTE_TAG_BANNERS[tagInline[1].trim().toLowerCase()];
@@ -2928,6 +2970,7 @@
                 return;
               }
               addField(label, value);
+              if (!banner) banner = value;
             } else {
               addField(label, value);
             }
@@ -2974,45 +3017,89 @@
         return parts.join('');
       }
 
-      async function loadAccountActivities(accountNumber) {
+      const ACTIVITY_MONTH_LIMIT = 60;
+      const ACTIVITY_EMPTY_MONTH_LIMIT = 12;
+      const ACTIVITY_PAGE_TOP = 200;
+
+      function activityMonthBucket(offset) {
+        const now = new Date();
+        const start = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+        const end = new Date(now.getFullYear(), now.getMonth() - offset + 1, 1);
+        const iso = d => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+        return {
+          start: iso(start),
+          end: iso(end),
+          label: start.toLocaleString(undefined, { month: 'long', year: 'numeric' })
+        };
+      }
+
+      function activityQueryPath(accountNumber, extraFilter) {
         const q = String(accountNumber).replace(/'/g, "''");
-        const filter = encodeURIComponent(`${ACT_CONFIG.fields.accountNumber} eq '${q}'`);
-        const path = `${ACT_CONFIG.entities.activity}?$select=${FACT_FIELDS}&$filter=${filter}&$orderby=${encodeURIComponent(`${ACT_CONFIG.fields.activityDate} desc`)}&$top=200`;
-        return dvAll(path);
+        let filter = `${ACT_CONFIG.fields.accountNumber} eq '${q}'`;
+        if (extraFilter) filter += ` and ${extraFilter}`;
+        return `${ACT_CONFIG.entities.activity}?$select=${FACT_FIELDS}&$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent(`${ACT_CONFIG.fields.activityDate} desc`)}&$top=${ACTIVITY_PAGE_TOP}`;
       }
 
       function parseHistoryEntries(raw) {
         const text = normalizeHistoryText(raw);
         if (!text) return [];
-        const chunks = text
-          .split(/(?:^|\n)[ \t]*-{20,}[ \t]*(?=\n|$)/)
-          .map(chunk => chunk.trim())
-          .filter(Boolean);
-        if (chunks.length <= 1) return [];
+        const hasModified = /Modified\s+On\s*:/i.test(text);
+        const hasSeparators = /-{20,}/.test(text);
+        if (!hasModified && !hasSeparators) return [];
+        const blocks = (hasModified
+          ? text.split(/(?=Modified\s+On\s*:)/i)
+          : text.split(/-{20,}/)
+        ).map(block => block.trim()).filter(Boolean);
         const entries = [];
-        chunks.forEach(chunk => {
-          let body = chunk;
+        blocks.forEach(block => {
+          let body = block.replace(/-{20,}/g, '\n').trim();
           let author = '';
           let dateText = '';
-          const dateMatch = body.match(/Modified On:\s*([^\n]+)/i);
+          const dateMatch = body.match(/Modified\s+On:\s*([0-9]{1,2}\/[0-9]{1,2}\/[0-9]{4}(?:\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s*[AP]M)?)?)/i);
           if (dateMatch) {
             dateText = dateMatch[1].trim();
             body = body.replace(dateMatch[0], '');
           }
-          const authorMatch = body.match(/(?:Modified By:|by:)\s*([^\n]+)/i);
+          const labelAhead = '(?=\\s*(?:Modified\\s+On:|Modified\\s+By:|Account Management Update|Account Management Note|Account Management Notes|Action\\s*:|Action Message:|Email information:|Please contact|Note from Rep|Masonville Link|Open Link|https?://|$))';
+          const authorRe = new RegExp('Modified\\s+By:\\s*([A-Za-z][A-Za-z .\'’-]{0,50}?)' + labelAhead, 'i');
+          const authorMatch = body.match(authorRe);
           if (authorMatch) {
             author = authorMatch[1].trim();
             body = body.replace(authorMatch[0], '');
           }
-          body = body.trim();
-          if (!body) return;
+          if (!author) {
+            // Legacy notes can join the author name directly to "Account Management Update:".
+            const lead = body.match(/^([A-Za-z][A-Za-z .'’-]{1,50}?)(?=(?:Account Management Update|Please contact|Email information:|Modified\s+On:|Modified\s+By:|Note from Rep)[\s:(])/i);
+            if (lead) {
+              const candidate = lead[1].trim();
+              if (candidate && !/^(?:Account Management|Email information|Please contact|Modified|Note from Rep)/i.test(candidate)) {
+                author = candidate;
+                body = body.slice(lead[0].length);
+              }
+            }
+          }
+          body = body
+            .replace(/^\s*(?:Modified\s+On|Modified\s+By):\s*/gi, '')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+          if (!body || /^[-–—\s._]+$/.test(body)) return;
           entries.push({ author, dateText, raw: body });
         });
-        return entries.length > 1 ? entries : [];
+        return entries;
       }
 
       function entryDateIso(dateText, fallback) {
         if (!dateText) return fallback;
+        const us = String(dateText).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
+        if (us) {
+          let hour = Number(us[4]);
+          const ap = (us[7] || '').toUpperCase();
+          if (ap === 'PM' && hour < 12) hour += 12;
+          if (ap === 'AM' && hour === 12) hour = 0;
+          const d = new Date(Number(us[3]), Number(us[1]) - 1, Number(us[2]), hour, Number(us[5]), Number(us[6] || 0));
+          if (!isNaN(d.getTime())) return d.toISOString();
+        }
         const parsed = new Date(dateText);
         return isNaN(parsed.getTime()) ? fallback : parsed.toISOString();
       }
@@ -3029,9 +3116,10 @@
         activities.forEach(activity => {
           const help = /help/i.test(`${activity.type} ${activity.action} ${activity.note} ${activity.actionMessage}`);
           const repAuthor = activity.rep ? `${activity.rep} (Rep)` : 'ACT note';
-          if (activity.note) {
+          const hasNote = !!activity.note && !/^[-–—\s._]+$/.test(activity.note);
+          if (hasNote) {
             const entries = parseHistoryEntries(activity.note);
-            if (entries.length > 1) {
+            if (entries.length) {
               entries.forEach((entry, index) => {
                 const fallbackType = help ? 'help-request' : 'note';
                 notes.push({
@@ -3056,7 +3144,7 @@
               });
             }
           }
-          if (activity.actionMessage && !activity.note) {
+          if (activity.actionMessage && !hasNote) {
             notes.push({
               id: `${activity.id}-msg`,
               author: repAuthor,
@@ -3082,32 +3170,118 @@
         return notes.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
       }
 
+      function setActivityStreamStatus(accountNumber, text) {
+        if (state.selectedId !== accountNumber) return;
+        const hasNotes = (state.notes[accountNumber] || []).length > 0;
+        if (hasNotes) {
+          activityLoading.hidden = true;
+          activityStreamStatus.hidden = !text;
+          if (text) activityStreamText.textContent = text;
+        } else {
+          activityStreamStatus.hidden = true;
+          activityLoading.hidden = !text;
+          const label = activityLoading.querySelector('p');
+          if (label && text) label.textContent = text;
+        }
+      }
+
+      function appendActivityRows(accountNumber, rows) {
+        const existing = state.activities[accountNumber] || [];
+        const seen = new Set(existing.map(r => r.id).filter(Boolean));
+        rows.forEach(row => {
+          if (row.id && seen.has(row.id)) return;
+          if (row.id) seen.add(row.id);
+          existing.push(row);
+        });
+        state.activities[accountNumber] = existing;
+        state.notes[accountNumber] = activitiesToNotes(existing);
+        const acc = state.accounts.find(a => a.id === accountNumber);
+        if (acc) {
+          acc.notesCount = state.notes[accountNumber].length;
+          const latest = existing.reduce((max, r) => (!max || (r.date && r.date > max)) ? r.date : max, acc.lastActivity || '');
+          if (latest) acc.lastActivity = latest;
+          if (existing.some(r => /help/i.test(`${r.type} ${r.action} ${r.note} ${r.actionMessage}`))) acc.helpFlag = true;
+        }
+      }
+
       async function loadAccountDetail(accountNumber, { force = false } = {}) {
         if (!accountNumber) return;
         const acc = state.accounts.find(a => a.id === accountNumber);
         if (!acc) return;
-        if (!force && state.activities[accountNumber]) {
-          state.notes[accountNumber] = activitiesToNotes(state.activities[accountNumber]);
+        let progress = state.activityLoad?.[accountNumber];
+        if (!force && progress?.complete) {
+          state.notes[accountNumber] = activitiesToNotes(state.activities[accountNumber] || []);
           acc.notesCount = state.notes[accountNumber].length;
+          if (state.selectedId === accountNumber) {
+            activityLoading.hidden = true;
+            activityStreamStatus.hidden = true;
+            renderActivity(accountNumber);
+          }
           return;
         }
-        activityLoading.hidden = false;
-        activityList.style.opacity = '0.35';
+        if (!force && progress?.loading && progress.token === activityLoadSeq) return;
+        const token = ++activityLoadSeq;
+        if (force || !progress) {
+          state.activities[accountNumber] = [];
+          state.notes[accountNumber] = [];
+          acc.notesCount = 0;
+          progress = { nextOffset: 0, emptyStreak: 0, undatedLoaded: false, complete: false, loading: true, token };
+          state.activityLoad = state.activityLoad || {};
+          state.activityLoad[accountNumber] = progress;
+        } else {
+          progress.loading = true;
+          progress.token = token;
+          progress.complete = false;
+        }
+        const active = () => progress.token === activityLoadSeq && progress.token === token;
+        if (state.selectedId === accountNumber) renderActivity(accountNumber);
         try {
-          const rows = (await loadAccountActivities(accountNumber)).map(normalizeActivity);
-          state.activities[accountNumber] = rows;
-          state.notes[accountNumber] = activitiesToNotes(rows);
-          acc.notesCount = state.notes[accountNumber].length;
-          const latest = rows.reduce((max, r) => (!max || (r.date && r.date > max)) ? r.date : max, acc.lastActivity || '');
-          if (latest) acc.lastActivity = latest;
-          if (rows.some(r => /help/i.test(`${r.type} ${r.action} ${r.note} ${r.actionMessage}`))) acc.helpFlag = true;
-          if (state.selectedId === accountNumber) renderAccountView();
-          renderAccountList();
+          while (progress.nextOffset < ACTIVITY_MONTH_LIMIT && progress.emptyStreak < ACTIVITY_EMPTY_MONTH_LIMIT) {
+            if (!active()) return;
+            const bucket = activityMonthBucket(progress.nextOffset);
+            setActivityStreamStatus(accountNumber, `Loading ${bucket.label}…`);
+            const filter = `${ACT_CONFIG.fields.activityDate} ge ${bucket.start} and ${ACT_CONFIG.fields.activityDate} lt ${bucket.end}`;
+            const raw = await dvAll(activityQueryPath(accountNumber, filter));
+            if (!active()) return;
+            const rows = raw.map(normalizeActivity);
+            progress.nextOffset++;
+            if (rows.length) {
+              progress.emptyStreak = 0;
+              appendActivityRows(accountNumber, rows);
+              if (state.selectedId === accountNumber) renderActivity(accountNumber);
+            } else {
+              progress.emptyStreak++;
+            }
+          }
+          if (!active()) return;
+          if (!progress.undatedLoaded) {
+            setActivityStreamStatus(accountNumber, 'Loading undated notes…');
+            const raw = await dvAll(activityQueryPath(accountNumber, `${ACT_CONFIG.fields.activityDate} eq null`));
+            if (!active()) return;
+            progress.undatedLoaded = true;
+            const rows = raw.map(normalizeActivity);
+            if (rows.length) {
+              appendActivityRows(accountNumber, rows);
+              if (state.selectedId === accountNumber) renderActivity(accountNumber);
+            }
+          }
+          progress.complete = true;
+          progress.loading = false;
+          if (state.selectedId === accountNumber) {
+            setActivityStreamStatus(accountNumber, '');
+            renderAccountView();
+            renderAccountList();
+          }
         } catch (error) {
-          toast('Could not load activity: ' + (error?.message || 'Try again.'), 'error');
+          if (progress.token === token) progress.loading = false;
+          if (!active()) return;
+          setActivityStreamStatus(accountNumber, '');
+          if (state.selectedId === accountNumber) {
+            renderActivity(accountNumber);
+            toast('Could not load activity: ' + (error?.message || 'Try again.'), 'error');
+          }
         } finally {
-          activityLoading.hidden = true;
-          activityList.style.opacity = '1';
+          if (!active() && progress.token === token) progress.loading = false;
         }
       }
 
@@ -3168,19 +3342,14 @@
           state.accounts = accounts;
           state.notes = {};
           state.activities = {};
+          state.activityLoad = {};
+          activityLoadSeq++;
           state.reps = [...new Set(accounts.map(a => a.rep).filter(Boolean))].sort((a, b) => a.localeCompare(b));
           if (state.selectedId && !state.accounts.some(a => a.id === state.selectedId)) state.selectedId = null;
           await loadActNotifications(user);
           if (state.selectedId) {
             const selected = state.accounts.find(a => a.id === state.selectedId);
-            if (selected) {
-              try {
-                const rows = (await loadAccountActivities(selected.id)).map(normalizeActivity);
-                state.activities[selected.id] = rows;
-                state.notes[selected.id] = activitiesToNotes(rows);
-                selected.notesCount = state.notes[selected.id].length;
-              } catch (err) { /* detail loads on next selection */ }
-            }
+            if (selected) loadAccountDetail(selected.id, { force: true });
           }
           syncState.textContent = 'Synced';
           syncState.classList.add('online');
@@ -3190,6 +3359,8 @@
           if (!state.accounts.length) {
             state.notes = {};
             state.activities = {};
+            state.activityLoad = {};
+            activityLoadSeq++;
             state.reps = [];
             state.notifications = [];
           }
@@ -3470,6 +3641,11 @@
         state.notes[accountId] = notes;
         activityCount.textContent = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
         if (!notes.length) {
+          const progress = state.activityLoad?.[accountId];
+          if (progress && progress.loading) {
+            activityList.innerHTML = '';
+            return;
+          }
           activityList.innerHTML = `<div class="activity-empty"><i class="fas fa-file-lines" style="opacity:0.5;margin-bottom:6px;display:block;"></i>No notes yet for this account.</div>`;
           return;
         }
@@ -3768,7 +3944,7 @@
         formStatus.textContent = type === 'resolved' ? 'Closing issue and recording Manager Intervention…' : type === 'help-response' ? 'Updating the issue thread…' : 'Saving note to ACT…';
         let statusText = '';
         try {
-          if (!state.activities[acc.id]) await loadAccountDetail(acc.id, { force: true });
+          if (!state.activityLoad?.[acc.id]?.complete) await loadAccountDetail(acc.id, { force: true });
           const activities = state.activities[acc.id] || [];
           const target = activities.find(a => a.id);
           if (!target) throw new Error('This account has no ACT activity row to update.');
@@ -3786,8 +3962,8 @@
             await upsertIssueResponse({ account: acc, activity: target, user, message, close: type === 'resolved', rep });
             statusText = type === 'resolved' ? 'Issue closed and Manager Intervention recorded.' : 'Issue updated successfully.';
           }
-          const rows = (await loadAccountActivities(acc.id)).map(normalizeActivity);
-          state.activities[acc.id] = rows;
+          await loadAccountDetail(acc.id, { force: true });
+          const rows = state.activities[acc.id] || [];
           state.notes[acc.id] = activitiesToNotes(rows);
           acc.notesCount = state.notes[acc.id].length;
           if (type === 'resolved') {
@@ -4270,6 +4446,7 @@
         renderNotifications();
         setView(state.view);
         renderAccountView();
+        if (state.selectedId && !state.activityLoad?.[state.selectedId]?.loading) loadAccountDetail(state.selectedId);
 
         // Wire a live-online indicator (the real console tracks connectivity)
         window.addEventListener('online', () => {
