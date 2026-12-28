@@ -12,7 +12,7 @@
 // Usage:
 //   node tools/roundtable-publish.mjs [--once] [--dry-run] [--port 4417]
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +27,7 @@ const PUBLISH_DIR = join(ROOT, 'roundtable-published');
 const MEDIA_DIR = join(PUBLISH_DIR, 'media');
 const SNAPSHOT_FILES = ['state.json', 'team-hub.json', 'meta.json'];
 const PUSH_ATTEMPTS = 3;
+const MEDIA_SIZE_LIMIT_BYTES = 20 * 1024 * 1024;
 const INTERVAL_MS = 5 * 60 * 1000;
 
 function run(cmd, args, opts = {}) {
@@ -273,6 +274,12 @@ function syncLocalMain() {
 async function publishSnapshot(snapshot) {
   const files = snapshotFiles();
   if (!files.length) return { ok: false, reason: 'no snapshot files to publish' };
+  const totalMediaBytes = files.reduce((sum, file) => {
+    try { return sum + statSync(file.path).size; } catch (e) { return sum; }
+  }, 0);
+  if (totalMediaBytes > MEDIA_SIZE_LIMIT_BYTES) {
+    return { ok: false, reason: `media size ${totalMediaBytes} bytes exceeds limit ${MEDIA_SIZE_LIMIT_BYTES} bytes` };
+  }
   const message = `chore(roundtable): publish snapshot ${snapshot.fetchedAt}`;
   const tempDir = mkdtempSync(join(tmpdir(), 'roundtable-publish-'));
   const indexEnv = { ...process.env, GIT_INDEX_FILE: join(tempDir, 'index') };
