@@ -11595,18 +11595,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     return numbers && numbers.length ? Number(numbers[numbers.length - 1]) : null;
   }
 
-  function trendFromValues(label, previous, current, rating) {
-    var prior = comparableNumber(previous);
-    var next = comparableNumber(current);
-    if (prior !== null && next !== null && Number.isFinite(prior) && Number.isFinite(next)) {
-      var tolerance = Math.max(Math.abs(prior), Math.abs(next), 1) * 0.0001;
-      if (Math.abs(next - prior) <= tolerance) return 'flat';
-      var improving = lowerIsBetter(label) ? next < prior : next > prior;
-      return improving ? 'up' : 'down';
-    }
-    return trendFromRating(rating);
-  }
-
   function trendFromRating(code) {
     if (code === 'EE') return 'up';
     if (code === 'BE') return 'down';
@@ -11666,7 +11654,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       return rows.map(function (row) {
         var value = which === 'previous' ? row.previous : row.current;
         var rating = which === 'previous' ? row.previousRating : row.currentRating;
-        var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(row.label, row.previous, row.current, rating);
+        var trend = trendFromRating(rating);
         var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
         return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
       }).join('');
@@ -11888,18 +11876,6 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     if (code === 'BE') return 'down';
     return 'flat';
   }
-  function trendFromValues(label, previous, current, rating) {
-    var prior = comparableNumber(previous);
-    var next = comparableNumber(current);
-    if (prior !== null && next !== null && Number.isFinite(prior) && Number.isFinite(next)) {
-      var tolerance = Math.max(Math.abs(prior), Math.abs(next), 1) * 0.0001;
-      if (Math.abs(next - prior) <= tolerance) return 'flat';
-      var improving = lowerIsBetter(label) ? next < prior : next > prior;
-      return improving ? 'up' : 'down';
-    }
-    return trendFromRating(rating);
-  }
-
   function border(color, size, style) { return { style: style || 'single', size: size == null ? 4 : size, color: color || C.line }; }
   function nil() { return { style: 'nil', size: 0, color: 'FFFFFF' }; }
   function box(color, size) { var e = border(color, size); return { top: e, bottom: e, left: e, right: e }; }
@@ -11928,8 +11904,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function ratingRun(x, code, size) {
     if (!code) return t(x, '—', { bold: true, size: size || 13, color: C.foot });
-    var color = code === 'EE' ? C.green : code === 'BE' ? C.red : C.chipMe;
-    return t(x, code, { bold: true, size: size || 13, color: color, spacing: 4 });
+    var bg, fg;
+    if (code === 'EE') { bg = '176B3A'; fg = 'E8F7EE'; }
+    else if (code === 'BE') { bg = 'A83232'; fg = 'FFFFFF'; }
+    else { bg = 'F2C96B'; fg = '4A3500'; }
+    return new x.TextRun({ text: ' ' + code + ' ', bold: true, size: size || 13, color: fg, font: 'Segoe UI', characterSpacing: 4, shading: { type: 'clear', color: 'auto', fill: bg } });
   }
 
   function cell(x, children, opt) {
@@ -12055,7 +12034,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       rows.forEach(function (item, i) {
         var value = which === 'previous' ? item.previous : item.current;
         var rating = which === 'previous' ? item.previousRating : item.currentRating;
-        var trend = which === 'previous' ? trendFromRating(rating) : trendFromValues(item.label, item.previous, item.current, rating);
+        var trend = trendFromRating(rating);
         var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
         var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
         cells.push(cell(x, [
