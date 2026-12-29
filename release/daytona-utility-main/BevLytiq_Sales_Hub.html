@@ -684,7 +684,9 @@ const LOG_FIELDS={
   mode:['cr714_mode','cr714_dealmode','cr714_agreementtype','cr714_opportunitytype','cr714_salestype','cr714_transactiontype','cr714_rentalsale','cr714_agreementstatus'],
   termMonths:['cr714_termmonths','cr714_term','cr714_agreementterm'],
   type:['cr714_dealtype','cr714_opptype','cr714_opportunitycategory','cr714_type','cr714_typeofrequests'],
-  equipment:['cr714_equipment','cr714_equipmentlist','cr714_products','cr714_items','cr714_equipmentdescription'],
+  equipment:['cr714_equipment','cr714_equipmentlist','cr714_products','cr714_items','cr714_equipmentdescription','cr714_mostcommonitemnumbers'],
+  equipmentType:['cr714_equipmenttype'],
+  machineType:['cr714_servicemachinetype'],
   notes:['cr714_notes','cr714_notesdescription','cr714_description','cr714_comments','cr714_detail','cr714_fulldetaileddescriptionofissue','cr714_etarequestnotes'],
   activityType:['cr714_activitytype','cr714_logtype','cr714_actiontype','cr714_eventtype','cr714_activity','cr714_type'],
   note:['cr714_notetext','cr714_activitynote','cr714_lognotes','cr714_notes','cr714_description','cr714_comments','cr714_summary'],
@@ -692,6 +694,7 @@ const LOG_FIELDS={
   followUpDate:['cr714_followupdate','cr714_nextfollowupdate','cr714_nextactivitydate','cr714_followup'],
   payload:['cr714_payload','cr714_apppayload','cr714_appjson','cr714_json','cr714_opportunityjson','cr714_detailsjson','cr714_appdata','cr714_recordjson','cr714_dealjson','cr714_syncedjson','cr714_body']
 };
+const WRITE_SAFE_NATIVE=new Set(['cr714_name','cr714_contactphonenumber','cr714_agreementstatus','cr714_typeofrequests','cr714_fulldetaileddescriptionofissue','cr714_etarequestnotes','cr714_mostcommonitemnumbers']);
 const STAGE_BY_NORM={'lead':'Lead','new':'Lead','newlead':'Lead','suspect':'Lead','contacted':'Lead','quoting':'Quoting','quote':'Quoting','quotation':'Quoting','proposal':'Quoting','proposalsent':'Quoting','quotedraft':'Quoting','inquoting':'Quoting','pendingapproval':'Pending Approval','approval':'Pending Approval','awaitingapproval':'Pending Approval','submittedforapproval':'Pending Approval','sentforesign':'Sent for E-Sign','sentforesignature':'Sent for E-Sign','esig':'Sent for E-Sign','esign':'Sent for E-Sign','docusignsent':'Sent for E-Sign','closedwon':'Closed-Won','won':'Closed-Won','closedwin':'Closed-Won','closedlost':'Closed-Lost','lost':'Closed-Lost','disqualified':'Closed-Lost'};
 const MODE_BY_NORM={'rental':'Rental','rent':'Rental','demo':'Demo','demoequipment':'Demo','leasepurchase':'Lease-Purchase','lease':'Lease-Purchase','sale':'Sale','purchase':'Sale','cashsale':'Sale','outright':'Sale','own':'Sale','owned':'Sale'};
 function inferStage(v){
@@ -788,6 +791,7 @@ function sanitizeOpp(raw){
   if(r.lost&&typeof r.lost==='object'&&dvClean(r.lost.reason))o.lost={reason:dvClean(r.lost.reason).slice(0,60),competitor:dvClean(r.lost.competitor).slice(0,60),at:dvDateTime(r.lost.at)||now,note:dvClean(r.lost.note).slice(0,500)};
   if(r.executedAt)o.executedAt=dvDateTime(r.executedAt);
   if(r._dv&&typeof r._dv==='object')o._dv={id:dvGuid(r._dv.id),entitySet:dvClean(r._dv.entitySet),rowIds:Array.isArray(r._dv.rowIds)?r._dv.rowIds.map(dvGuid).filter(Boolean):[],fromLog:!!r._dv.fromLog};
+  if(r._orig&&typeof r._orig==='object')o._orig=Object.assign({},r._orig);
   const rawTasks=r._ptasks!==undefined?r._ptasks:(r.tasks!==undefined?r.tasks:undefined);
   if(rawTasks!==undefined)o._ptasks=Array.isArray(rawTasks)?rawTasks.map(sanitizeTask).filter(Boolean):[];
   return o;
@@ -804,6 +808,56 @@ function equipmentItemsFromText(text){
     else if(body.length>=3)out.push({sku:'',qty:qty,desc:body.slice(0,160)});
   });
   return out;
+}
+/* Price-book nearest match for live log text. Used only when the item numbers do not name a catalog SKU. */
+function equipmentFamilyMatch(text,machineText){
+  const n=keyNorm(text),mn=keyNorm(machineText);
+  if(!n)return '';
+  if(/keuk150|keuk200|keuk140|keu150|k150s|k150p|k1500/.test(n))return 'KEUK1500S';
+  if(/keuk4500|k4500/.test(n))return 'KEUK4500S';
+  if(/keuk3500|keu3500|keu3550|k3550|k3500/.test(n))return 'KEUK3500S';
+  if(/keuk2500|keu2550|keu2500|k2550|keuk3000|k3000/.test(n))return 'KEUK2500S';
+  if(/keuk|keurig/.test(n))return 'KEUK2500S';
+  if(/dejong|virtu|djd/.test(n))return 'DJDVIRTU';
+  if(/eccellenza|vki202212005/.test(n))return 'VKI202212005';
+  if(/starbucks|serenade|sbk11074185/.test(n))return 'SBK11074185';
+  if(/nespresso|nsonp|momento|zenius/.test(n))return /momento|nsonp/.test(n)?'NESMOM100':'NESZENIUS';
+  if(/artesian|pointofuse|poucooler|pou(?![a-z])/.test(n))return 'TPLPOU1ACTHSK';
+  if(/watercooler|cooler/.test(n)){const plumbed=/plumbed/.test(mn)&&!/notplumbed/.test(mn);return plumbed?'TPLPOU1ACTHSK':'TPLBPO1SHS'}
+  if(/beantocup/.test(n))return 'VKI202212005';
+  return '';
+}
+function equipmentTypeFallback(typeText,machineText){
+  const tn=keyNorm(typeText),mn=keyNorm(machineText);
+  if(!tn||/waterfilter/.test(tn))return '';
+  const plumbed=/plumbed/.test(mn)&&!/notplumbed/.test(mn);
+  if(/watercooler|cooler/.test(tn))return plumbed?'TPLPOU1ACTHSK':'TPLBPO1SHS';
+  if(/keurig/.test(tn))return /notplumbed/.test(mn)?'KEUK1500S':'KEUK2500S';
+  if(/beantocup/.test(tn))return 'VKI202212005';
+  return '';
+}
+function equipmentFromLog(text,type,machine){
+  const s=dvClean(text),out=[];
+  if(s)s.split(/[;\n|]+/).forEach(part=>{
+    const t=dvClean(part);if(!t||/^discontinued/i.test(t))return;
+    let qty=1,body=t,m=t.match(/^(\d+)\s*[xX×]\s*(.+)$/);
+    if(m){qty=Math.max(1,+m[1]);body=m[2]}else{m=t.match(/^(.+?)\s*[xX×]\s*(\d+)$/);if(m){qty=Math.max(1,+m[2]);body=m[1]}}
+    const c=CAT.find(x=>body.toUpperCase().includes(x.sku))||CAT.find(x=>keyNorm(body).includes(keyNorm(x.name)));
+    const sku=c?c.sku:equipmentFamilyMatch(body,machine),k=sku?cat(sku):null;
+    if(k&&!out.some(l=>l.sku===k.sku))out.push({sku:k.sku,qty:qty,desc:k.name});
+  });
+  if(out.length)return out;
+  const sku=equipmentTypeFallback(type,machine);
+  return sku?[{sku:sku,qty:1,desc:cat(sku).name}]:[];
+}
+/* Snapshot of app values for new native columns, so unchanged fields are never written back. */
+function equipmentSig(o){return (o.equipment||[]).map(l=>(l.sku||'')+'x'+(+l.qty||1)).join(';')}
+function stampOrig(o,s){
+  const map=(s&&s.map)||((CONN.tables&&CONN.tables.log&&CONN.tables.log.schema&&CONN.tables.log.schema.map)||{});
+  const snap={};let any=false;
+  const add=(k,col)=>{if(!col||!WRITE_SAFE_NATIVE.has(col))return;snap[k]=k==='contactName'||k==='tele'?((o.f&&o.f[k])||''):k==='equipment'?equipmentSig(o):(o[k]||'');any=true};
+  add('contactName',map.contactName);add('tele',map.tele);add('notes',map.notes);add('mode',map.mode);add('type',map.type);add('equipment',map.equipment);
+  if(any)o._orig=snap;else delete o._orig;
 }
 function parsePayload(v,max){
   if(v==null||v==='')return null;
@@ -855,14 +909,19 @@ function dealFromRow(row,t){
   const f=Object.assign({email:'',startDate:TODAY},pf);
   const nativeF={accountName:g('accountName')||'Opportunity '+String(metaId).slice(0,8),accountNumber:g('accountNumber'),contactName:g('contactName'),tele:g('tele'),email:g('email'),repName:g('repName')};
   for(const k in nativeF){if((!f[k]||f[k]===''||lacksContact(k,f))&&nativeF[k])f[k]=nativeF[k]}
+  const mode=pl.mode||inferMode(g('mode'))||'Rental';
+  const termMonths=pl.termMonths||numOr(g('termMonths'),12);
+  let eq=(Array.isArray(pl.equipment)&&pl.equipment.length)?pl.equipment:equipmentItemsFromText(g('equipment'));
+  if(!eq.some(l=>l&&cat(dvClean(l.sku).toUpperCase())))eq=equipmentFromLog(g('equipment'),g('equipmentType'),g('machineType'));
+  if(mode==='Sale'&&eq.length)eq=eq.map(l=>{const c=l&&cat(dvClean(l.sku).toUpperCase());return c&&(l.price===undefined||l.price===null||l.price==='')?Object.assign({},l,{price:r2(c.list*(+termMonths||c.term))}):l});
   const raw=Object.assign({},pl,{
     id:dvClean(pl.id)||rowOppId(metaId),
     type:pl.type||g('type')||'New',
-    mode:pl.mode||inferMode(g('mode'))||'Rental',
-    termMonths:pl.termMonths||numOr(g('termMonths'),12),
+    mode:mode,
+    termMonths:termMonths,
     stage:pl.stage||inferStage(g('stage'))||'Lead',
     notes:pl.notes||g('notes')||g('note')||'',
-    equipment:(Array.isArray(pl.equipment)&&pl.equipment.length)?pl.equipment:equipmentItemsFromText(g('equipment')),
+    equipment:eq,
     owner:pl.owner||g('repName')||'',
     created:pl.created||dvDateTime(row&&row.createdon),
     updated:pl.updated||dvDateTime(row&&row.modifiedon),
@@ -873,6 +932,7 @@ function dealFromRow(row,t){
   if(ov&&Object.keys(ov).length)applyOverlay(raw,ov);
   const o=sanitizeOpp(raw);
   o._dv={id:metaId,entitySet:s.entitySet||t.entitySet,rowIds:[metaId],fromLog:false};
+  stampOrig(o,s);
   return o;
 }
 function lacksContact(k,f){return k==='accountName'&&(!f.accountName||f.accountName==='Unnamed account'||/^Opportunity /.test(f.accountName))}
@@ -1221,8 +1281,9 @@ function dvWriteBody(o){
     if(s.payloadMax>0&&js.length>s.payloadMax){payloadSkipped=true;notes.push('The payload column holds '+s.payloadMax+' characters, but this deal needs '+js.length+'. The app saved the mapped columns and a local overlay instead.')}
     else{body[s.payloadCol]=js;payloadSaved=true}
   }
-  const knownAttrs=!!(s.attrs&&s.attrs.size);
-  const put=(key,val)=>{const col=s.map&&s.map[key];if(!col||val===undefined||val===null||val==='')return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;body[col]=val};
+  const knownAttrs=!!(s.attrs&&s.attrs.size),orig=o._orig;
+  const appVal=key=>key==='contactName'||key==='tele'?((o.f&&o.f[key])||''):key==='equipment'?equipmentSig(o):(o[key]||'');
+  const put=(key,val)=>{const col=s.map&&s.map[key];if(!col||val===undefined||val===null||val==='')return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;if(orig&&WRITE_SAFE_NATIVE.has(col)&&Object.prototype.hasOwnProperty.call(orig,key)&&appVal(key)===orig[key])return;body[col]=val};
   put('accountName',o.f.accountName);put('accountNumber',o.f.accountNumber);put('contactName',o.f.contactName);put('tele',o.f.tele);put('email',o.f.email);put('repName',o.f.repName||o.owner);
   put('stage',optionVal(s,'stage',o.stage));put('mode',optionVal(s,'mode',o.mode));put('termMonths',Math.round(numOr(o.termMonths,12)));put('type',optionVal(s,'type',o.type));
   put('notes',String(o.notes||'').slice(0,4000));put('equipment',equipmentText(o));
@@ -1246,6 +1307,7 @@ async function syncOppNow(o){
     if(!nid)throw new Error('Dataverse created the record but did not return its ID. Refresh to reload it.');
     rowId=nid;o._dv={id:rowId,entitySet:es,rowIds:[rowId],fromLog:false};
   }
+  stampOrig(o,t.schema);
   if(!w.payloadSaved)saveOverlayFor('rec:'+rowId,Object.assign({},oppPayload(o)));
   (w.notes||[]).forEach(txt=>{
     if(!CONN.warnings.some(x=>x.text===txt)){CONN.warnings.push({key:'payload',text:txt});render()}

@@ -232,8 +232,9 @@ function dvWriteBody(o){
     if(s.payloadMax>0&&js.length>s.payloadMax){payloadSkipped=true;notes.push('The payload column holds '+s.payloadMax+' characters, but this deal needs '+js.length+'. The app saved the mapped columns and a local overlay instead.')}
     else{body[s.payloadCol]=js;payloadSaved=true}
   }
-  const knownAttrs=!!(s.attrs&&s.attrs.size);
-  const put=(key,val)=>{const col=s.map&&s.map[key];if(!col||val===undefined||val===null||val==='')return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;body[col]=val};
+  const knownAttrs=!!(s.attrs&&s.attrs.size),orig=o._orig;
+  const appVal=key=>key==='contactName'||key==='tele'?((o.f&&o.f[key])||''):key==='equipment'?equipmentSig(o):(o[key]||'');
+  const put=(key,val)=>{const col=s.map&&s.map[key];if(!col||val===undefined||val===null||val==='')return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;if(orig&&WRITE_SAFE_NATIVE.has(col)&&Object.prototype.hasOwnProperty.call(orig,key)&&appVal(key)===orig[key])return;body[col]=val};
   put('accountName',o.f.accountName);put('accountNumber',o.f.accountNumber);put('contactName',o.f.contactName);put('tele',o.f.tele);put('email',o.f.email);put('repName',o.f.repName||o.owner);
   put('stage',optionVal(s,'stage',o.stage));put('mode',optionVal(s,'mode',o.mode));put('termMonths',Math.round(numOr(o.termMonths,12)));put('type',optionVal(s,'type',o.type));
   put('notes',String(o.notes||'').slice(0,4000));put('equipment',equipmentText(o));
@@ -257,6 +258,7 @@ async function syncOppNow(o){
     if(!nid)throw new Error('Dataverse created the record but did not return its ID. Refresh to reload it.');
     rowId=nid;o._dv={id:rowId,entitySet:es,rowIds:[rowId],fromLog:false};
   }
+  stampOrig(o,t.schema);
   if(!w.payloadSaved)saveOverlayFor('rec:'+rowId,Object.assign({},oppPayload(o)));
   (w.notes||[]).forEach(txt=>{
     if(!CONN.warnings.some(x=>x.text===txt)){CONN.warnings.push({key:'payload',text:txt});render()}

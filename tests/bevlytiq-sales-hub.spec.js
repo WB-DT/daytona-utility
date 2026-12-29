@@ -19,7 +19,28 @@ test.afterAll(async () => {
 });
 
 // cr714_beveragelog shaped like the live table: the real request columns and no payload column.
-function realLogFixture() {
+function realLogRow(n, name, account, phone, rep, agreement, request, issue, extra = {}) {
+  return Object.assign({
+    cr714_beveragelogid: "c1000000-0000-4000-8000-" + String(n).padStart(12, "0"),
+    cr714_name: name,
+    cr714_accountname: account,
+    cr714_contactphonenumber: phone,
+    cr714_email: name.split(" ")[0].toLowerCase() + "@example.com",
+    cr714_salesrepname: rep,
+    cr714_agreementstatus: agreement,
+    cr714_typeofrequests: request,
+    cr714_fulldetaileddescriptionofissue: issue,
+    cr714_etarequestnotes: null,
+    cr714_equipmenttype: "",
+    cr714_mostcommonitemnumbers: "",
+    cr714_servicemachinetype: "",
+    createdon: "2026-12-01T09:00:00Z",
+    modifiedon: "2026-12-02T09:00:00Z",
+    statecode: 0,
+    statuscode: 1,
+  }, extra);
+}
+function realLogFixture(rows) {
   const fixture = H.dealFixture();
   const t = fixture.tables.cr714_beveragelog;
   const col = (name, type, extra = {}) => Object.assign({ LogicalName: name, AttributeType: type, IsValidForCreate: true, IsValidForUpdate: true }, extra);
@@ -34,33 +55,20 @@ function realLogFixture() {
     col("cr714_typeofrequests", "Memo", { MaxLength: 1045638 }),
     col("cr714_fulldetaileddescriptionofissue", "Memo", { MaxLength: 1045638 }),
     col("cr714_etarequestnotes", "Memo", { MaxLength: 4000 }),
+    col("cr714_equipmenttype", "String", { MaxLength: 100 }),
+    col("cr714_mostcommonitemnumbers", "Memo", { MaxLength: 4000 }),
+    col("cr714_servicemachinetype", "String", { MaxLength: 100 }),
     col("createdon", "DateTime", { IsValidForCreate: false, IsValidForUpdate: false }),
     col("modifiedon", "DateTime", { IsValidForCreate: false, IsValidForUpdate: false }),
     col("statecode", "State", { IsValidForCreate: false, IsValidForUpdate: false }),
     col("statuscode", "Status", { IsValidForCreate: false, IsValidForUpdate: false }),
   ];
-  const row = (n, name, account, phone, rep, agreement, request, issue) => ({
-    cr714_beveragelogid: "c1000000-0000-4000-8000-" + String(n).padStart(12, "0"),
-    cr714_name: name,
-    cr714_accountname: account,
-    cr714_contactphonenumber: phone,
-    cr714_email: name.split(" ")[0].toLowerCase() + "@example.com",
-    cr714_salesrepname: rep,
-    cr714_agreementstatus: agreement,
-    cr714_typeofrequests: request,
-    cr714_fulldetaileddescriptionofissue: issue,
-    cr714_etarequestnotes: null,
-    createdon: "2026-12-01T09:00:00Z",
-    modifiedon: "2026-12-02T09:00:00Z",
-    statecode: 0,
-    statuscode: 1,
-  });
-  t.rows = [
-    row(1, "Lindsey Griest", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Rental", "Service", "would like the filter changed out on the plumbed water unit"),
-    row(2, "Tori Blackman", "Electrical Construction Trust Funds", "617-288-5999 Ext. 419", "Jordan Reyes", "Own", "Cancellation", "No issues, customer is cancelling the rental agreement."),
-    row(3, "Katie Morey", "RXR", "212-430-2080", "Ben Johnston", "Rental", "Service", "water cooler is leaking on the third floor"),
-    row(4, "Petra Zamora", "KRSD Preschool at New London", "603-526-9166", "Petra Zamora", "Rental", "Cancellation", "wants to cancel service for the coolers at this location"),
-    row(5, "Omar Feld", "Ben Co", "401-555-0100", "Ben Johnston", "Rental", "ETA", "need an ETA for the new cooler install"),
+  t.rows = rows || [
+    realLogRow(1, "Lindsey Griest", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Rental", "Service", "would like the filter changed out on the plumbed water unit"),
+    realLogRow(2, "Tori Blackman", "Electrical Construction Trust Funds", "617-288-5999 Ext. 419", "Jordan Reyes", "Own", "Cancellation", "No issues, customer is cancelling the rental agreement."),
+    realLogRow(3, "Katie Morey", "RXR", "212-430-2080", "Ben Johnston", "Rental", "Service", "water cooler is leaking on the third floor"),
+    realLogRow(4, "Petra Zamora", "KRSD Preschool at New London", "603-526-9166", "Petra Zamora", "Rental", "Cancellation", "wants to cancel service for the coolers at this location"),
+    realLogRow(5, "Omar Feld", "Ben Co", "401-555-0100", "Ben Johnston", "Rental", "ETA", "need an ETA for the new cooler install"),
   ];
   return fixture;
 }
@@ -969,5 +977,95 @@ test("mobile touch targets: phone views and sheets are at least 44 x 44 px", asy
   await page.locator("#mob .mcard").first().click();
   await page.locator("#mob .mhero").waitFor();
   await check("Deal 320", "#mob");
+  expect(errors).toEqual([]);
+});
+
+test("live: editing a deal never writes back unchanged new columns (Own, long issue, empty request type, raw items)", async ({ page }) => {
+  const longIssue = "Detailed issue note for the customer. ".repeat(140) + "TAIL-ISSUE-MARKER";
+  expect(longIssue.length).toBeGreaterThan(4000);
+  const row = realLogRow(1, "Tori Blackman", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Own", "", longIssue, {
+    cr714_mostcommonitemnumbers: "WBCRBPD1SHS;",
+    cr714_equipmenttype: "Water Cooler",
+    cr714_servicemachinetype: "Not Plumbed",
+  });
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Mighty Leo Productions, LLC");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Sale");
+
+  // Unrelated edit: change the start date. None of the new mapped columns changed in the app.
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  const start = page.locator('#d-main [data-ed="f.startDate"]');
+  await start.fill("2027-01-15");
+  await start.blur();
+  const w1 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok);
+  expect(w1.id).toBe("c1000000-0000-4000-8000-000000000001");
+  expect(w1.body.cr714_accountname).toBe("Mighty Leo Productions, LLC");
+  expect(w1.body.cr714_salesrepname).toBe("Jordan Reyes");
+  for (const k of ["cr714_agreementstatus", "cr714_fulldetaileddescriptionofissue", "cr714_typeofrequests", "cr714_mostcommonitemnumbers", "cr714_name", "cr714_contactphonenumber"]) {
+    expect(w1.body[k], k + " must not be overwritten when unchanged").toBeUndefined();
+  }
+
+  // Explicit edit: new notes are written, the other new columns stay untouched.
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const notes = page.locator('#d-main textarea[data-ed="notes"]');
+  await notes.fill("Edited note from Playwright");
+  await notes.blur();
+  const w2 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_fulldetaileddescriptionofissue === "Edited note from Playwright");
+  expect(w2.body.cr714_fulldetaileddescriptionofissue).toBe("Edited note from Playwright");
+  for (const k of ["cr714_agreementstatus", "cr714_typeofrequests", "cr714_mostcommonitemnumbers"]) expect(w2.body[k], k).toBeUndefined();
+
+  // Explicit mode change: only the agreement column is written; the raw item text stays.
+  await page.getByRole("tab", { name: "Quote" }).click();
+  await page.locator('#d-main .modes button[data-v="Rental"]').click();
+  const w3 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_agreementstatus === "Rental");
+  expect(w3.body.cr714_agreementstatus).toBe("Rental");
+  for (const k of ["cr714_typeofrequests", "cr714_mostcommonitemnumbers", "cr714_fulldetaileddescriptionofissue"]) expect(w3.body[k], k).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
+test("live: equipment columns map to price-book lines so deals show MRR instead of $0", async ({ page }) => {
+  const rows = [
+    realLogRow(1, "Lindsey Griest", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Rental", "Service", "filter change", { cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(2, "Tori Blackman", "Electrical Construction Trust Funds", "617-288-5999", "Jordan Reyes", "Rental", "Service", "cooler swap", { cr714_mostcommonitemnumbers: "Oasis™ Atlantis Water Cooler-- TPLBPO1SHS", cr714_equipmenttype: "Water Cooler/POU Cooler", cr714_servicemachinetype: "Not Plumbed" }),
+    realLogRow(3, "Katie Morey", "RXR", "212-430-2080", "Jordan Reyes", "Rental", "Service", "leak", { cr714_mostcommonitemnumbers: "WBCRBPD1SHS;", cr714_equipmenttype: "Water Cooler", cr714_servicemachinetype: "Not Plumbed" }),
+    realLogRow(4, "Petra Zamora", "KRSD Preschool at New London", "603-526-9166", "Jordan Reyes", "Rental", "Service", "POU issue", { cr714_mostcommonitemnumbers: "Oasis™ Artesian Point of Use Water Cooler- TPL504540C;", cr714_equipmenttype: "Water Cooler/POU Cooler", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(5, "Omar Feld", "Ben Co", "401-555-0100", "Jordan Reyes", "Rental", "Service", "new brewer", { cr714_mostcommonitemnumbers: "Standard Newco Brewer (NEWCAK-/NEWCACE-)", cr714_equipmenttype: "Newco/BUNN Brewer", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(6, "Tina Tester", "Own Corp", "401-555-0101", "Jordan Reyes", "Own", "New BSA", "new machine", { cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Not Plumbed" }),
+    realLogRow(7, "Katie Morey", "Silver Lake Holdings", "212-430-2081", "Jordan Reyes", "Rental", "Service", "Keurig 3000", { cr714_mostcommonitemnumbers: "KEUK3000ses;", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(8, "Omar Feld", "Cedar Works", "401-555-0102", "Jordan Reyes", "Rental", "Service", "Keurig unknown model", { cr714_mostcommonitemnumbers: "WBCRB3000;", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Not Plumbed" }),
+    realLogRow(9, "Katie Morey", "Pour Over Cafe", "212-430-2082", "Jordan Reyes", "Rental", "Service", "pour over brewer", { cr714_mostcommonitemnumbers: "BREWER, POUR OVER", cr714_equipmenttype: "Pour Over", cr714_servicemachinetype: "Not Plumbed" }),
+  ];
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture(rows) });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  const cards = page.locator("#d-main .oc");
+  await expect(cards).toHaveCount(9);
+  await expect(cards.filter({ hasText: "Mighty Leo Productions, LLC" })).toContainText("$15/mo");
+  await expect(cards.filter({ hasText: "Electrical Construction Trust Funds" })).toContainText("$12/mo");
+  await expect(cards.filter({ hasText: "RXR" })).toContainText("$12/mo");
+  await expect(cards.filter({ hasText: "KRSD Preschool at New London" })).toContainText("$40/mo");
+  await expect(cards.filter({ hasText: "Silver Lake Holdings" })).toContainText("$35/mo");
+  await expect(cards.filter({ hasText: "Cedar Works" })).toContainText("$15/mo");
+  await expect(cards.filter({ hasText: "Ben Co" })).toContainText("$0/mo");
+  await expect(cards.filter({ hasText: "Pour Over Cafe" })).toContainText("$0/mo");
+
+  // Fallback from the equipment type picks the closest price-book cooler and fills the quote.
+  await H.openDeal(page, "RXR");
+  await page.getByRole("tab", { name: "Quote" }).click();
+  await expect(page.locator("#d-main table.qt").first()).toContainText("Oasis Atlantis Cooler");
+  await expect(page.locator("#d-main .rail .big")).toContainText("$12.00");
+
+  await page.locator("#d-main .back").click();
+  await H.openDeal(page, "Own Corp");
+  await page.getByRole("tab", { name: "Quote" }).click();
+  await expect(page.locator("#d-main table.qt").first()).toContainText("Keurig K1500");
+  await expect(page.locator("#d-main .rail")).toContainText("Sale total");
+  await expect(page.locator("#d-main .rail")).toContainText("$180.00");
+
+  await page.locator("#d-main .back").click();
+  await H.openDeal(page, "Ben Co");
+  await page.getByRole("tab", { name: "Quote" }).click();
+  await expect(page.locator("#d-main table.qt").first()).toContainText("No equipment yet.");
   expect(errors).toEqual([]);
 });
