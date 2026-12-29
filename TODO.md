@@ -87,4 +87,4 @@
 - [x] Remove the demo review loader from the live portal: remove the `<script src="demo-review-loader.v527.js?v=527.12">` line and the `#panel-3.demo-review-active #page3-actual-review-document { display: none !important; }` rule from the 3 live HTML copies.
 - [x] Bump the core JS script query to `?v=525.45` in the 3 live HTML copies.
 - [x] Remove the 3 demo-review tests from `tests/performance-review-portal.spec.js`; all 11 remaining portal tests pass.
-- [ ] DOCX pill shading: the exported DOCX from the live portal does not show the TextRun `shading` fill colors because the embedded docx 8.5.0 drops them. Standalone docx 9.22.0 produces `<w:shd w:fill="176B3A" w:color="auto" w:val="clear"/>`. Needs a fix in the embedded docx version or the export pipeline.
+- [x] DOCX pill shading: verified with ratings set in the export test; word/document.xml contains `<w:shd w:fill="176B3A" w:color="auto" w:val="clear"/>` (EE), `F2C96B` (ME) and `A83232` (BE). Embedded docx 8.5.0 does preserve TextRun shading; the earlier gap was a test-data issue (no KPI ratings set).
