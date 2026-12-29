@@ -4,8 +4,7 @@ function connStatusLabel(){
   if(CONN.status==='live')return 'Dataverse live';
   if(CONN.status==='stale')return 'Last synced copy';
   if(CONN.status==='error')return 'Dataverse error';
-  if(CONN.error)return 'Not connected';
-  return 'Demo data';
+  return 'Not connected';
 }
 function connOnRegisteredOrigin(){try{const a=new URL(DV_REDIRECT),b=new URL(location.href);return a.origin===b.origin&&a.pathname===b.pathname}catch(e){return false}}
 function saveLiveCache(){
@@ -55,7 +54,7 @@ async function connectDataverse(interactive){
     CONN.warnings=warnings;
     if(log.status!=='ok'){
       CONN.status='error';
-      CONN.error=log.status==='missing'?'The cr714_beveragelog table was not found in Dataverse. Demo data is shown.':('Could not load cr714_beveragelog. '+log.error);
+      CONN.error=log.status==='missing'?'The cr714_beveragelog table was not found in Dataverse.':('Could not load cr714_beveragelog. '+log.error);
       return;
     }
     if(roster.status==='ok')normalizeEmployees(roster);else CONN.employees=[];
@@ -86,7 +85,7 @@ async function connectDataverse(interactive){
   }catch(e){
     if(e&&e.status===401){CONN.token=null;CONN.error='Your Microsoft session expired or was not accepted. Sign in again.'}
     else if(!CONN.error)CONN.error=authStage?authErrorText(e):dvErrorText(e);
-    if(mode!=='live'){CONN.status='demo'}else if(CONN.status!=='error'){CONN.status='stale'}
+    if(mode!=='live'){CONN.status='signed-out'}else if(CONN.status!=='error'){CONN.status='stale'}
   }finally{
     CONN.busy=false;render();
     if(CONN.status==='live')flushOutbox();
@@ -119,7 +118,7 @@ async function autoConnect(){
       CONN.token=null;
       if(useLiveCache())render();
     }
-  }catch(e){/* MSAL script unavailable: stay in demo mode */}
+  }catch(e){/* MSAL script unavailable: stay signed out */}
 }
 function initConnection(){
   try{const o=JSON.parse(localStorage.getItem(OVERLAY_KEY)||'{}');CONN.overlay=(o&&typeof o==='object')?o:{}}catch(e){CONN.overlay={}}
@@ -137,8 +136,8 @@ async function signOutLive(){
   }catch(e){}
   try{localStorage.removeItem(LIVE_CACHE);localStorage.removeItem(OUTBOX_KEY);localStorage.removeItem(OVERLAY_KEY)}catch(e){}
   CONN.token=null;CONN.account=null;CONN.identity=null;CONN.stale=false;CONN.outbox=[];CONN.overlay={};CONN.warnings=[];CONN.employees=[];CONN.tables={};CONN.capabilities={};CONN.lastSync=null;CONN.unknownStages.clear();CONN.unknownModes.clear();
-  mode='demo';CONN.status='demo';CONN.busy=false;U.role='Rep';U.me='Jordan Reyes';
-  S.opps={};S.tasks={};loadLocal();render();toast('Signed out of Dataverse. Demo data is shown.');
+  mode='out';CONN.status='signed-out';CONN.busy=false;U.role='Rep';U.me='';
+  S.opps={};S.tasks={};render();toast('Signed out of Dataverse.');
 }
 
 /* ---------- Outbox and Dataverse writes ---------- */
@@ -264,8 +263,8 @@ function connectionModal(){
   const live=mode==='live'&&CONN.identity;
   if(!live&&CONN.status!=='connecting'){
     const reg=connOnRegisteredOrigin();
-    return modal(`<h2>Data connection</h2><p class="sub">This app reads and writes Dataverse in <b>org23279050.crm.dynamics.com</b> through three tables: <code>cr714_beveragelog</code>, <code>cr714_employeeinformation1</code> and <code>cr714_employeetable_crm_sync</code>. You are viewing sample data saved in this browser.</p>
-    ${reg?'':`<div class="banner info"><b>Sign-in origin</b><span>Microsoft sign-in only completes on the published page at <b>${esc(DV_REDIRECT)}</b>. This page is at ${esc(location.origin)}. You can keep using demo data here.</span></div>`}
+    return modal(`<h2>Data connection</h2><p class="sub">This app reads and writes Dataverse in <b>org23279050.crm.dynamics.com</b> through three tables: <code>cr714_beveragelog</code>, <code>cr714_employeeinformation1</code> and <code>cr714_employeetable_crm_sync</code>. Sign in to load live deals.</p>
+    ${reg?'':`<div class="banner info"><b>Sign-in origin</b><span>Microsoft sign-in only completes on the published page at <b>${esc(DV_REDIRECT)}</b>. This page is at ${esc(location.origin)}.</span></div>`}
     ${CONN.error?`<div class="banner"><b>Could not connect</b><span>${esc(CONN.error)}</span></div>`:''}
     ${CONN.warnings.filter(w=>w.text).map(w=>`<div class="banner info"><span>${esc(w.text)}</span></div>`).join('')}
     <p class="sub" style="font-size:13.5px">After sign-in the app loads your deals from the beverage log. Reps see their own rows; managers see all rows (from the flags and reporting lines in the employee table). Changes save to Dataverse, and failed saves queue for retry.</p>
@@ -277,7 +276,7 @@ function connectionModal(){
   const ob=CONN.outbox||[];
   return modal(`<h2>Data connection</h2><p class="sub">Signed in as <b>${esc(id.name||'')}</b>${id.email?' ('+esc(id.email)+')':''}. Role: <b>${esc(id.role||'Rep')}</b>${id.found?'':' (not found in the employee table)'}. ${CONN.scopeAll?'Showing all beverage log rows.':'Showing only rows assigned to you.'}</p>
   <div class="sec">Tables</div>${tableRow(tabs.log)}${tableRow(tabs.roster)}${tableRow(tabs.sync)}
-  <p class="sample" style="margin:8px 0 0">Last synced: ${esc(when)}. Save ${tabs.log&&tabs.log.payloadCol?'mapped for <code>'+esc(tabs.log.payloadCol)+'</code>':'without a payload column'}.</p>
+  <p class="note" style="margin:8px 0 0">Last synced: ${esc(when)}. Save ${tabs.log&&tabs.log.payloadCol?'mapped for <code>'+esc(tabs.log.payloadCol)+'</code>':'without a payload column'}.</p>
   ${ob.length?`<div class="sec">Pending saves (${ob.length})</div>${ob.map(e=>`<div class="kv"><span>${esc(e.label)}<small style="display:block;color:var(--mute)">tried ${e.attempts||1} time${(e.attempts||1)===1?'':'s'}: ${esc(e.lastError||'')}</small></span></div>`).join('')}`:''}
   ${(CONN.warnings||[]).map(w=>`<div class="banner info" style="margin-top:10px"><span>${esc(w.text)}</span></div>`).join('')}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">${ob.length?`<button class="btn pri" data-act="retrySync">Retry pending saves</button>`:''}<button class="btn" data-act="refresh" ${CONN.busy?'disabled':''}>Refresh from Dataverse</button></div>

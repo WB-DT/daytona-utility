@@ -404,6 +404,39 @@ test("live: without metadata access the app falls back to candidate entity sets,
   expect(errors).toEqual([]);
 });
 
+test("live: attribute metadata uses valid Dataverse queries and merges String MaxLength from the subtype cast", async ({ page }) => {
+  const fixture = H.dealFixture();
+  const t = fixture.tables.cr714_beveragelog;
+  const payload = t.attributes.find((a) => a.LogicalName === "cr714_payload");
+  payload.AttributeType = "String";
+  payload.MaxLength = 200;
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  await expect(page.locator("#d-main [data-warn='payload']")).toContainText("No app payload column");
+  const attrCalls = network.apiLog.filter((x) => x.path.includes("/Attributes"));
+  const baseCalls = attrCalls.filter((x) => /\/Attributes\?/.test(x.path));
+  expect(baseCalls.length).toBeGreaterThan(0);
+  baseCalls.forEach((x) => expect(x.path).not.toMatch(/MaxLength|OptionSet|Format|DateTimeBehavior/));
+  expect(attrCalls.some((x) => x.path.includes("Microsoft.Dynamics.CRM.StringAttributeMetadata"))).toBe(true);
+  expect(attrCalls.some((x) => x.path.includes("Microsoft.Dynamics.CRM.MemoAttributeMetadata"))).toBe(true);
+  expect(attrCalls.some((x) => x.path.includes("Microsoft.Dynamics.CRM.PicklistAttributeMetadata"))).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("live: beverage log rows whose GUIDs share the last 12 digits stay separate deals", async ({ page }) => {
+  const fixture = H.dealFixture();
+  const rows = fixture.tables.cr714_beveragelog.rows;
+  rows[0].cr714_beveragelogid = "3a74cf1f-05fb-f111-a2d0-7c1e527d4643";
+  rows[1].cr714_beveragelogid = "7774cf1f-05fb-f111-a2d0-7c1e527d4643";
+  const { errors } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("5 deals shown");
+  await expect(page.locator("#d-main")).toContainText("Pinpoint Global Communications");
+  await expect(page.locator("#d-main")).toContainText("NYC Health + Hospitals");
+  expect(errors).toEqual([]);
+});
+
 test("overlay: a table without a payload column keeps notes, an edited price and a new task across reload", async ({ page }) => {
   const fixture = H.dealFixture();
   const t = fixture.tables.cr714_beveragelog;

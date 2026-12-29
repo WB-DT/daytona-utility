@@ -16,7 +16,7 @@ const DV_TABLES={
   sync:{key:'sync',logical:'cr714_employeetable_crm_sync',label:'Employee CRM sync',candidates:['cr714_employeetable_crm_syncs','cr714_employeetable_crm_sync'],idAttr:'cr714_employeetable_crm_syncid'},
   log:{key:'log',logical:'cr714_beveragelog',label:'Beverage log',candidates:['cr714_beveragelogs','cr714_beveragelog'],idAttr:'cr714_beveragelogid'}
 };
-const CONN={status:'demo',busy:false,stale:false,error:'',warnings:[],account:null,token:null,msal:null,msalPromise:null,lastSync:null,tables:{},capabilities:{},identity:null,employees:[],scopeAll:true,outbox:[],overlay:{},busyFlush:false,unknownStages:new Set(),unknownModes:new Set()};
+const CONN={status:'signed-out',busy:false,stale:false,error:'',warnings:[],account:null,token:null,msal:null,msalPromise:null,lastSync:null,tables:{},capabilities:{},identity:null,employees:[],scopeAll:true,outbox:[],overlay:{},busyFlush:false,unknownStages:new Set(),unknownModes:new Set()};
 const FV_SUFFIX='@OData.Community.Display.V1.FormattedValue';
 const DV_READONLY_TYPES=/^(Lookup|Owner|Customer|Uniqueidentifier|State|Status|Virtual|Image|File|PartyList|ManagedProperty|MultiSelectPicklist|EntityName|CalendarRules)$/i;
 const DV_SYSTEM_FIELDS=/^(createdon|modifiedon|createdby|modifiedby|createdonbehalfby|modifiedonbehalfby|createdbyname|modifiedbyname|statecode|statuscode|versionnumber|importsequencenumber|overriddencreatedon|timezoneruleversionnumber|utcconversiontimezonecode|owninguser|owningteam|owningbusinessunit|ownerid|owneridtype|owneridname|exchangerate|processid|stageid|traversedpath|syncerror|recurrencestatecode|recurrenceid)$/i;
@@ -146,13 +146,27 @@ async function dvMetadataFor(logical){
   }catch(e){if(e&&e.status===401)throw e;if(e&&e.status===403)CONN.capabilities.metadata=false;return null}
 }
 async function dvAttributesFor(logical){
-  const base=`${DV_API}/EntityDefinitions(LogicalName='${logical}')/Attributes?$select=LogicalName,AttributeType,IsValidForCreate,IsValidForUpdate,MaxLength,IsSecured,Format,DateTimeBehavior`;
-  try{const r=await dvRequest(base+',OptionSet');return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
-  catch(e){
-    if(e&&e.status===401)throw e;
-    try{const r=await dvRequest(base);return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
-    catch(e2){if(e2&&e2.status===401)throw e2;return []}
-  }
+  /* MaxLength and OptionSet are subtype properties: read them with a type cast and merge by logical name. */
+  const def=`${DV_API}/EntityDefinitions(LogicalName='${logical}')/Attributes`;
+  let base;
+  try{const r=await dvRequest(`${def}?$select=LogicalName,AttributeType,IsValidForCreate,IsValidForUpdate,IsSecured`);base=r.data&&Array.isArray(r.data.value)?r.data.value:[]}
+  catch(e){if(e&&e.status===401)throw e;return []}
+  const extras=await Promise.all([
+    ['Microsoft.Dynamics.CRM.StringAttributeMetadata','LogicalName,MaxLength'],
+    ['Microsoft.Dynamics.CRM.MemoAttributeMetadata','LogicalName,MaxLength'],
+    ['Microsoft.Dynamics.CRM.PicklistAttributeMetadata','LogicalName,OptionSet']
+  ].map(async p=>{
+    try{const r=await dvRequest(`${def}/${p[0]}?$select=${p[1]}`);return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
+    catch(e){if(e&&e.status===401)throw e;return []}
+  }));
+  const byName=new Map();base.forEach(a=>{if(a&&a.LogicalName)byName.set(a.LogicalName,a)});
+  extras.forEach(list=>list.forEach(x=>{
+    if(!x||!x.LogicalName)return;
+    const a=byName.get(x.LogicalName);if(!a)return;
+    if(x.MaxLength!==undefined&&a.MaxLength===undefined)a.MaxLength=x.MaxLength;
+    if(x.OptionSet!==undefined&&a.OptionSet===undefined)a.OptionSet=x.OptionSet;
+  }));
+  return base;
 }
 function isWritableAttr(a){
   if(!a)return false;

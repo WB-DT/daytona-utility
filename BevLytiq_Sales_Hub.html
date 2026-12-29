@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BevLytiq Sales Hub</title>
+<link rel="icon" href="data:,">
 <meta name="theme-color" content="#1B365D">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://alcdn.msauth.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://org23279050.crm.dynamics.com https://login.microsoftonline.com https://alcdn.msauth.net; frame-src https://login.microsoftonline.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="bevlytiq-build" content="1.0.0-dataverse-2026-12-18">
@@ -559,13 +560,27 @@ async function dvMetadataFor(logical){
   }catch(e){if(e&&e.status===401)throw e;if(e&&e.status===403)CONN.capabilities.metadata=false;return null}
 }
 async function dvAttributesFor(logical){
-  const base=`${DV_API}/EntityDefinitions(LogicalName='${logical}')/Attributes?$select=LogicalName,AttributeType,IsValidForCreate,IsValidForUpdate,MaxLength,IsSecured,Format,DateTimeBehavior`;
-  try{const r=await dvRequest(base+',OptionSet');return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
-  catch(e){
-    if(e&&e.status===401)throw e;
-    try{const r=await dvRequest(base);return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
-    catch(e2){if(e2&&e2.status===401)throw e2;return []}
-  }
+  /* MaxLength and OptionSet are subtype properties: read them with a type cast and merge by logical name. */
+  const def=`${DV_API}/EntityDefinitions(LogicalName='${logical}')/Attributes`;
+  let base;
+  try{const r=await dvRequest(`${def}?$select=LogicalName,AttributeType,IsValidForCreate,IsValidForUpdate,IsSecured`);base=r.data&&Array.isArray(r.data.value)?r.data.value:[]}
+  catch(e){if(e&&e.status===401)throw e;return []}
+  const extras=await Promise.all([
+    ['Microsoft.Dynamics.CRM.StringAttributeMetadata','LogicalName,MaxLength'],
+    ['Microsoft.Dynamics.CRM.MemoAttributeMetadata','LogicalName,MaxLength'],
+    ['Microsoft.Dynamics.CRM.PicklistAttributeMetadata','LogicalName,OptionSet']
+  ].map(async p=>{
+    try{const r=await dvRequest(`${def}/${p[0]}?$select=${p[1]}`);return r.data&&Array.isArray(r.data.value)?r.data.value:[]}
+    catch(e){if(e&&e.status===401)throw e;return []}
+  }));
+  const byName=new Map();base.forEach(a=>{if(a&&a.LogicalName)byName.set(a.LogicalName,a)});
+  extras.forEach(list=>list.forEach(x=>{
+    if(!x||!x.LogicalName)return;
+    const a=byName.get(x.LogicalName);if(!a)return;
+    if(x.MaxLength!==undefined&&a.MaxLength===undefined)a.MaxLength=x.MaxLength;
+    if(x.OptionSet!==undefined&&a.OptionSet===undefined)a.OptionSet=x.OptionSet;
+  }));
+  return base;
 }
 function isWritableAttr(a){
   if(!a)return false;
@@ -817,6 +832,10 @@ function absorbOppTasks(o){
   delete o._ptasks;
 }
 /* One row reader for deal rows and log rows: schema fallback, mapped-column getter, record id and payload. */
+function rowOppId(id){
+  const s=String(id||'').replace(/[^a-zA-Z0-9]/g,'')||String(uid()).replace(/[^a-zA-Z0-9]/g,'');
+  return 'OPP-LOG-'+s.toUpperCase();
+}
 function dealRowReader(t){
   const s=t.schema||{entitySet:t.entitySet,idAttr:t.idAttr,map:t.map,payloadCol:t.payloadCol,payloadMax:0};
   const map=s.map||t.map||{};
@@ -832,7 +851,7 @@ function dealFromRow(row,t){
   const nativeF={accountName:g('accountName')||'Opportunity '+String(metaId).slice(0,8),accountNumber:g('accountNumber'),contactName:g('contactName'),tele:g('tele'),email:g('email'),repName:g('repName')};
   for(const k in nativeF){if((!f[k]||f[k]===''||lacksContact(k,f))&&nativeF[k])f[k]=nativeF[k]}
   const raw=Object.assign({},pl,{
-    id:dvClean(pl.id)||'OPP-LOG-'+String(metaId||uid()).replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase(),
+    id:dvClean(pl.id)||rowOppId(metaId),
     type:pl.type||g('type')||'New',
     mode:pl.mode||inferMode(g('mode'))||'Rental',
     termMonths:pl.termMonths||numOr(g('termMonths'),12),
@@ -875,7 +894,7 @@ function groupsFromLogRows(t){
     if(!f.accountName)f.accountName=grp.accountName;
     if(!f.repName)f.repName=grp.rep||'Rep';
     const rowIds=grp.rows.map(r=>r.metaId).filter(Boolean);
-    const raw=Object.assign({},p,{id:dvClean(p.id)||('OPP-LOG-'+String(rowIds[rowIds.length-1]||uid()).replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase()),f:f,history:Array.isArray(p.history)?p.history.slice():[],equipment:(p.equipment||[]).slice(),pricing:(p.pricing||[]).slice(),_ptasks:Array.isArray(p.tasks)?p.tasks.slice():[]});
+    const raw=Object.assign({},p,{id:dvClean(p.id)||rowOppId(rowIds[rowIds.length-1]),f:f,history:Array.isArray(p.history)?p.history.slice():[],equipment:(p.equipment||[]).slice(),pricing:(p.pricing||[]).slice(),_ptasks:Array.isArray(p.tasks)?p.tasks.slice():[]});
     grp.rows.forEach(r=>{
       const row=r.row,pl=r.pl||{},rowPl=pl.f?{}:pl,at=r.at;
       const rawType=g(row,'activityType')||rowPl.type||rowPl.kind||pl.type||'Note';
@@ -1277,7 +1296,7 @@ const opps=()=>Object.values(S.opps);
 const isOpen=o=>OPEN.includes(o.stage);
 const locked=o=>o.stage==='Closed-Won'||o.stage==='Closed-Lost';
 const tasksFor=id=>Object.values(S.tasks).filter(t=>t.oppId===id).sort((a,b)=>a.done-b.done||a.due.localeCompare(b.due));
-function nextOppId(){let n=1000;for(const id of Object.keys(S.opps)){const m=/(\d+)$/.exec(id);if(m)n=Math.max(n,+m[1])}return 'OPP-26-'+(n+1)}
+function nextOppId(){let n=1000;for(const id of Object.keys(S.opps)){const m=/^OPP-26-(\d+)$/.exec(id);if(m)n=Math.max(n,+m[1])}return 'OPP-26-'+(n+1)}
 
 /* ---------- derived views ---------- */
 function moves(){

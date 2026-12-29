@@ -163,6 +163,10 @@ function absorbOppTasks(o){
   delete o._ptasks;
 }
 /* One row reader for deal rows and log rows: schema fallback, mapped-column getter, record id and payload. */
+function rowOppId(id){
+  const s=String(id||'').replace(/[^a-zA-Z0-9]/g,'')||String(uid()).replace(/[^a-zA-Z0-9]/g,'');
+  return 'OPP-LOG-'+s.toUpperCase();
+}
 function dealRowReader(t){
   const s=t.schema||{entitySet:t.entitySet,idAttr:t.idAttr,map:t.map,payloadCol:t.payloadCol,payloadMax:0};
   const map=s.map||t.map||{};
@@ -178,7 +182,7 @@ function dealFromRow(row,t){
   const nativeF={accountName:g('accountName')||'Opportunity '+String(metaId).slice(0,8),accountNumber:g('accountNumber'),contactName:g('contactName'),tele:g('tele'),email:g('email'),repName:g('repName')};
   for(const k in nativeF){if((!f[k]||f[k]===''||lacksContact(k,f))&&nativeF[k])f[k]=nativeF[k]}
   const raw=Object.assign({},pl,{
-    id:dvClean(pl.id)||'OPP-LOG-'+String(metaId||uid()).replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase(),
+    id:dvClean(pl.id)||rowOppId(metaId),
     type:pl.type||g('type')||'New',
     mode:pl.mode||inferMode(g('mode'))||'Rental',
     termMonths:pl.termMonths||numOr(g('termMonths'),12),
@@ -221,7 +225,7 @@ function groupsFromLogRows(t){
     if(!f.accountName)f.accountName=grp.accountName;
     if(!f.repName)f.repName=grp.rep||'Rep';
     const rowIds=grp.rows.map(r=>r.metaId).filter(Boolean);
-    const raw=Object.assign({},p,{id:dvClean(p.id)||('OPP-LOG-'+String(rowIds[rowIds.length-1]||uid()).replace(/[^a-zA-Z0-9]/g,'').slice(-12).toUpperCase()),f:f,history:Array.isArray(p.history)?p.history.slice():[],equipment:(p.equipment||[]).slice(),pricing:(p.pricing||[]).slice(),_ptasks:Array.isArray(p.tasks)?p.tasks.slice():[]});
+    const raw=Object.assign({},p,{id:dvClean(p.id)||rowOppId(rowIds[rowIds.length-1]),f:f,history:Array.isArray(p.history)?p.history.slice():[],equipment:(p.equipment||[]).slice(),pricing:(p.pricing||[]).slice(),_ptasks:Array.isArray(p.tasks)?p.tasks.slice():[]});
     grp.rows.forEach(r=>{
       const row=r.row,pl=r.pl||{},rowPl=pl.f?{}:pl,at=r.at;
       const rawType=g(row,'activityType')||rowPl.type||rowPl.kind||pl.type||'Note';

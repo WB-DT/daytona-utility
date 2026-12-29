@@ -117,12 +117,31 @@ async function stubNetwork(page, baseUrl, fixture, opts = {}) {
       if (auth !== "Bearer mock-token") return json(route, 401, { error: { code: "0x80040216", message: "Unauthorized" } });
       const p = decodeURIComponent(url.pathname);
       const tableFor = (logical) => Object.keys(fixture.tables).map((k) => fixture.tables[k]).find((t) => t.logical === logical);
+      const selectError = (select, allowed, typeName) => {
+        if (!select) return "";
+        const bad = select.split(",").map((s) => s.trim()).filter(Boolean).find((s) => !allowed.includes(s));
+        return bad ? `Could not find a property named '${bad}' on type '${typeName}'.` : "";
+      };
       let m = p.match(/\/EntityDefinitions\(LogicalName='([^']+)'\)\/Attributes$/);
       if (m) {
         const t = tableFor(m[1]);
         if (!t || state.missing.has(m[1])) return json(route, 404, { error: { message: "Table not found: " + m[1] } });
         if (state.metadataDenied) return json(route, 403, { error: { message: "Forbidden" } });
+        const err = selectError(url.searchParams.get("$select"), ["LogicalName", "AttributeType", "IsValidForCreate", "IsValidForUpdate", "IsSecured"], "Microsoft.Dynamics.CRM.AttributeMetadata");
+        if (err) return json(route, 400, { error: { code: "0x80060888", message: err } });
         return json(route, 200, { value: t.attributes });
+      }
+      m = p.match(/\/EntityDefinitions\(LogicalName='([^']+)'\)\/Attributes\/Microsoft\.Dynamics\.CRM\.(String|Memo|Picklist)AttributeMetadata$/);
+      if (m) {
+        const t = tableFor(m[1]);
+        if (!t || state.missing.has(m[1])) return json(route, 404, { error: { message: "Table not found: " + m[1] } });
+        if (state.metadataDenied) return json(route, 403, { error: { message: "Forbidden" } });
+        const kind = m[2];
+        const allowed = kind === "Picklist" ? ["LogicalName", "OptionSet", "AttributeType"] : ["LogicalName", "MaxLength", "AttributeType"];
+        const err = selectError(url.searchParams.get("$select"), allowed, "Microsoft.Dynamics.CRM." + kind + "AttributeMetadata");
+        if (err) return json(route, 400, { error: { code: "0x80060888", message: err } });
+        const list = t.attributes.filter((a) => String(a.AttributeType || "").toLowerCase() === kind.toLowerCase());
+        return json(route, 200, { value: list.map((a) => (kind === "Picklist" ? { LogicalName: a.LogicalName, AttributeType: a.AttributeType, OptionSet: a.OptionSet } : { LogicalName: a.LogicalName, AttributeType: a.AttributeType, MaxLength: a.MaxLength })) });
       }
       m = p.match(/\/EntityDefinitions\(LogicalName='([^']+)'\)$/);
       if (m) {

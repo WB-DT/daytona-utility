@@ -4,14 +4,14 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 
 ## Files
 
-- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 187,673 bytes, sha256 `0ef245da8dfae448d3dc92a68f2f4f38daec5e2ef4a2ce545927c2d23acf37f2`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28)
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 188,537 bytes, sha256 `bf795ebf10d0801610a5689983b6726fc495332eb46183db74549ca1e1689662`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata and row-id fixes 2026-12-29)
 - `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
 - `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
 - `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
 - `bevlytiq-sales-hub/tools/make_fixture.py` — rebuilds the fake fixtures
 - `bevlytiq-sales-hub/tools/guide.json` — tour spec for the guide deck and video
 - `bevlytiq-sales-hub/mock-data.json`, `mock-data-logmode.json` — fake test data (deal mode and log mode)
-- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (30 tests) with fake MSAL and fake Dataverse
+- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (32 tests) with fake MSAL and fake Dataverse
 - Guide outputs: `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides), `guide/bevlytiq/preview.html`, `guide/bevlytiq/demo.webm`, `guide/bevlytiq/steps.json`, `guide/bevlytiq/sections.json`
 - Reports: `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `RELEASE.md`, `security-report.md`, `threat-model.md`, `static-analysis.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`, `fresh-eyes-report.md`, `power-user-report.md`, `chaos-report.md`, `mobile-report.md`, `PLAN.md`
 - Round table: `test-results/bevlytiq-sales-hub/roundtable/` (`app.json`, `live-log.jsonl`, before/after screenshots)
@@ -38,6 +38,15 @@ Checked in live-stub mode (fake MSAL session; Dataverse Web API answered with th
 - Not from Dataverse (app logic, not data fields): price book/catalog (`CAT`), guardrail rules (`RULES`), BSA text and the Flow 2 folder map, dropdown lists, and user UI settings kept in browser `localStorage`. The app has no built-in sample data. Signed out, it starts with an empty workspace, blocks edits, and removes the old `bevlytiq-sales-hub-v1` and `bevlytiq-sales-hub-ui` browser keys.
 - No live tenant sign-in was possible here, so real column names and writes stay L1-L5 "Needs live test" (`TEST-REPORT.md`).
 
+## Live check with the real account (2026-12-29, read-only)
+
+- Signed in at the published origin with the user's existing Microsoft session (copied Chrome profile) and loaded the live tables, without writing to Dataverse.
+- Before the fix: every `EntityDefinitions(...)/Attributes` call returned HTTP 400 in two ways: `MaxLength` is not a property of `Microsoft.Dynamics.CRM.AttributeMetadata`, and `OptionSet` is not either. The app took six 400s on each load, plus a `favicon.ico` 404. With attributes empty, option sets and string lengths were lost.
+- Live tables: `cr714_beveragelog` 41,192 rows, `cr714_employeeinformation1` 579 rows, `cr714_employeetable_crm_sync` 8,615 rows. The real beverage log has 64 columns and no app payload column, so the "No app payload column" note stays and rich deal data stays in the browser overlay.
+- Second live bug: `cr714_beveragelog` GUIDs created together share the last 12 hex digits. The app built row deal IDs from `slice(-12)`, so two rows for Matt Bleakley (`Matt Test` and `Chrysalis Center Real Estate dba Liberty Gardens`) collapsed into one deal.
+- Fix: `dvAttributesFor` reads base attributes with valid fields, then reads `MaxLength` from the String and Memo casts and `OptionSet` from the Picklist cast and merges them by logical name. Row deal IDs use the full normalized GUID (`rowOppId`), and `nextOppId` only scans `OPP-26-<n>` IDs. A data-URI favicon removes the 404.
+- After the fix, with the real account: 15 data GETs and 12 metadata GETs, all HTTP 200; 0 HTTP errors, 0 console errors, 0 failed requests; `Dataverse live`, 2 deals for Matt Bleakley. Playwright suite: 32 passed (includes tests for the metadata casts and the shared-suffix GUIDs).
+
 ## Look changes approved in round 4 (2026-12-27)
 The user approved T5-T7 from `FIX-ORDER.md`:
 - The phone pill shows the visible connection status label in every state.
@@ -52,7 +61,7 @@ The signed-out view is therefore not pixel-identical to the supplied HTML for th
 - Signed out, the app shows an empty workspace, the pill reads **Not connected**, and a banner plus the Data connection and Settings dialogs offer **Sign in to Dataverse**. Edits and imports need a live or cached-live session.
 - The role switch and name field in Settings were removed; role and name come from `cr714_employeeinformation1` after sign-in.
 - Sign-out clears the live cache, outbox and overlay, and shows the empty signed-out workspace.
-- The Playwright suite was updated: 30 tests, including checks that the production HTML has no sample data, no `Jordan Reyes`, no `function sample(` and no "Demo data" label.
+- The Playwright suite was updated: 32 tests, including checks that the production HTML has no sample data, no `Jordan Reyes`, no `function sample(` and no "Demo data" label.
 
 ## Dataverse tables (Power Query sources)
 
