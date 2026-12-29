@@ -84,7 +84,7 @@
 ## PerformanceReviewPortal arrow and pill cleanup (2026-12-29)
 - [x] Replace `trendFromValues` with `trendFromRating` in `scorecardCard` and `scorecardTable`; arrows follow the rating code EE↑, ME→, BE↓; remove `trendFromValues` from all 3 core copies.
 - [x] Add colored EE/ME/BE pills in `ratingRun` (EE 176B3A/E8F7EE, ME F2C96B/4A3500, BE A83232/FFFFFF) in root and release core copies.
-- [x] Remove the demo review loader from the live portal: remove the `<script src="demo-review-loader.v527.js?v=527.12">` line and the `#panel-3.demo-review-active #page3-actual-review-document { display: none !important; }` rule from the 3 live HTML copies.
+- [x] Remove the demo review loader from the live portal: remove the `<script src="demo-review-loader.v527.js?v=527.12">` line and the `#panel-3.demo-review-active #page3-actual-review-document { display: none !important; }` rule from the 3 live HTML copies, and delete the `demo-review-loader.v527.js` file from the root and the release copies.
 - [x] Bump the core JS script query to `?v=525.45` in the 3 live HTML copies.
 - [x] Remove the 3 demo-review tests from `tests/performance-review-portal.spec.js`; all 11 remaining portal tests pass.
 - [x] DOCX pill shading: verified with ratings set in the export test; word/document.xml contains `<w:shd w:fill="176B3A" w:color="auto" w:val="clear"/>` (EE), `F2C96B` (ME) and `A83232` (BE). Embedded docx 8.5.0 does preserve TextRun shading; the earlier gap was a test-data issue (no KPI ratings set).

@@ -40,7 +40,6 @@ APPS = {
             "performance-review-core.v524.js",
             "performance-review-components.v524.js",
             "performance-review-v525.js",
-            "demo-review-loader.v527.js",
             "demo-review-october-2026-review.html",
             "demo-review-october-2026-review-final.docx",
             "demo-review-october-2026.json",
