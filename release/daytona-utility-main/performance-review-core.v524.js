@@ -12103,16 +12103,10 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function qualGrid(x, items, width) {
     if (!items || !items.length) return null;
-    var half = Math.floor(width / 2), other = width - half;
-    var rows = [];
-    for (var i = 0; i < items.length; i += 2) {
-      var left = qualCardCell(x, items[i], half);
-      var right = items[i + 1]
-        ? qualCardCell(x, items[i + 1], other)
-        : cell(x, [p(x, [t(x, ' ')])], { width: other, borders: noBox(), margins: { top: 0, bottom: 0, left: 0, right: 0 } });
-      rows.push(row(x, [left, right]));
-    }
-    return table(x, rows, [half, other]);
+    var rows = items.map(function (item) {
+      return row(x, [qualCardCell(x, item, width)]);
+    });
+    return table(x, rows, [width]);
   }
   function ratingBoxCell(x, label, code, width) {
     var runs = [];
