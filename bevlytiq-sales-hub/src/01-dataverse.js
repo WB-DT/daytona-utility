@@ -16,7 +16,7 @@ const DV_TABLES={
   sync:{key:'sync',logical:'cr714_employeetable_crm_sync',label:'Employee CRM sync',candidates:['cr714_employeetable_crm_syncs','cr714_employeetable_crm_sync'],idAttr:'cr714_employeetable_crm_syncid'},
   log:{key:'log',logical:'cr714_beveragelog',label:'Beverage log',candidates:['cr714_beveragelogs','cr714_beveragelog'],idAttr:'cr714_beveragelogid'}
 };
-const CONN={status:'signed-out',busy:false,stale:false,error:'',warnings:[],account:null,token:null,msal:null,msalPromise:null,lastSync:null,tables:{},capabilities:{},identity:null,employees:[],scopeAll:true,outbox:[],overlay:{},busyFlush:false,unknownStages:new Set(),unknownModes:new Set()};
+const CONN={status:'signed-out',busy:false,stale:false,error:'',warnings:[],account:null,token:null,msal:null,msalPromise:null,lastSync:null,tables:{},capabilities:{},identity:null,employees:[],scopeAll:true,allOpps:null,reps:[],repOpts:'',testRep:'',repScoped:false,outbox:[],overlay:{},busyFlush:false,unknownStages:new Set(),unknownModes:new Set()};
 const FV_SUFFIX='@OData.Community.Display.V1.FormattedValue';
 const DV_READONLY_TYPES=/^(Lookup|Owner|Customer|Uniqueidentifier|State|Status|Virtual|Image|File|PartyList|ManagedProperty|MultiSelectPicklist|EntityName|CalendarRules)$/i;
 const DV_SYSTEM_FIELDS=/^(createdon|modifiedon|createdby|modifiedby|createdonbehalfby|modifiedonbehalfby|createdbyname|modifiedbyname|statecode|statuscode|versionnumber|importsequencenumber|overriddencreatedon|timezoneruleversionnumber|utcconversiontimezonecode|owninguser|owningteam|owningbusinessunit|ownerid|owneridtype|owneridname|exchangerate|processid|stageid|traversedpath|syncerror|recurrencestatecode|recurrenceid)$/i;

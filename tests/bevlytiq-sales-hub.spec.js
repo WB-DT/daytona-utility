@@ -18,6 +18,131 @@ test.afterAll(async () => {
   if (server) await server.close();
 });
 
+// cr714_beveragelog shaped like the live table: the real request columns and no payload column.
+function realLogFixture() {
+  const fixture = H.dealFixture();
+  const t = fixture.tables.cr714_beveragelog;
+  const col = (name, type, extra = {}) => Object.assign({ LogicalName: name, AttributeType: type, IsValidForCreate: true, IsValidForUpdate: true }, extra);
+  t.attributes = [
+    { LogicalName: "cr714_beveragelogid", AttributeType: "Uniqueidentifier", IsValidForCreate: false, IsValidForUpdate: false },
+    col("cr714_name", "String", { MaxLength: 200 }),
+    col("cr714_accountname", "String", { MaxLength: 250 }),
+    col("cr714_contactphonenumber", "String", { MaxLength: 50 }),
+    col("cr714_email", "String", { MaxLength: 100 }),
+    col("cr714_salesrepname", "String", { MaxLength: 100 }),
+    col("cr714_agreementstatus", "String", { MaxLength: 100 }),
+    col("cr714_typeofrequests", "Memo", { MaxLength: 1045638 }),
+    col("cr714_fulldetaileddescriptionofissue", "Memo", { MaxLength: 1045638 }),
+    col("cr714_etarequestnotes", "Memo", { MaxLength: 4000 }),
+    col("createdon", "DateTime", { IsValidForCreate: false, IsValidForUpdate: false }),
+    col("modifiedon", "DateTime", { IsValidForCreate: false, IsValidForUpdate: false }),
+    col("statecode", "State", { IsValidForCreate: false, IsValidForUpdate: false }),
+    col("statuscode", "Status", { IsValidForCreate: false, IsValidForUpdate: false }),
+  ];
+  const row = (n, name, account, phone, rep, agreement, request, issue) => ({
+    cr714_beveragelogid: "c1000000-0000-4000-8000-" + String(n).padStart(12, "0"),
+    cr714_name: name,
+    cr714_accountname: account,
+    cr714_contactphonenumber: phone,
+    cr714_email: name.split(" ")[0].toLowerCase() + "@example.com",
+    cr714_salesrepname: rep,
+    cr714_agreementstatus: agreement,
+    cr714_typeofrequests: request,
+    cr714_fulldetaileddescriptionofissue: issue,
+    cr714_etarequestnotes: null,
+    createdon: "2026-12-01T09:00:00Z",
+    modifiedon: "2026-12-02T09:00:00Z",
+    statecode: 0,
+    statuscode: 1,
+  });
+  t.rows = [
+    row(1, "Lindsey Griest", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Rental", "Service", "would like the filter changed out on the plumbed water unit"),
+    row(2, "Tori Blackman", "Electrical Construction Trust Funds", "617-288-5999 Ext. 419", "Jordan Reyes", "Own", "Cancellation", "No issues, customer is cancelling the rental agreement."),
+    row(3, "Katie Morey", "RXR", "212-430-2080", "Ben Johnston", "Rental", "Service", "water cooler is leaking on the third floor"),
+    row(4, "Petra Zamora", "KRSD Preschool at New London", "603-526-9166", "Petra Zamora", "Rental", "Cancellation", "wants to cancel service for the coolers at this location"),
+    row(5, "Omar Feld", "Ben Co", "401-555-0100", "Ben Johnston", "Rental", "ETA", "need an ETA for the new cooler install"),
+  ];
+  return fixture;
+}
+
+test("live: real cr714_beveragelog columns map to contact, phone, notes, agreement and request type", async ({ page }) => {
+  const fixture = realLogFixture();
+  const { errors } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  await expect(page.locator("#d-main [data-warn='stage'], #d-main [data-warn='mode']")).toHaveCount(0);
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("2 deals shown");
+  await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  const rows = page.locator("#d-main table.tbl tbody tr");
+  await expect(rows).toHaveCount(2);
+  const first = rows.filter({ hasText: "Mighty Leo Productions, LLC" });
+  await expect(first).toContainText("Lindsey Griest");
+  await expect(first).toContainText("Service");
+  await expect(first).toContainText("Rental");
+  const second = rows.filter({ hasText: "Electrical Construction Trust Funds" });
+  await expect(second).toContainText("Tori Blackman");
+  await expect(second).toContainText("Cancellation");
+  await expect(second).toContainText("Sale");
+  await first.click();
+  await expect(page.locator("#d-main h1")).toHaveText("Mighty Leo Productions, LLC");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Service");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Rental, 12 months");
+  await expect(page.locator("#d-main a[href='tel:3103653382']")).toContainText("310-365-3382");
+  await expect(page.locator("#d-main")).toContainText("Lindsey Griest");
+  await expect(page.locator("#d-main textarea[data-ed='notes']")).toHaveValue("would like the filter changed out on the plumbed water unit");
+  await page.locator("#d-main .back").click();
+  const typeSel = page.getByLabel("Deal type");
+  await expect(typeSel.locator("option", { hasText: "Service" })).toHaveCount(1);
+  await expect(typeSel.locator("option", { hasText: "Cancellation" })).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test("live: temporary rep filter shows rows for any rep in the log and returns to my rows", async ({ page }) => {
+  const fixture = realLogFixture();
+  const { errors } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  const sel = page.locator("#desk #d-rep");
+  await expect(sel).toBeVisible();
+  await expect(sel).toHaveValue("");
+  await expect(sel.locator("option:checked")).toHaveText("My rows");
+  expect(await sel.locator("option").allTextContents()).toEqual(["My rows", "Ben Johnston (2)", "Jordan Reyes (2)", "Petra Zamora (1)"]);
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("2 deals shown");
+  await sel.selectOption("benjohnston");
+  await expect(page.locator("#d-main [data-warn='testrep']")).toContainText("Showing 2 beverage log rows for Ben Johnston");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("2 deals shown");
+  await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  await expect(page.locator("#d-main table.tbl")).toContainText("RXR");
+  await expect(page.locator("#d-main table.tbl")).toContainText("Ben Co");
+  await expect(page.locator("#d-main table.tbl")).not.toContainText("Mighty Leo Productions");
+  await page.locator("#desk .dh .sync").click();
+  const dlg = page.locator("#modal .dlg");
+  await expect(dlg).toContainText("Temporary rep filter: showing rows for Ben Johnston.");
+  await dlg.getByRole("button", { name: "Close" }).click();
+  await page.locator("#d-main [data-warn='testrep']").getByRole("button", { name: "Show my rows" }).click();
+  await expect(page.locator("#d-main [data-warn='testrep']")).toHaveCount(0);
+  await expect(sel).toHaveValue("");
+  await expect(page.locator("#d-main table.tbl")).toContainText("Mighty Leo Productions");
+  await expect(page.locator("#d-main table.tbl")).not.toContainText("RXR");
+  expect(errors).toEqual([]);
+});
+
+test("live: a manager sees All reps by default and can still narrow to one rep", async ({ page }) => {
+  const fixture = realLogFixture();
+  const { errors } = await H.openApp(page, baseUrl, { fixture, account: H.ACCOUNTS.dana });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("5 deals shown");
+  const sel = page.locator("#desk #d-rep");
+  await expect(sel.locator("option:checked")).toHaveText("All reps");
+  await sel.selectOption("petrazamora");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("1 deal shown");
+  await expect(page.locator("#d-main [data-warn='testrep']")).toContainText("Showing 1 beverage log row for Petra Zamora");
+  await page.locator("#d-main [data-warn='testrep']").getByRole("button", { name: "Show all reps" }).click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("5 deals shown");
+  expect(errors).toEqual([]);
+});
+
 test("static: build tag, CSP, MSAL SRI and the three Power Query sources are wired", async () => {
   const html = fs.readFileSync(H.APP_FILE, "utf8");
   expect(html).toContain('<meta name="bevlytiq-build" content="1.0.0-dataverse-2026-12-18">');

@@ -2,16 +2,16 @@
 const LOG_FIELDS={
   accountName:['cr714_accountname','cr714_account','cr714_customer','cr714_company','cr714_customeraccount','cr714_client'],
   accountNumber:['cr714_accountnumber','cr714_customeraccountnumber','cr714_accountnum','cr714_customerid'],
-  contactName:['cr714_contactname','cr714_contact','cr714_primarycontact','cr714_customername'],
-  tele:['cr714_tele','cr714_telephone','cr714_phone','cr714_phonenumber','cr714_contactphone'],
+  contactName:['cr714_contactname','cr714_contact','cr714_primarycontact','cr714_customername','cr714_name'],
+  tele:['cr714_tele','cr714_telephone','cr714_phone','cr714_phonenumber','cr714_contactphone','cr714_contactphonenumber'],
   email:['cr714_email','cr714_contactemail','cr714_emailaddress'],
   repName:['cr714_repname','cr714_rep','cr714_salesrep','cr714_owner','cr714_salesrepname','cr714_accountowner','cr714_representative'],
   stage:['cr714_stage','cr714_opportunitystage','cr714_salesstage','cr714_dealstage','cr714_pipelinestage','cr714_status'],
-  mode:['cr714_mode','cr714_dealmode','cr714_agreementtype','cr714_opportunitytype','cr714_salestype','cr714_transactiontype','cr714_rentalsale'],
+  mode:['cr714_mode','cr714_dealmode','cr714_agreementtype','cr714_opportunitytype','cr714_salestype','cr714_transactiontype','cr714_rentalsale','cr714_agreementstatus'],
   termMonths:['cr714_termmonths','cr714_term','cr714_agreementterm'],
-  type:['cr714_dealtype','cr714_opptype','cr714_opportunitycategory','cr714_type'],
+  type:['cr714_dealtype','cr714_opptype','cr714_opportunitycategory','cr714_type','cr714_typeofrequests'],
   equipment:['cr714_equipment','cr714_equipmentlist','cr714_products','cr714_items','cr714_equipmentdescription'],
-  notes:['cr714_notes','cr714_notesdescription','cr714_description','cr714_comments','cr714_detail'],
+  notes:['cr714_notes','cr714_notesdescription','cr714_description','cr714_comments','cr714_detail','cr714_fulldetaileddescriptionofissue','cr714_etarequestnotes'],
   activityType:['cr714_activitytype','cr714_logtype','cr714_actiontype','cr714_eventtype','cr714_activity','cr714_type'],
   note:['cr714_notetext','cr714_activitynote','cr714_lognotes','cr714_notes','cr714_description','cr714_comments','cr714_summary'],
   activityDate:['cr714_activitydate','cr714_logdate','cr714_timestamp','cr714_datelogged','cr714_occurredon','cr714_eventdate','cr714_createdon'],
@@ -19,7 +19,7 @@ const LOG_FIELDS={
   payload:['cr714_payload','cr714_apppayload','cr714_appjson','cr714_json','cr714_opportunityjson','cr714_detailsjson','cr714_appdata','cr714_recordjson','cr714_dealjson','cr714_syncedjson','cr714_body']
 };
 const STAGE_BY_NORM={'lead':'Lead','new':'Lead','newlead':'Lead','suspect':'Lead','contacted':'Lead','quoting':'Quoting','quote':'Quoting','quotation':'Quoting','proposal':'Quoting','proposalsent':'Quoting','quotedraft':'Quoting','inquoting':'Quoting','pendingapproval':'Pending Approval','approval':'Pending Approval','awaitingapproval':'Pending Approval','submittedforapproval':'Pending Approval','sentforesign':'Sent for E-Sign','sentforesignature':'Sent for E-Sign','esig':'Sent for E-Sign','esign':'Sent for E-Sign','docusignsent':'Sent for E-Sign','closedwon':'Closed-Won','won':'Closed-Won','closedwin':'Closed-Won','closedlost':'Closed-Lost','lost':'Closed-Lost','disqualified':'Closed-Lost'};
-const MODE_BY_NORM={'rental':'Rental','rent':'Rental','demo':'Demo','demoequipment':'Demo','leasepurchase':'Lease-Purchase','lease':'Lease-Purchase','sale':'Sale','purchase':'Sale','cashsale':'Sale','outright':'Sale'};
+const MODE_BY_NORM={'rental':'Rental','rent':'Rental','demo':'Demo','demoequipment':'Demo','leasepurchase':'Lease-Purchase','lease':'Lease-Purchase','sale':'Sale','purchase':'Sale','cashsale':'Sale','outright':'Sale','own':'Sale','owned':'Sale'};
 function inferStage(v){
   const s=dvClean(v);if(!s)return '';
   const n=keyNorm(s),hit=STAGE_BY_NORM[n];if(hit)return hit;
@@ -100,7 +100,7 @@ function sanitizeHistory(h){
 function sanitizeOpp(raw){
   const r=(raw&&typeof raw==='object')?raw:{};
   const now=nowIso();
-  const type=TYPES.includes(r.type)?r.type:'New';
+  const rawType=dvClean(r.type),type=(TYPES.find(t=>keyNorm(t)===keyNorm(rawType))||rawType||'New').slice(0,60);
   const mode=MODES.some(m=>m[0]===r.mode)?r.mode:(inferMode(r.mode)||'Rental');
   const stage=STAGES.includes(r.stage)?r.stage:(inferStage(r.stage)||'Lead');
   const rf=(r.f&&typeof r.f==='object')?r.f:{};

@@ -20,11 +20,67 @@ function useLiveCache(){
   S.opps={};S.tasks={};
   for(const id in c.opps){const o=sanitizeOpp(c.opps[id]);if(o&&o.id)S.opps[o.id]=o}
   Object.values(c.tasks||{}).forEach(t=>{const x=sanitizeTask(t);if(x){if(!x.created)x.created=nowIso();S.tasks[x.id]=x}});
-  CONN.identity=c.identity||CONN.identity;CONN.lastSync=c.lastSync||'';CONN.warnings=Array.isArray(c.warnings)?c.warnings:[];CONN.scopeAll=c.scopeAll!==false;
+  CONN.identity=c.identity||CONN.identity;CONN.lastSync=c.lastSync||'';CONN.warnings=Array.isArray(c.warnings)?c.warnings:[];CONN.scopeAll=c.scopeAll!==false;CONN.allOpps=null;CONN.reps=[];CONN.repOpts='';CONN.testRep='';
   if(!CONN.account&&c.account)CONN.account=c.account;
   if(CONN.identity){U.role=CONN.identity.role||'Rep';U.me=CONN.identity.name||U.me}
   mode='live';CONN.stale=true;CONN.status='stale';
   return true;
+}
+/* Temporary test scope: keep every derived row and let the user show any rep from the log. */
+function repLabelOf(o){return dvClean((o&&o.f&&o.f.repName)||(o&&o.owner)||'')||'Unassigned'}
+function repKeyOf(o){return keyNorm((o&&o.f&&o.f.repName)||(o&&o.owner)||'')||'~unassigned'}
+function repDefaultLabel(){return (CONN.identity&&CONN.identity.role==='Manager')?'All reps':'My rows'}
+function repScopeInfo(){
+  const all=CONN.allOpps||[],id=CONN.identity||{};
+  if(CONN.testRep){
+    const hit=(CONN.reps||[]).find(r=>r.key===CONN.testRep);
+    if(hit){const list=all.filter(o=>repKeyOf(o)===CONN.testRep);return {list:list,scopeAll:false,test:hit.name}}
+    CONN.testRep='';
+  }
+  if(CONN.repScoped&&id.role!=='Manager'){
+    const names=[id.repName,id.name].map(keyNorm).filter(Boolean);
+    const mine=all.filter(o=>names.indexOf(repKeyOf(o))>=0);
+    if(mine.length)return {list:mine,scopeAll:false};
+    if(id.found)return {list:[],scopeAll:false,warn:'No beverage log rows are assigned to '+id.name+'.'};
+    return {list:all,scopeAll:true,warn:'Your account ('+id.name+') was not found in cr714_employeeinformation1, so all beverage log rows are shown as a Rep.'};
+  }
+  return {list:all,scopeAll:true};
+}
+function pickList(list){
+  S.opps={};S.tasks={};
+  list.forEach(o=>{
+    if(Array.isArray(o._ptasks))absorbOppTasks({id:o.id,_ptasks:o._ptasks});
+    const c=Object.assign({},o);delete c._ptasks;S.opps[c.id]=c;
+  });
+}
+function applyRepScope(){
+  const sc=repScopeInfo();
+  CONN.scopeAll=sc.scopeAll;
+  CONN.warnings=(CONN.warnings||[]).filter(w=>w.key!=='scope');
+  if(sc.warn)CONN.warnings.push({key:'scope',text:sc.warn});
+  pickList(sc.list);
+}
+function buildRepOptions(){
+  const m=new Map();
+  (CONN.allOpps||[]).forEach(o=>{
+    const key=repKeyOf(o);let e=m.get(key);
+    if(!e){e={key:key,name:repLabelOf(o),count:0};m.set(key,e)}
+    e.count++;
+  });
+  CONN.reps=Array.from(m.values()).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));
+  CONN.repOpts=CONN.reps.map(r=>`<option value="${esc(r.key)}"${r.key===CONN.testRep?' selected':''}>${esc(r.name)} (${r.count})</option>`).join('');
+}
+function repOptsHtml(){return `<option value="">${esc(repDefaultLabel())}</option>`+(CONN.repOpts||'')}
+function setRepFilter(key){
+  const k=key||'';
+  CONN.testRep=(k&&(CONN.reps||[]).some(r=>r.key===k))?k:'';
+  applyRepScope();
+  U.d.oppId=null;U.m.oppId=null;
+  saveLiveCache();render();
+}
+function scopeSummaryText(){
+  if(CONN.testRep){const r=(CONN.reps||[]).find(x=>x.key===CONN.testRep);return 'Temporary rep filter: showing rows for '+(r?r.name:CONN.testRep)+'.'}
+  return CONN.scopeAll?'Showing all beverage log rows.':'Showing only rows assigned to you.';
 }
 async function connectDataverse(interactive){
   if(CONN.busy)return;
@@ -64,17 +120,11 @@ async function connectDataverse(interactive){
     const all=shape==='log'?groupsFromLogRows(log):log.rows.map(r=>dealFromRow(r,log));
     if(CONN.unknownStages.size)warnings.push({key:'stage',text:'Stage labels not recognised were mapped to Lead: '+Array.from(CONN.unknownStages).join(', ')+'.'});
     if(CONN.unknownModes.size)warnings.push({key:'mode',text:'Agreement labels not recognised were mapped to Rental: '+Array.from(CONN.unknownModes).join(', ')+'.'});
-    const hasRep=!!(log.map&&log.map.repName);
-    const pick=list=>{S.opps={};S.tasks={};list.forEach(o=>{absorbOppTasks(o);S.opps[o.id]=o})};
-    let scopeAll=true;
-    if(hasRep&&identity.role!=='Manager'){
-      const names=[identity.repName,identity.name].map(keyNorm).filter(Boolean);
-      const mine=all.filter(o=>names.indexOf(keyNorm(o.f.repName||o.owner))>=0);
-      if(mine.length){scopeAll=false;pick(mine)}
-      else if(identity.found){scopeAll=false;pick([]);CONN.warnings.push({key:'scope',text:'No beverage log rows are assigned to '+identity.name+'.'})}
-      else{pick(all);CONN.warnings.push({key:'scope',text:'Your account ('+identity.name+') was not found in cr714_employeeinformation1, so all beverage log rows are shown as a Rep.'})}
-    }else pick(all);
-    CONN.scopeAll=scopeAll;
+    CONN.allOpps=all;
+    CONN.repScoped=!!(log.map&&log.map.repName);
+    buildRepOptions();
+    if(CONN.testRep&&!CONN.reps.some(r=>r.key===CONN.testRep))CONN.testRep='';
+    applyRepScope();
     mergePendingLocal(prevOpps,prevTasks);
     CONN.capabilities.shape=shape;
     if(shape==='deal'&&!log.payloadCol)CONN.warnings.push({key:'payload',text:'No app payload column was found in cr714_beveragelog. Rich deal data stays in this browser as an overlay; mapped native columns still save to Dataverse.'});
@@ -135,7 +185,7 @@ async function signOutLive(){
     }else if(CONN.msal){try{CONN.msal.clearCache&&CONN.msal.clearCache()}catch(_){}}
   }catch(e){}
   try{localStorage.removeItem(LIVE_CACHE);localStorage.removeItem(OUTBOX_KEY);localStorage.removeItem(OVERLAY_KEY)}catch(e){}
-  CONN.token=null;CONN.account=null;CONN.identity=null;CONN.stale=false;CONN.outbox=[];CONN.overlay={};CONN.warnings=[];CONN.employees=[];CONN.tables={};CONN.capabilities={};CONN.lastSync=null;CONN.unknownStages.clear();CONN.unknownModes.clear();
+  CONN.token=null;CONN.account=null;CONN.identity=null;CONN.stale=false;CONN.outbox=[];CONN.overlay={};CONN.warnings=[];CONN.employees=[];CONN.tables={};CONN.capabilities={};CONN.lastSync=null;CONN.unknownStages.clear();CONN.unknownModes.clear();CONN.allOpps=null;CONN.reps=[];CONN.repOpts='';CONN.testRep='';CONN.repScoped=false;
   mode='out';CONN.status='signed-out';CONN.busy=false;U.role='Rep';U.me='';
   S.opps={};S.tasks={};render();toast('Signed out of Dataverse.');
 }
@@ -274,7 +324,7 @@ function connectionModal(){
   const id=CONN.identity||{},tabs=CONN.tables||{};
   const when=CONN.lastSync?new Date(CONN.lastSync).toLocaleString():'not yet';
   const ob=CONN.outbox||[];
-  return modal(`<h2>Data connection</h2><p class="sub">Signed in as <b>${esc(id.name||'')}</b>${id.email?' ('+esc(id.email)+')':''}. Role: <b>${esc(id.role||'Rep')}</b>${id.found?'':' (not found in the employee table)'}. ${CONN.scopeAll?'Showing all beverage log rows.':'Showing only rows assigned to you.'}</p>
+  return modal(`<h2>Data connection</h2><p class="sub">Signed in as <b>${esc(id.name||'')}</b>${id.email?' ('+esc(id.email)+')':''}. Role: <b>${esc(id.role||'Rep')}</b>${id.found?'':' (not found in the employee table)'}. ${esc(scopeSummaryText())}</p>
   <div class="sec">Tables</div>${tableRow(tabs.log)}${tableRow(tabs.roster)}${tableRow(tabs.sync)}
   <p class="note" style="margin:8px 0 0">Last synced: ${esc(when)}. Save ${tabs.log&&tabs.log.payloadCol?'mapped for <code>'+esc(tabs.log.payloadCol)+'</code>':'without a payload column'}.</p>
   ${ob.length?`<div class="sec">Pending saves (${ob.length})</div>${ob.map(e=>`<div class="kv"><span>${esc(e.label)}<small style="display:block;color:var(--mute)">tried ${e.attempts||1} time${(e.attempts||1)===1?'':'s'}: ${esc(e.lastError||'')}</small></span></div>`).join('')}`:''}

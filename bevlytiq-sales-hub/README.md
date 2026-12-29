@@ -4,14 +4,14 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 
 ## Files
 
-- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 188,537 bytes, sha256 `bf795ebf10d0801610a5689983b6726fc495332eb46183db74549ca1e1689662`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata and row-id fixes 2026-12-29)
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 192,752 bytes, sha256 `93ce1969ce1fe75a0af099316e348fe24e8d9457fb8e598700f82ee7a0be7d87`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata, row-id, real column mapping and temporary rep filter 2026-12-29)
 - `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
 - `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
 - `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
 - `bevlytiq-sales-hub/tools/make_fixture.py` — rebuilds the fake fixtures
 - `bevlytiq-sales-hub/tools/guide.json` — tour spec for the guide deck and video
 - `bevlytiq-sales-hub/mock-data.json`, `mock-data-logmode.json` — fake test data (deal mode and log mode)
-- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (32 tests) with fake MSAL and fake Dataverse
+- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (35 tests) with fake MSAL and fake Dataverse
 - Guide outputs: `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides), `guide/bevlytiq/preview.html`, `guide/bevlytiq/demo.webm`, `guide/bevlytiq/steps.json`, `guide/bevlytiq/sections.json`
 - Reports: `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `RELEASE.md`, `security-report.md`, `threat-model.md`, `static-analysis.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`, `fresh-eyes-report.md`, `power-user-report.md`, `chaos-report.md`, `mobile-report.md`, `PLAN.md`
 - Round table: `test-results/bevlytiq-sales-hub/roundtable/` (`app.json`, `live-log.jsonl`, before/after screenshots)
@@ -47,6 +47,13 @@ Checked in live-stub mode (fake MSAL session; Dataverse Web API answered with th
 - Fix: `dvAttributesFor` reads base attributes with valid fields, then reads `MaxLength` from the String and Memo casts and `OptionSet` from the Picklist cast and merges them by logical name. Row deal IDs use the full normalized GUID (`rowOppId`), and `nextOppId` only scans `OPP-26-<n>` IDs. A data-URI favicon removes the 404.
 - After the fix, with the real account: 15 data GETs and 12 metadata GETs, all HTTP 200; 0 HTTP errors, 0 console errors, 0 failed requests; `Dataverse live`, 2 deals for Matt Bleakley. Playwright suite: 32 passed (includes tests for the metadata casts and the shared-suffix GUIDs).
 
+## Real column mapping and temporary rep filter (2026-12-29)
+
+- `cr714_beveragelog` has real request columns but no app payload column. Mapped into deal fields (read from the row when the generic candidate column does not exist): `cr714_name` -> contact name, `cr714_contactphonenumber` -> phone (`tele`), `cr714_fulldetaileddescriptionofissue` (fallback `cr714_etarequestnotes`) -> notes, `cr714_agreementstatus` -> agreement mode (`Rental` -> Rental, `Own` -> Sale), `cr714_typeofrequests` -> deal type (`Service`, `Cancellation`, `ETA`, ...).
+- The deal `type` is no longer limited to the three app labels; real request labels load, show on the deal header and cards, and appear in the Pipeline "Deal type" filter.
+- Temporary test filter for reps: the top bar (desktop) and the area under the header (mobile) have a **Test rep** dropdown with **My rows** (Rep) or **All reps** (Manager) plus every rep in the log with a row count. Pick a rep to show only that rep's rows. A banner shows the active test filter and resets it; the filter is in memory only and resets on reload. The Data connection dialog shows the active scope.
+- Live check with the real account (read-only, copied Chrome session, local fixed file at the published origin): `Dataverse live`, 27 Dataverse responses (all GET), 0 HTTP errors, 0 console errors, 0 failed requests. Default view: 2 deals for Matt Bleakley with real contact, phone, notes, type (`Service`) and agreement (`Rental`); the Test rep dropdown had 1,622 rep options and showed 40 deals for George Rebisz with Service/ETA types and Rental/Sale agreements; reset returned to the 2 own rows. Playwright suite: 35 passed (3 new tests for the real-column mapping, the rep filter and the manager default).
+
 ## Look changes approved in round 4 (2026-12-27)
 The user approved T5-T7 from `FIX-ORDER.md`:
 - The phone pill shows the visible connection status label in every state.
@@ -68,7 +75,7 @@ The signed-out view is therefore not pixel-identical to the supplied HTML for th
 | Source | What the app does |
 |---|---|
 | `cr714_beveragelog` | Loads all rows. Detects deal rows (payload JSON) or activity-log rows grouped by account. Writes edits with PATCH; new deals with POST. |
-| `cr714_employeeinformation1` | Resolves the signed-in user's role (manager/director/supervisor flags, title, or reporting lines). Reps see their own rows; managers see all rows. |
+| `cr714_employeeinformation1` | Resolves the signed-in user's role (manager/director/supervisor flags, title, or reporting lines). Reps see their own rows; managers see all rows. The temporary Test rep dropdown can show any rep from the log for testing. |
 | `cr714_employeetable_crm_sync` | Loads the CRM sync roster and shows row count and status in the Data connection dialog. Display only: it does not set role or data scope. |
 
 The real schema of `cr714_beveragelog` is not in this repo, so the engine asks Dataverse for entity metadata at run time: entity set name, writable attributes, option set labels to codes, max lengths, and a payload column (for example `cr714_payload`). It stores the full app deal object as JSON there and also fills mapped native columns. If no payload column exists, mapped native columns still save and other fields stay in a browser overlay. If metadata access is denied, candidate entity set names are tried and only the payload column is written.
