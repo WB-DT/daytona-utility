@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.52`.
+- Core script query: `performance-review-core.v524.js?v=525.53`.
 
 ## Sign-in and data
 
@@ -77,7 +77,7 @@ The exported `.docx` uses the same rating pills as the preview. This includes th
 
 The Word file keeps the review in one portrait flow, then gives each Dataverse reporting table its own landscape page:
 
-- The portrait review pages hold the overview, the **Performance scorecard** KPI table with shaded rating pills that match the Page 3 preview colors, and the **Coaching, commitments and sign-off** table with the Overall and Attendance rating boxes, statement and signature table.
+- Page 1 holds the overview, the **Performance scorecard** KPI table with shaded rating pills that match the Page 3 preview colors, the **Coaching, commitments and sign-off** table with the Overall and Attendance rating boxes, the statement and the signature table. Spacing and cell padding are tightened so the signature table stays on page 1 while text sizes stay the same.
 - Each Dataverse reporting table starts on its own landscape page: the Login / Logout Report table and the Avaya Phone Activity Report table.
 
 The header has a **Help** button. Help explains Auth, Metrics, Archive, Saved in this browser, Dataverse, EE/ME/BE and the three steps in plain words. The portal also follows the system reduced-motion setting and removes transitions and animations.
