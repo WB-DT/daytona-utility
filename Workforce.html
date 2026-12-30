@@ -1457,10 +1457,11 @@ function recalculateAfterDedupe() {
     if (r.wfNotes) r.wfNotes = stripGroupWithTag(r.wfNotes);
   });
 
-  // 2. Auto-miss past-due scheduled make-up shifts
+  // 2. Keep OSS off individual make-up shifts and auto-miss past-due scheduled shifts
   (S.makeups || []).forEach(m => {
+    m.oss = false;
     if (m.status === "Scheduled" || m.status === "Pending") {
-      const targetDate = m.activeSegment ? m.activeSegment.date : m.dueDate;
+      const targetDate = m.activeSegment ? m.activeSegment.date : m.dateMissed;
       if (targetDate < tdy) m.status = "Missed";
     }
   });
@@ -2111,7 +2112,7 @@ const cancelledDvIds = new Set(
                   hoursOwed: seg.hours,
                   dueDate: addDays(missedDate, 7),
                   status: isCancelled ? "Cancelled" : (seg.status || "Scheduled"),
-                  oss: true,
+                  oss: false,
                   completedDate: seg.status === "Completed" ? (r.cr714_completed ? isoDate(new Date(r.createdon)) : "") : "",
                   scheduleSegments,
                   segIndex: sIdx,
@@ -2132,7 +2133,7 @@ const cancelledDvIds = new Set(
               hoursOwed: Math.round((muHours) * 100) / 100,
               dueDate: addDays(missedDate, 7),
               status: isCancelled ? "Cancelled" : (r.cr714_makeupdisposition || (r.cr714_completed ? "Completed" : "Scheduled")),
-              oss: true,
+              oss: false,
               completedDate: r.cr714_completed ? isoDate(new Date(r.createdon)) : "",
               scheduleSegments: [],
               activeSegment: null,
@@ -3444,29 +3445,16 @@ function ossUsed(empId, fromDate, toDate){
   const [defaultFrom, defaultTo] = range();
   const from = fromDate || defaultFrom;
   const to = toDate || defaultTo;
-  
-  // 1. Make-Up Shifts: Count ONLY if the OSS box is checked, ignoring Cancelled. 
-  const validMus = (S.makeups || []).filter(m => {
-    if (m.empId !== empId || !m.oss || m.status === "Cancelled") return false;
-    const targetDate = m.activeSegment ? m.activeSegment.date : m.dateMissed;
-    return targetDate >= from && targetDate <= to;
-  });
-  
-  // Group by the parent ID so 1 request with 4 shifts = exactly 1 OSS
-  const uniqueMuParents = new Set(validMus.map(m => m.parentMid || m.dvId || m.mid));
-  
-  // 2. Standard Requests: Count if OSS checkbox is checked (e.g., a Call Out).
-  // We strictly EXCLUDE Make-Up Time here so we don't double count!
-  const validRecs = (S.records || []).filter(r => {
-    if (r.empId !== empId || r.cancelled || r.date < from || r.date > to) return false;
-    if (r.oss && canonicalRecordType(r) !== "Make up Time") return true;
-    return false;
-  });
-  
-  // Group by parent ID so multi-day standard requests = exactly 1 OSS
-  const uniqueRecParents = new Set(validRecs.map(r => r.dvId || r.requestId || (r.rid ? r.rid.split('-')[0] : Math.random())));
-  
-  return uniqueMuParents.size + uniqueRecParents.size;
+
+  // Count OSS strictly on request submissions (including Make up Time), never on individual make-up shifts.
+  const validRecs = (S.records || []).filter(r =>
+    r.empId === empId && !r.cancelled && r.oss && r.date >= from && r.date <= to
+  );
+
+  // Group by request family so each submission counts as 1 OSS even across multiple days
+  const uniqueRecParents = new Set(validRecs.map(r => calendarRequestFamilyKey(r) || r.rid));
+
+  return uniqueRecParents.size;
 }
 
 function metrics(){
@@ -4046,7 +4034,6 @@ function muRow(m){
           <span class="row" style="gap: 4px;">
             <span class="badge ${stCls}">${esc(segStatus)}</span>
             ${overdue?`<span class="badge bad">overdue</span>`:""}
-            ${m.oss?`<span class="badge">OSS</span>`:""}
           </span>
         </div>
         ${multMsg}
@@ -5665,7 +5652,7 @@ function makeupModal(mid, fromRec) {
         hoursOwed: fromRec ? (8 - (fromRec.hours || 0) || fromRec.hours || 4) : 4,
         dueDate: addDays(today(), 14),
         status: "Scheduled",
-        oss: true,
+        oss: false,
         notes: "",
         scheduleSegments: []
       };
@@ -5710,9 +5697,8 @@ function makeupModal(mid, fromRec) {
       </div>
     </div>
     <div class="mrow" style="margin-top:10px;">
-      <div><label>Counts as OSS</label>
-        <select id="uOss"><option value="1" ${m.oss ? "selected" : ""}>Yes — use an OSS</option><option value="0" ${m.oss ? "" : "selected"}>No</option></select>
-        <div class="small muted" id="uOssNote">This employee has used ${used}/${OSS_LIMIT} OSS in the selected period.</div>
+      <div><label>OSS Status</label>
+        <div class="small muted" id="uOssNote" style="padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--soft);">Tracked on the Make-Up Time submission (not individual shifts).<br><b>${parentRecord?.oss ? "Marked as OSS" : "Not marked as OSS"}</b> · ${used}/${OSS_LIMIT} OSS used in selected period.</div>
       </div>
       <div><label>Occurrences (Updates original request)</label>
         <div class="row" style="gap:4px">
@@ -5814,7 +5800,6 @@ function makeupModal(mid, fromRec) {
   $("#uOccPlus").onclick = (e) => { e.preventDefault(); const inp = $("#uOcc"); inp.value = Math.max(0, parseInt(inp.value || 0, 10) + 1); };
 
   $("#uSave").onclick = () => {
-    const oss = $("#uOss").value === "1";
     const empId = $("#uEmp").value;
     const newStatus = $("#uStatus").value;
     const occurrence = parseInt($("#uOcc").value, 10) || 0;
@@ -5846,7 +5831,7 @@ function makeupModal(mid, fromRec) {
       makeUpString = familyState.segments.map(s => `${s.displayDate} - ${s.start} - ${s.end} - ${s.duration} - [${s.status || "Scheduled"}]`).join(", ");
 
       familyState.family.forEach(sibling => {
-        sibling.oss = oss;
+        sibling.oss = false;
         sibling.notes = repNotes;
       });
     }
@@ -5980,7 +5965,7 @@ function empModal(id){
     ${selectedOccurrenceRows.length?`<div class="card mb"><h3>Selected-range occurrence groups</h3><div class="tbl-wrap occurrence-table-wrap"><table class="occurrence-table"><thead><tr><th>Date group</th><th>Type</th><th>Occurrence</th><th>Source</th><th>90-day total</th><th>Level</th><th>Notes</th><th></th></tr></thead><tbody>${selectedOccurrenceRows.map(r=>renderOccurrenceOverviewRow(r,id,f,t)).join("")}</tbody></table></div></div>`:`<div class="small muted mb">No occurrence groups in this selected period.</div>`}
     ${rs.length?`<div class="card"><h3>All filtered request rows</h3><div class="tbl-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Type / Time</th><th>Notes</th></tr></thead><tbody>${renderRecordTableRows(rs)}</tbody></table></div></div>`:`<div class="small muted">No request rows in this selected period.</div>`}
     <h3 style="font-size:13px" class="mt">Make-up agreements (${mus.length})</h3>
-    ${mus.length?`<div class="tbl-wrap"><table><tbody>${mus.map(m=>`<tr><td>${fmt(m.dateMissed)}${m.scheduleSegments?.length?`<div class="small muted">${m.scheduleSegments.length} scheduled session${m.scheduleSegments.length===1?"":"s"}</div>`:""}</td><td>${m.hoursOwed}h</td><td><span class="badge ${{Pending:"warn",Approved:"",Completed:"ok",Missed:"bad"}[m.status]}">${esc(m.status)}</span></td><td>${m.oss?"OSS":""}</td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">None.</div>`}
+    ${mus.length?`<div class="tbl-wrap"><table><tbody>${mus.map(m=>`<tr><td>${fmt(m.dateMissed)}${m.scheduleSegments?.length?`<div class="small muted">${m.scheduleSegments.length} scheduled session${m.scheduleSegments.length===1?"":"s"}</div>`:""}</td><td>${m.hoursOwed}h</td><td><span class="badge ${{Pending:"warn",Approved:"",Completed:"ok",Missed:"bad"}[m.status]}">${esc(m.status)}</span></td></tr>`).join("")}</tbody></table></div>`:`<div class="small muted">None.</div>`}
     <div class="mfoot"><button class="btn ghost" id="eMu">+ Make-up agreement</button><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
   $("#eMu").onclick=()=>makeupModal(null,{empId:id,date:today(),hours:0});
   $("#eMu").onclick=()=>makeupModal(null,{empId:id,date:today(),hours:0});
