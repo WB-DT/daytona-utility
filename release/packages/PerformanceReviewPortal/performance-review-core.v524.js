@@ -11862,10 +11862,12 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var PAGE_W = 12240;
   var PAGE_H = 15840;
-  var PORTRAIT_MARGIN = 720;
+  var PORTRAIT_MARGIN = 320;
+  var PORTRAIT_MARGIN_X = 504;
+  var PORTRAIT_MARGIN_BOTTOM = 480;
   var LAND_MARGIN_X = 504;
   var LAND_MARGIN_Y = 576;
-  var PORTRAIT_W = PAGE_W - PORTRAIT_MARGIN * 2;
+  var PORTRAIT_W = PAGE_W - PORTRAIT_MARGIN_X * 2;
   var LANDSCAPE_W = PAGE_H - LAND_MARGIN_X * 2;
 
   function api() {
@@ -11931,7 +11933,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     return new x.TextRun(run);
   }
   function gap(x, size) {
-    return new x.Paragraph({ spacing: { before: 0, after: 0, line: 100 }, children: [new x.TextRun({ text: '', size: Math.max(2, (size || 6) / 2) })] });
+    return new x.Paragraph({ spacing: { before: 0, after: 0, line: Math.max(20, (size || 2) * 20), lineRule: 'exact' }, children: [new x.TextRun({ text: '', size: 2 })] });
   }
   function ratingRun(x, code, size) {
     if (!code) return t(x, '—', { bold: true, size: size || 16, color: C.unrated });
@@ -11981,26 +11983,26 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     return table(x, [row(x, [
       cell(x, [
         p(x, [t(x, leftTitle, { bold: true, size: 16, color: C.gold, spacing: 36 })]),
-        p(x, [t(x, leftSub, { size: 15, color: C.muted })], { before: 30 })
-      ], { width: half, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 70, left: 0, right: 140 } }),
+        p(x, [t(x, leftSub, { size: 15, color: C.muted })], { before: 0 })
+      ], { width: half, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 16, left: 0, right: 140 } }),
       cell(x, [
         p(x, [t(x, rightStrong, { bold: true, size: 16, color: C.navy, spacing: 16 })], { align: 'right' }),
-        p(x, [t(x, rightSub, { size: 15, color: C.muted, spacing: 12 })], { before: 30, align: 'right' })
-      ], { width: wide, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 70, left: 140, right: 0 } })
+        p(x, [t(x, rightSub, { size: 15, color: C.muted, spacing: 12 })], { before: 0, align: 'right' })
+      ], { width: wide, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 16, left: 140, right: 0 } })
     ])], [half, wide]);
   }
   function sheetTitle(x, value) {
-    return p(x, [t(x, value, { bold: true, size: 32, color: C.navy, font: 'Georgia' })], { before: 50, after: 10, keepNext: true });
+    return p(x, [t(x, value, { bold: true, size: 32, color: C.navy, font: 'Georgia' })], { before: 0, after: 0, keepNext: true });
   }
   function deck(x, value) {
-    return p(x, [t(x, value, { size: 16, color: C.muted })], { after: 85 });
+    return p(x, [t(x, value, { size: 16, color: C.muted })], { after: 14 });
   }
   function sectionHead(x, title, note, width) {
     var half = Math.floor(width / 2), wide = width - half;
     var lineBottom = { top: nil(), left: nil(), right: nil(), bottom: border(C.navy, 12) };
     return table(x, [row(x, [
-      cell(x, [p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })])], { width: half, borders: lineBottom, margins: { top: 0, bottom: 28, left: 0, right: 140 } }),
-      cell(x, [p(x, [t(x, note, { size: 14, color: C.muted })], { align: 'right' })], { width: wide, borders: lineBottom, margins: { top: 0, bottom: 28, left: 140, right: 0 } })
+      cell(x, [p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })])], { width: half, borders: lineBottom, margins: { top: 0, bottom: 6, left: 0, right: 140 } }),
+      cell(x, [p(x, [t(x, note, { size: 14, color: C.muted })], { align: 'right' })], { width: wide, borders: lineBottom, margins: { top: 0, bottom: 6, left: 140, right: 0 } })
     ])], [half, wide]);
   }
   function band(x, width) {
@@ -12009,7 +12011,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         t(x, '01', { bold: true, size: 15, color: 'F0D9A6', spacing: 16 }),
         t(x, '  SUBJECT / DRIVING FACTOR: PRODUCTIVITY AND QUALITY PERFORMANCE OVERVIEW', { bold: true, size: 15, color: C.white, spacing: 12 })
       ])
-    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 45, bottom: 45, left: 110, right: 110 } })])], [width]);
+    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 20, bottom: 20, left: 110, right: 110 } })])], [width]);
   }
   function expectBox(x, width) {
     return table(x, [row(x, [cell(x, [
@@ -12017,7 +12019,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         t(x, 'Summary of expectations.', { bold: true, size: 16, color: C.navy }),
         t(x, ' This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.', { size: 16, color: C.soft })
       ])
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), margins: { top: 40, bottom: 40, left: 110, right: 110 } })])], [width]);
+    ], { width: width, fill: C.pale, borders: box(C.line, 4), margins: { top: 20, bottom: 20, left: 110, right: 110 } })])], [width]);
   }
   function identityTable(x, data, width) {
     var widths = [Math.round(width * 0.15), Math.round(width * 0.35), Math.round(width * 0.15), 0];
@@ -12031,10 +12033,10 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     ];
     var rows = pairs.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 29, bottom: 29, left: 90, right: 70 } }),
-        cell(x, [p(x, [t(x, dash(pair[1]), { bold: true, size: 17, color: C.deep })])], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 29, bottom: 29, left: 100, right: 80 } }),
-        cell(x, [p(x, [t(x, upper(pair[2]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 29, bottom: 29, left: 90, right: 70 } }),
-        cell(x, [p(x, [t(x, dash(pair[3]), { bold: true, size: 17, color: C.deep })])], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 29, bottom: 29, left: 100, right: 80 } })
+        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 90, right: 70 } }),
+        cell(x, [p(x, [t(x, dash(pair[1]), { bold: true, size: 17, color: C.deep })])], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 100, right: 80 } }),
+        cell(x, [p(x, [t(x, upper(pair[2]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 90, right: 70 } }),
+        cell(x, [p(x, [t(x, dash(pair[3]), { bold: true, size: 17, color: C.deep })])], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 100, right: 80 } })
       ]);
     });
     return table(x, rows, widths);
@@ -12062,19 +12064,19 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var widths = [labelW].concat(kpiW);
     var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 15, color: C.white })], { line: 230 })], {
       width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-      margins: { top: 55, bottom: 55, left: 70, right: 70 }
+      margins: { top: 10, bottom: 10, left: 70, right: 70 }
     })];
     rows.forEach(function (item, i) {
       headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 13, color: C.white })], { line: 220 })], {
         width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-        margins: { top: 46, bottom: 46, left: 45, right: 45 }
+        margins: { top: 10, bottom: 10, left: 45, right: 45 }
       }));
     });
     function periodRow(title, label, which) {
       var cells = [cell(x, [
-        p(x, [t(x, upper(title), { bold: true, size: 13, color: C.periodLabel, spacing: 10 })], { after: 20 }),
+        p(x, [t(x, upper(title), { bold: true, size: 13, color: C.periodLabel, spacing: 10 })], { after: 8 }),
         p(x, [t(x, label, { bold: true, size: 18, color: C.navy, font: 'Georgia' })])
-      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 52, bottom: 52, left: 70, right: 70 } })];
+      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 70, right: 70 } })];
       rows.forEach(function (item, i) {
         var value = which === 'previous' ? item.previous : item.current;
         var rating = which === 'previous' ? item.previousRating : item.currentRating;
@@ -12082,9 +12084,9 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
         var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
         cells.push(cell(x, [
-          p(x, [t(x, dash(value), { bold: true, size: 19, color: C.metric })], { after: 20 }),
+          p(x, [t(x, dash(value), { bold: true, size: 19, color: C.metric })], { after: 8 }),
           p(x, [t(x, arrow, { bold: true, size: 15, color: arrowColor }), t(x, ' ', { size: 12 }), ratingRun(x, rating, 18)], { line: 200 })
-        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 52, bottom: 52, left: 55, right: 55 } }));
+        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 55, right: 55 } }));
       });
       return row(x, cells);
     }
@@ -12096,7 +12098,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       t(x, '   ', { size: 15, color: C.label }), ratingRun(x, 'ME', 16), t(x, ' Meets expectations', { size: 15, color: C.label }),
       t(x, '   ', { size: 15, color: C.label }), ratingRun(x, 'BE', 16), t(x, ' Below expectations', { size: 15, color: C.label }),
       t(x, '   Trend: ↑ improving · → steady · ↓ needs attention', { size: 15, color: C.label })
-    ], { before: 34, after: 10 });
+    ], { before: 4, after: 0 });
   }
   function summaryStrip(x, counts, width) {
     var widths = splitWidths(width, 3);
@@ -12104,8 +12106,8 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var cells = labels.map(function (pair, i) {
       return cell(x, [
         p(x, [t(x, String(counts[pair[0]] || 0), { bold: true, size: 30, color: C.navy })], { line: 230 }),
-        p(x, [t(x, upper(pair[1]), { bold: true, size: 14, color: C.label, spacing: 12 })], { before: 12 })
-      ], { width: widths[i], fill: C.pale, borders: box(C.line, 4), margins: { top: 48, bottom: 48, left: 110, right: 110 } });
+        p(x, [t(x, upper(pair[1]), { bold: true, size: 14, color: C.label, spacing: 12 })], { before: 4 })
+      ], { width: widths[i], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 110, right: 110 } });
     });
     return table(x, [row(x, cells)], widths);
   }
@@ -12116,11 +12118,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function qualCardCell(x, item, width) {
     var lines = qualLines(item.value);
-    var children = [p(x, [t(x, upper(item.title), { bold: true, size: 16, color: C.navy, spacing: 14 })], { after: 30 })];
+    var children = [p(x, [t(x, upper(item.title), { bold: true, size: 16, color: C.navy, spacing: 14 })], { after: 8 })];
     if (!lines.length) children.push(p(x, [t(x, '—', { size: 18, color: C.unrated })]));
-    else lines.forEach(function (line) { children.push(p(x, [t(x, '• ' + line, { size: 18, color: C.soft })], { after: 26, line: 235 })); });
+    else lines.forEach(function (line) { children.push(p(x, [t(x, '• ' + line, { size: 18, color: C.soft })], { after: 4, line: 200 })); });
     return cell(x, children, {
-      width: width, vAlign: 'top', margins: { top: 45, bottom: 45, left: 130, right: 130 },
+      width: width, vAlign: 'top', margins: { top: 10, bottom: 10, left: 130, right: 130 },
       borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.gold, 18), right: border(C.line, 4) }
     });
   }
@@ -12137,18 +12139,18 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     else runs.push(t(x, '—', { bold: true, size: 22, color: C.unrated }));
     runs.push(t(x, '  ' + (code ? RATING_SENTENCE[code] : 'Not rated'), { bold: true, size: 22, color: C.navy, font: 'Georgia' }));
     return cell(x, [
-      p(x, [t(x, upper(label), { bold: true, size: 15, color: C.label, spacing: 14 })], { after: 30 }),
+      p(x, [t(x, upper(label), { bold: true, size: 15, color: C.label, spacing: 14 })], { after: 8 }),
       p(x, runs, { line: 240 })
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 46, bottom: 46, left: 120, right: 120 } });
+    ], { width: width, fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 120, right: 120 } });
   }
   function statement(x, width) {
     return table(x, [row(x, [cell(x, [
       p(x, [
         t(x, 'Statement of understanding.', { bold: true, size: 18, color: C.navy }),
         t(x, ' I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.', { size: 18, color: C.soft })
-      ], { line: 230 })
+      ], { line: 205 })
     ], {
-      width: width, fill: C.white, margins: { top: 30, bottom: 30, left: 110, right: 110 },
+      width: width, fill: C.white, margins: { top: 8, bottom: 8, left: 110, right: 110 },
       borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.navy, 18), right: border(C.line, 4) }
     })])], [width]);
   }
@@ -12158,11 +12160,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var labels = [['Employee signature', 'Date'], ['Manager signature', 'Date'], ['Witness signature', 'Date']];
     var rows = labels.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), margins: { top: 26, bottom: 26, left: 90, right: 80 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 26, bottom: 26, left: 90, right: 80 } }),
-        cell(x, [p(x, [t(x, upper(pair[1]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), margins: { top: 26, bottom: 26, left: 80, right: 70 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 26, bottom: 26, left: 80, right: 70 } })
-      ], { height: 380 });
+        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 90, right: 80 } }),
+        cell(x, [p(x, [t(x, ' ')])], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 90, right: 80 } }),
+        cell(x, [p(x, [t(x, upper(pair[1]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 80, right: 70 } }),
+        cell(x, [p(x, [t(x, ' ')])], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 80, right: 70 } })
+      ], { height: 240 });
     });
     return table(x, rows, widths);
   }
@@ -12198,7 +12200,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
           new x.TextRun({ children: ['Page ', x.PageNumber.CURRENT, ' of ', x.PageNumber.TOTAL_PAGES, ' · Performance review record'], size: 15, color: C.foot, font: 'Segoe UI' })
         ], {
           tabStops: [{ type: x.TabStopType.RIGHT, position: width }],
-          before: 80,
+          before: 40,
           border: { top: { style: 'single', size: 4, color: C.line, space: 4 } }
         })
       ]
@@ -12214,13 +12216,13 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     children.push(gap(x, 1));
     children.push(band(x, width));
     children.push(expectBox(x, width));
-    children.push(gap(x, 2));
+    children.push(gap(x, 1));
     children.push(sectionHead(x, 'Performance scorecard', 'Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.', width));
     children.push(gap(x, 1));
     children.push(scorecardTable(x, data.period, data.rows, width));
     children.push(legend(x));
     children.push(summaryStrip(x, data.counts || {}, width));
-    children.push(gap(x, 4));
+    children.push(gap(x, 1));
     children.push(sectionHead(x, 'Coaching, commitments and sign-off', 'Observed opportunities and the agreed action plan.', width));
     children.push(gap(x, 1));
     var grid = qualGrid(x, data.qualitative || [], width);
@@ -12281,7 +12283,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var portraitProps = {
       page: {
         size: { width: PAGE_W, height: PAGE_H },
-        margin: { top: PORTRAIT_MARGIN, right: PORTRAIT_MARGIN, bottom: PORTRAIT_MARGIN, left: PORTRAIT_MARGIN }
+        margin: { top: PORTRAIT_MARGIN, right: PORTRAIT_MARGIN_X, bottom: PORTRAIT_MARGIN_BOTTOM, left: PORTRAIT_MARGIN_X, header: 180, footer: 140 }
       }
     };
     var landscapeProps = {
