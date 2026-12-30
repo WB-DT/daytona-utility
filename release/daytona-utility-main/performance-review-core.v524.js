@@ -11046,23 +11046,30 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   const toastError = (m) => { try { pushToast(m, true); } catch (_) {} };
   const toastOk = (m) => { try { pushToast(m, false); } catch (_) {} };
 
-  function showKpiError(input, reason) {
+  function kpiErrorBox() {
     let err = document.getElementById('kpi-value-error-v528');
     if (!err) {
-      const table = document.getElementById('page2-sbs-grid');
-      if (table) {
-        err = document.createElement('p');
-        err.id = 'kpi-value-error-v528';
-        err.setAttribute('role', 'alert');
-        err.hidden = true;
-        (table.closest('.sbs-scroll') || table.parentElement).insertAdjacentElement('afterend', err);
-      }
+      err = document.createElement('p');
+      err.id = 'kpi-value-error-v528';
+      err.className = 'kpi-inline-error-v533';
+      err.setAttribute('role', 'alert');
+      err.hidden = true;
     }
+    return err;
+  }
+  function placeKpiError(input, err) {
+    if (err.previousElementSibling !== input) input.insertAdjacentElement('afterend', err);
+  }
+  function showKpiError(input, reason, restored) {
     if (reason) {
+      const err = kpiErrorBox();
       invalidKpiInput = input;
       input.setAttribute('aria-invalid', 'true');
       input.title = reason;
-      if (err) { err.textContent = 'KPI value: ' + reason; err.hidden = false; input.setAttribute('aria-describedby', err.id); }
+      placeKpiError(input, err);
+      err.textContent = 'KPI value: ' + reason + (restored ? ' The value was restored.' : '');
+      err.hidden = false;
+      input.setAttribute('aria-describedby', err.id);
       const enforce = () => {
         if (invalidKpiInput !== input || !input.isConnected) return;
         const box = document.getElementById('kpi-value-error-v528');
@@ -11072,10 +11079,15 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       setTimeout(enforce, 150);
       return;
     }
-    if (invalidKpiInput === input) invalidKpiInput = null;
+    if (invalidKpiInput && invalidKpiInput !== input) return;
+    invalidKpiInput = null;
     input.setAttribute('aria-invalid', 'false');
     input.removeAttribute('title');
-    if (err && /^KPI value:/.test(err.textContent || '')) { err.hidden = true; err.textContent = ''; }
+    const err = document.getElementById('kpi-value-error-v528');
+    if (err) {
+      document.querySelectorAll('[aria-describedby~="kpi-value-error-v528"]').forEach((node) => node.removeAttribute('aria-describedby'));
+      err.remove();
+    }
     if ((input.getAttribute('aria-describedby') || '').includes('kpi-value-error-v528')) input.removeAttribute('aria-describedby');
   }
   window.addEventListener('focusin', (e) => {
@@ -11102,8 +11114,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     input.value = restore;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     delete input.dataset.prRestoring;
-    showKpiError(input, reason);
-    toastError(reason + ' The KPI value was restored.');
+    showKpiError(input, reason, true);
     input.focus({ preventScroll: true });
   }, true);
 
@@ -11749,7 +11760,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var legend = '<div class="prd-legend"><span>' + ratingChip('EE') + ' Exceeds expectations</span><span>' + ratingChip('ME') + ' Meets expectations</span><span>' + ratingChip('BE') + ' Below expectations</span><span>Trend: ↑ improving · → steady · ↓ needs attention</span></div>';
     return '<section class="prd-sheet" id="page3-doc-page-1" aria-label="Review record">' +
       '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Performance review record</div></div><div class="prd-doc-kind"><strong>' + esc(data.typeLabel) + '</strong>' + esc(data.period) + ' · Performance record</div></div>' +
-      '<h1 class="prd-title">' + esc(data.title) + '</h1>' +
+      '<h2 class="prd-title">' + esc(data.title) + '</h2>' +
       '<p class="prd-deck">A concise record of performance, coaching and agreed next steps for ' + esc(data.name) + '.</p>' +
       '<table class="prd-identity"><caption class="prd-sr-only">Employee and review details</caption><tbody>' +
       '<tr><th scope="row">Agent name</th><td>' + esc(data.name) + '</td><th scope="row">Job title</th><td>' + esc(data.jobTitle) + '</td></tr>' +

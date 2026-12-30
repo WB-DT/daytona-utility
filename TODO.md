@@ -100,3 +100,4 @@
 - [x] Fixed MB-02 phone Start Over (moved into Tools menu on phones), MB-01 phone Tools overlap (top-right header band on phones), PW-01 draft resume after reload (single draft auto-resumes), AY-01 main landmark (`<main id="main-app">`).
 - [x] Added 3 Playwright tests (main landmark, draft auto-resume, phone Tools/Start Over) and ran `tests/performance-review-portal.spec.js`: 15 passed (1.4m).
 - [x] Fixed MB-03 phone Saved reviews "Start next month" button height (44 px) with CSS `?v=525.38`; added mobile test check; 15 passed; published.
+- [x] Fixed Low AY-02 (Step 3 one H1, no heading jump) and CH-01 (inline KPI error below edited field, no stacked toasts); core `?v=525.48`; Playwright 15 passed; published.

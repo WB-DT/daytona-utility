@@ -358,6 +358,19 @@ test.describe("Performance Review Portal", () => {
     await expect.poll(() => kpi.getAttribute("aria-invalid"), { timeout: 5000 }).toBe("true");
     expect(await page.locator("#kpi-value-error-v528").isVisible()).toBe(true);
     expect(await page.locator("#kpi-value-error-v528").textContent()).toContain("KPI value:");
+    expect(await page.locator("#kpi-value-error-v528").textContent()).toContain("The value was restored.");
+    const kpiErrorPlace = await page.evaluate(() => {
+      const err = document.getElementById("kpi-value-error-v528");
+      const prev = err?.closest("td")?.querySelector(".sbs-current-value");
+      const restoredToasts = [...document.querySelectorAll("#toast-container .toast, .toast.error")]
+        .filter((t) => /KPI value was restored/i.test(t.textContent || "")).length;
+      return {
+        inEditedCell: Boolean(err && prev && err.closest("td") === prev.closest("td")),
+        nearField: Boolean(err && prev && err.previousElementSibling === prev),
+        restoredToasts,
+      };
+    });
+    expect(kpiErrorPlace).toEqual({ inEditedCell: true, nearField: true, restoredToasts: 0 });
 
     // A negative value is also rejected.
     await kpi.focus();
@@ -859,6 +872,17 @@ test.describe("Performance Review Portal", () => {
       const doc = document.getElementById("page3-actual-review-document");
       return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
     }), { timeout: 8000 }).toBe(1);
+
+    // Step 3 has one H1 and no heading level jump.
+    const headings = await page.evaluate(() => [...document.querySelectorAll("h1,h2,h3,h4,h5,h6")]
+      .filter((h) => h.getClientRects().length && getComputedStyle(h).visibility !== "hidden" && !h.closest("[hidden],[inert]"))
+      .map((h) => ({ level: Number(h.tagName.slice(1)), text: (h.textContent || "").trim().replace(/\s+/g, " ").slice(0, 50) })));
+    expect(headings.filter((h) => h.level === 1)).toHaveLength(1);
+    const skips = [];
+    for (let i = 1; i < headings.length; i += 1) {
+      if (headings[i].level - headings[i - 1].level > 1) skips.push(`${headings[i - 1].text} (H${headings[i - 1].level}) -> ${headings[i].text} (H${headings[i].level})`);
+    }
+    expect(skips).toEqual([]);
 
     // Edit a Page 3 KPI value so print and export must show live data.
     const edited = await page.evaluate(async () => {

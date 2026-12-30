@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.47`.
+- Core script query: `performance-review-core.v524.js?v=525.48`.
 
 ## Sign-in and data
 
@@ -54,7 +54,7 @@ Main parts of Step 2:
 - **Last Month vs Current Review** KPI table. Each row has an editable KPI name, last month value, last month rating, this month value, this month rating and a Remove button. The default rows are Optional KPI 1–3 plus the prior review's KPI rows (Outbound Calls, Average Talk Time, % Call Notes, Call Notes Invoices, Availability per Shift, Working Days / Hours, Auxiliary Accuracy, Average Break, Average Lunch, Average Personal).
 - **Toolbar**: View Document Side-by-Side, Skip to This Month values, Add KPI Manually, Use Monthly Totals / Showing Daily Averages, Reset KPI rows, Export KPI Diagnostic (downloads `kpi-diagnostic-YYYY-MM-DD.json`).
 - **Ratings**: **Monthly Performance Rating** (required) and **Attendance Rating** (optional). Values are Exceeds Expectations ▲ (EE), Meets Expectations ▶ (ME) and Below Expectations ▼ (BE).
-- **Value rules**: a KPI value accepts numbers, times such as `1:42`, percentages such as `95%`, and `N/A`. Text, negative numbers and very large numbers are rejected, the prior value is restored, and an error message explains the rule.
+- **Value rules**: a KPI value accepts numbers, times such as `1:42`, percentages such as `95%`, and `N/A`. Text, negative numbers and very large numbers are rejected, the prior value is restored, and an error message below the edited field explains the rule. No error toast is shown.
 - **Feedback fields**: Opportunities Last Month (parsed from the prior review when available), Opportunities This Month, Ongoing Opportunities, SMART Action Plan, Best Practices & Tips, EOM Employee Voice / Commitment.
 - **Back** returns to Step 1. **Continue** validates the required overall rating, then opens Step 3.
 
@@ -131,7 +131,7 @@ Then open `http://127.0.0.1:4440/`.
 
 ## Automated checks
 
-The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing, drafts, tools menu, light theme contrast, mobile layout, print/DOCX export and the DOCX rating pill match.
+The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing and inline errors, drafts, tools menu, light theme contrast, mobile layout, Step 3 heading order, print/DOCX export and the DOCX rating pill match.
 
 ```text
 npx playwright test tests/performance-review-portal.spec.js

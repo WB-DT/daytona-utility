@@ -66,7 +66,7 @@ Result: **12 passed (1.0m)**. Tests cover Step 1 validation and focus, review ty
 2. **Stop the floating Tools button covering content on phones** (MB-01) — dock it in the header or move it so it never sits over fields, help text or textareas at 390 px.
 3. **Restore the latest draft on load or ask to resume it** (PW-01) — avoid a blank form when a saved draft exists, or show a clear "Resume saved review" prompt.
 
-Next follow-ups: fix Step 3 heading order (AY-02), show KPI validation near the edited cell (CH-01), and address the remaining Low findings.
+Next follow-ups: address the remaining Low findings (NB-01, NB-02, AY-03, AY-04).
 
 ## Close
 
@@ -89,4 +89,6 @@ Validation: `npx playwright test tests/performance-review-portal.spec.js` — **
 
 **MB-03 (Low)** is also fixed: the phone Saved reviews dialog now gives **Start next month** a 44 px minimum height, and the mobile Playwright test checks the button heights at 390 and 320 px.
 
-The other six Low findings remain open.
+**AY-02 (Low)** is fixed: the document title in the Step 3 preview is now an H2, so Step 3 has one H1 and no skipped heading level. **CH-01 (Low)** is fixed: an invalid KPI value shows one inline message below the edited field (with the restored value note), and no error toasts stack over the toolbar. Playwright checks the inline error placement and the Step 3 heading outline; suite: **15 passed (1.3m)**.
+
+The remaining Low findings (NB-01, NB-02, AY-03, AY-04) are open.
