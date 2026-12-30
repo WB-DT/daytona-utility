@@ -330,6 +330,61 @@ export function attachTrackerReminders(state, { requests = [], apps = [], todayK
   };
 }
 
+function localWorkflowDayKey(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function workflowWeekRange(now) {
+  const date = now instanceof Date ? now : new Date(now);
+  const safe = Number.isFinite(date.getTime()) ? date : new Date();
+  const start = new Date(safe.getFullYear(), safe.getMonth(), safe.getDate());
+  const mondayOffset = (start.getDay() + 6) % 7;
+  start.setDate(start.getDate() - mondayOffset);
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+  return { start, end };
+}
+
+// Weekly workflow use: how many workflows had activity this week (Monday to
+// Sunday) and which monitored projects have no workflows at all.
+export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {}) {
+  if (!state || typeof state !== 'object') return state;
+  const projects = (Array.isArray(apps) ? apps : [])
+    .filter(app => app && typeof app.id === 'string' && app.id)
+    .map(app => ({ id: app.id, name: cleanLine(app.name || app.id, 100) || app.id, tracker: app.tracker && typeof app.tracker === 'object' ? app.tracker : {} }));
+  const workflows = Array.isArray(state.workflows) ? state.workflows : [];
+  const range = workflowWeekRange(now);
+  const startMs = range.start.getTime();
+  const endMs = range.end.getTime();
+  const withWorkflow = new Set();
+  const usedProjectIds = new Set();
+  let usedThisWeek = 0;
+  for (const workflow of workflows) {
+    if (!workflow) continue;
+    const app = matchTrackerProject({ app: workflow.app, title: workflow.title }, projects);
+    if (app) withWorkflow.add(app.id);
+    const stamp = Date.parse(workflow.updatedAt || workflow.completedAt || workflow.createdAt || '');
+    if (Number.isFinite(stamp) && stamp >= startMs && stamp < endMs) {
+      usedThisWeek += 1;
+      if (app) usedProjectIds.add(app.id);
+    }
+  }
+  const projectsWithoutWorkflow = projects.filter(app => !withWorkflow.has(app.id)).map(app => ({ id: app.id, name: app.name }));
+  const projectsWithWorkflow = projects.filter(app => withWorkflow.has(app.id)).map(app => ({ id: app.id, name: app.name }));
+  return {
+    ...state,
+    usageSummary: {
+      weekStart: localWorkflowDayKey(range.start),
+      weekEnd: localWorkflowDayKey(new Date(endMs - 1)),
+      usedThisWeek,
+      totalWorkflows: workflows.length,
+      projectsWithWorkflow,
+      projectsWithoutWorkflow,
+      withoutCount: projectsWithoutWorkflow.length,
+      usedProjectIds: [...usedProjectIds]
+    }
+  };
+}
+
 function pushEvent(workflow, stageId, type, text, nowIso) {
   workflow.events.push({ ts: nowIso, stage: stageId, type, text: cleanText(text, 400) });
   if (workflow.events.length > MAX_EVENTS) workflow.events.splice(0, workflow.events.length - MAX_EVENTS);

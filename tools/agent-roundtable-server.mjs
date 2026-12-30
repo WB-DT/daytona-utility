@@ -18,7 +18,7 @@ import {
   applyFixRequestAction, fixRequestsState, readFixRequestsFile, readFixRequestInbox, requeueStaleFixRequests
 } from './roundtable-fix-requests.mjs';
 import { startFixRequestWatcher } from './watch-fix-requests.mjs';
-import { WORKFLOWS_FILE, applyWorkflowAction, attachTrackerReminders, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
+import { WORKFLOWS_FILE, applyWorkflowAction, attachTrackerReminders, attachWorkflowSummary, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
 import {
   CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, localDateKey, recordConversationWork, summarizeConversationSavings
 } from './team-hub-conversations.mjs';
@@ -904,14 +904,17 @@ function projectTrackersForReminders() {
 function workflowsWithReminders(state) {
   try {
     const { requests } = readFixRequestsFile(fixRequestsFilePath());
-    return attachTrackerReminders(state, {
+    const apps = projectTrackersForReminders();
+    const withReminders = attachTrackerReminders(state, {
       requests,
-      apps: projectTrackersForReminders(),
+      apps,
       todayKey: localDateKey()
     });
+    return attachWorkflowSummary(withReminders, { apps, now: new Date() });
   } catch (error) {
     console.error(`Tracker reminder error: ${error?.message || error}`);
-    return attachTrackerReminders(state, { requests: [], apps: [], todayKey: localDateKey() });
+    const withReminders = attachTrackerReminders(state, { requests: [], apps: [], todayKey: localDateKey() });
+    return attachWorkflowSummary(withReminders, { apps: [], now: new Date() });
   }
 }
 
@@ -1452,11 +1455,11 @@ function buildState() {
   const apps = discovered.map(scanApp);
   const totalFiles = apps.reduce((sum, app) => sum + app.fileCount, 0);
   const fixRequests = readFixRequestsState();
-  const workflows = attachTrackerReminders(syncWorkflowAutomation(), {
+  const workflows = attachWorkflowSummary(attachTrackerReminders(syncWorkflowAutomation(), {
     requests: fixRequests.requests,
     apps,
     todayKey: localDateKey()
-  });
+  }), { apps, now: new Date() });
   return {
     generatedAt: new Date().toISOString(),
     pollMs: POLL_MS,

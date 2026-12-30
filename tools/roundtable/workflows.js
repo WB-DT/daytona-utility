@@ -135,6 +135,27 @@
     els.reminders.append(list);
   }
 
+  function renderUsageSummary(state) {
+    if (!els.usage) return;
+    const summary = state?.usageSummary;
+    els.usage.replaceChildren();
+    if (!summary || typeof summary !== 'object') {
+      els.usage.hidden = true;
+      return;
+    }
+    els.usage.hidden = false;
+    const used = Number(summary.usedThisWeek) || 0;
+    const usedStat = makeNode('span', `workflow-usage-stat${used > 0 ? ' has-usage' : ' is-empty'}`,
+      `Workflows used this week: ${used}`);
+    const missing = Array.isArray(summary.projectsWithoutWorkflow) ? summary.projectsWithoutWorkflow : [];
+    const missingWrap = makeNode('span', 'workflow-usage-missing');
+    missingWrap.append(makeNode('strong', '', 'Projects with no workflow: '));
+    missingWrap.append(document.createTextNode(missing.length
+      ? missing.map(project => project.name || project.id || '').filter(Boolean).join(', ')
+      : 'none'));
+    els.usage.append(usedStat, missingWrap);
+  }
+
   function summaryText(counts, workflows) {
     const total = Number(counts?.total) || 0;
     if (!total) return 'No workflows yet';
@@ -155,8 +176,10 @@
     if (!state || typeof state !== 'object') return;
     const workflows = Array.isArray(state.workflows) ? state.workflows : [];
     const reminderList = Array.isArray(state.trackerReminders?.reminders) ? state.trackerReminders.reminders : [];
+    const usage = state.usageSummary && typeof state.usageSummary === 'object' ? state.usageSummary : null;
     const signature = JSON.stringify({
       counts: state.counts || null,
+      usage: usage ? [usage.weekStart, usage.usedThisWeek, usage.withoutCount, (usage.projectsWithoutWorkflow || []).map(project => project.id || project.name || project)] : null,
       reminders: reminderList.map(item => [item.requestId, item.appId, item.dateKey, item.reason, item.message]),
       workflows: workflows.map(item => [
         item.id, item.requestId, item.title, item.severity, item.app, item.status, item.owner,
@@ -169,6 +192,7 @@
     renderSignature = signature;
     setText(els.summary, summaryText(state.counts, workflows));
     setText(els.count, `${workflows.length} workflow${workflows.length === 1 ? '' : 's'}`);
+    renderUsageSummary(state);
     renderReminders(state);
     if (!els.list) return;
     els.list.replaceChildren();
@@ -197,6 +221,7 @@
       wrap: document.getElementById('workflows-wrap'),
       list: document.getElementById('workflows-list'),
       empty: document.getElementById('workflows-empty'),
+      usage: document.getElementById('workflow-usage-summary'),
       reminders: document.getElementById('workflow-tracker-reminders')
     };
     els.reminders?.addEventListener('click', handleReminderClick);
