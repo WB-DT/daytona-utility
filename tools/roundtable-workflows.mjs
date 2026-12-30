@@ -358,6 +358,8 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
   const withWorkflow = new Set();
   const usedProjectIds = new Set();
   let usedThisWeek = 0;
+  let projectWorkflowsThisWeek = 0;
+  let internalWorkflowsThisWeek = 0;
   for (const workflow of workflows) {
     if (!workflow) continue;
     const app = matchTrackerProject({ app: workflow.app, title: workflow.title }, projects);
@@ -365,7 +367,12 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
     const stamp = Date.parse(workflow.updatedAt || workflow.completedAt || workflow.createdAt || '');
     if (Number.isFinite(stamp) && stamp >= startMs && stamp < endMs) {
       usedThisWeek += 1;
-      if (app) usedProjectIds.add(app.id);
+      if (app) {
+        projectWorkflowsThisWeek += 1;
+        usedProjectIds.add(app.id);
+      } else {
+        internalWorkflowsThisWeek += 1;
+      }
     }
   }
   const projectsWithoutWorkflow = projects.filter(app => !withWorkflow.has(app.id)).map(app => ({ id: app.id, name: app.name }));
@@ -377,6 +384,8 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
       weekStart: localWorkflowDayKey(range.start),
       weekEnd: localWorkflowDayKey(new Date(endMs - 1)),
       usedThisWeek,
+      projectWorkflowsThisWeek,
+      internalWorkflowsThisWeek,
       totalWorkflows: workflows.length,
       projectsWithWorkflow,
       projectsWithoutWorkflow,

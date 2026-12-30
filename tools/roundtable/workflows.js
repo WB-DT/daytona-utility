@@ -144,9 +144,12 @@
       return;
     }
     els.usage.hidden = false;
-    const used = Number(summary.usedThisWeek) || 0;
-    const usedStat = makeNode('span', `workflow-usage-stat${used > 0 ? ' has-usage' : ' is-empty'}`,
-      `Workflows used this week: ${used}`);
+    const projectUsed = Number(summary.projectWorkflowsThisWeek) || 0;
+    const internalUsed = Number(summary.internalWorkflowsThisWeek) || 0;
+    const projectStat = makeNode('span', `workflow-usage-stat workflow-usage-project${projectUsed > 0 ? ' has-usage' : ' is-empty'}`,
+      `Project workflows used this week: ${projectUsed}`);
+    const internalStat = makeNode('span', 'workflow-usage-stat workflow-usage-internal is-internal',
+      `Internal or unassigned workflows used this week: ${internalUsed}`);
     const missing = Array.isArray(summary.projectsWithoutWorkflow) ? summary.projectsWithoutWorkflow : [];
     const missingWrap = makeNode('span', 'workflow-usage-missing');
     missingWrap.append(makeNode('strong', '', 'Projects with no workflow: '));
@@ -159,7 +162,7 @@
     inactiveWrap.append(document.createTextNode(inactive.length
       ? inactive.map(project => project.name || project.id || '').filter(Boolean).join(', ')
       : 'none'));
-    els.usage.append(usedStat, missingWrap, inactiveWrap);
+    els.usage.append(projectStat, internalStat, missingWrap, inactiveWrap);
   }
 
   function summaryText(counts, workflows) {
@@ -186,7 +189,7 @@
     const signature = JSON.stringify({
       counts: state.counts || null,
       usage: usage ? [
-        usage.weekStart, usage.usedThisWeek, usage.withoutCount,
+        usage.weekStart, usage.usedThisWeek, usage.projectWorkflowsThisWeek, usage.internalWorkflowsThisWeek, usage.withoutCount,
         (usage.projectsWithoutWorkflow || []).map(project => project.id || project.name || project),
         usage.withoutActivityCount,
         (usage.projectsWithoutActivityThisWeek || []).map(project => project.id || project.name || project)
