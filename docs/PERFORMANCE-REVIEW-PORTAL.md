@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.46`.
+- Core script query: `performance-review-core.v524.js?v=525.47`.
 
 ## Sign-in and data
 
@@ -40,7 +40,7 @@ Required fields are marked with `*`. **Continue** checks the form, lists every m
 
 Header actions at this step:
 
-- **Start Over** — clears the current review and starts a blank one (asks for confirmation).
+- **Start Over** — clears the current review and starts a blank one (asks for confirmation). On phones the button is in the **Tools** menu.
 - **Save review** — saves the current review in this browser.
 - **Saved reviews** — opens the local drafts list.
 - **Completed reviews** — opens completed review files recorded in Dataverse (needs sign-in).
@@ -80,18 +80,20 @@ The exported `.docx` uses the same rating pills as the preview. This includes th
 - **Save review** stores the current review in this browser for the current calendar month. A toast says the review is saved locally and tells the user to sign in to sync to Dataverse.
 - **Saved reviews** opens a dialog with a search box, a status filter (All / Draft / Submitted / Completed / Expired), and one row per draft with **Continue editing**, **Remove** and **Start next month**.
 - Drafts stay in the browser until the end of the month. Submitting a review clears its draft.
+- After a reload, the portal resumes the only saved draft automatically and shows a "Resumed" message. When more than one draft exists, the Saved reviews dialog opens so the user can pick one.
 - **Reset local data** in the Tools menu clears local browser data.
 - The status chip in the header shows whether changes are held in this browser session, saving, or saved.
 
 ## Tools menu
 
-The floating **Tools** button (bottom right) opens a menu with:
+The **Tools** button (bottom right on desktop, top right of the header on phones) opens a menu with:
 
 - Power BI Metrics
 - Reset local data
 - Form text size: A− / A+ / 100%
 - Review archive
 - Theme switch (for example "Theme: Quantum Light")
+- Start Over (phones only)
 - Sign out
 
 The menu closes on Escape, an outside click or the tools button. It also works with arrow keys.
@@ -135,7 +137,7 @@ The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Micr
 npx playwright test tests/performance-review-portal.spec.js
 ```
 
-Last run (2026-12-30): 12 passed.
+Last run (2026-12-30): 15 passed.
 
 The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
 

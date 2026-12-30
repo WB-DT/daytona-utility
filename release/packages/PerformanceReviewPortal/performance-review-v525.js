@@ -1324,6 +1324,7 @@ function maybePromptResume() {
   const drafts = Object.values(readStore().drafts).filter(draft => draftKeysAtBoot.has(draft.key) && !draft.submitted);
   if (!drafts.length) return;
   try { sessionStorage.setItem(PROMPT_KEY, '1'); } catch (_) {}
+  if (drafts.length === 1 && drafts[0].key) { resumeDraft(drafts[0].key); return; }
   openDrafts(true);
 }
 function waitForApp() {
@@ -1332,7 +1333,7 @@ function waitForApp() {
   let tries = 0;
   const timer = setInterval(() => {
     tries++;
-    const loginVisible = overlay && getComputedStyle(overlay).display !== 'none';
+    const loginVisible = overlay && overlay.isConnected && getComputedStyle(overlay).display !== 'none';
     const appVisible = main && getComputedStyle(main).display !== 'none';
     if (appVisible && !loginVisible) {
       clearInterval(timer);

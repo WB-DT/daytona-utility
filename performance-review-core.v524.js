@@ -11231,12 +11231,26 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     $$('table th').forEach((th) => { if (!th.hasAttribute('scope')) th.setAttribute('scope', 'col'); });
     $$('textarea[data-v101-isolated-source="true"]').forEach((source) => { source.tabIndex = -1; source.setAttribute('aria-hidden', 'true'); });
   }
+  function syncMobileStartOver() {
+    const start = document.getElementById('ultra-start-over');
+    const tools = document.getElementById('v85-tools');
+    const menu = tools && tools.querySelector('.v85-tools-menu');
+    const headerActions = document.querySelector('header.flat-header-v5 .flat-header-actions');
+    if (!start || !menu || !headerActions) return;
+    const mobile = matchMedia('(max-width: 700px)').matches;
+    if (mobile && start.parentElement !== menu) {
+      menu.insertBefore(start, menu.firstChild);
+    } else if (!mobile && start.parentElement !== headerActions) {
+      headerActions.prepend(start);
+    }
+  }
   function fixToolsMenu() {
     const tools = document.getElementById('v85-tools');
     if (!tools) return;
     const trigger = tools.querySelector('.v85-tools-button');
     const menu = tools.querySelector('.v85-tools-menu');
     if (!trigger || !menu) return;
+    syncMobileStartOver();
     trigger.removeAttribute('aria-haspopup');
     trigger.setAttribute('aria-controls', 'v85-tools-menu');
     menu.id = 'v85-tools-menu';
@@ -11460,6 +11474,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   let ticks = 0;
   function maintenance() {
     ticks += 1;
+    syncMobileStartOver();
     if (invalidKpiInput && invalidKpiInput.isConnected) {
       const box = document.getElementById('kpi-value-error-v528');
       if (box && !box.hidden) invalidKpiInput.setAttribute('aria-invalid', 'true');

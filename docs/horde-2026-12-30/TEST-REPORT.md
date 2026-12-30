@@ -66,7 +66,7 @@ Result: **12 passed (1.0m)**. Tests cover Step 1 validation and focus, review ty
 2. **Stop the floating Tools button covering content on phones** (MB-01) — dock it in the header or move it so it never sits over fields, help text or textareas at 390 px.
 3. **Restore the latest draft on load or ask to resume it** (PW-01) — avoid a blank form when a saved draft exists, or show a clear "Resume saved review" prompt.
 
-Next follow-ups: add a `<main>` landmark (AY-01), fix Step 3 heading order (AY-02), and show KPI validation near the edited cell (CH-01).
+Next follow-ups: fix Step 3 heading order (AY-02), show KPI validation near the edited cell (CH-01), and address the remaining Low findings.
 
 ## Close
 
@@ -75,3 +75,16 @@ Tried: the full Step 1 → Step 2 → Step 3 flow, all visible controls on deskt
 Could not try: real Microsoft sign-in, real PDF parsing, Dataverse writes, final submission, real screen reader, on-screen keyboard, offline mode, two tabs.
 
 Counts: 11 findings — 0 Blocker, 0 High, 4 Medium, 7 Low.
+
+## Fix status (2026-12-30, after the first publish)
+
+All four Medium findings are fixed in the portal:
+
+- **MB-02** — Start Over moves into the Tools menu on phones; the same label and confirm dialog apply.
+- **MB-01** — the Tools button moves to the top right of the header band on phones, so it no longer covers fields, help text or textareas.
+- **PW-01** — after a reload the only saved draft resumes automatically (toast "Resumed …"); with more than one draft the Saved reviews dialog opens.
+- **AY-01** — `#main-app` is now a native `<main>` element (with `role="main"`).
+
+Validation: `npx playwright test tests/performance-review-portal.spec.js` — **15 passed (1.4m)**, including new tests for the main landmark, automatic draft resume and phone Tools / Start Over.
+
+The seven Low findings remain open.

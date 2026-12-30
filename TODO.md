@@ -94,3 +94,8 @@
 - [x] Created app documentation `docs/PERFORMANCE-REVIEW-PORTAL.md` (purpose, entry points, sign-in, three-step workflow, ratings, drafts, tools, support files, local run, tests).
 - [x] Ran the five app-horde persona passes (newbie, power, chaos, a11y, mobile) read-only on the local build; reports and merged findings in `docs/horde-2026-12-30/` (`TEST-REPORT.md` plus five persona reports).
 - [x] Findings: 11 total - 0 Blocker, 0 High, 4 Medium (PW-01 draft resume after reload, AY-01 no main landmark, MB-01 Tools button overlap on phone, MB-02 Start Over hidden on phone), 7 Low. No app code changed.
+
+## Portal Medium horde findings fixed (2026-12-30)
+- [x] Published docs and horde reports to main (commit `306abb20`).
+- [x] Fixed MB-02 phone Start Over (moved into Tools menu on phones), MB-01 phone Tools overlap (top-right header band on phones), PW-01 draft resume after reload (single draft auto-resumes), AY-01 main landmark (`<main id="main-app">`).
+- [x] Added 3 Playwright tests (main landmark, draft auto-resume, phone Tools/Start Over) and ran `tests/performance-review-portal.spec.js`: 15 passed (1.4m).

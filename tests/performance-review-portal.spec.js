@@ -1012,4 +1012,100 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Portal exposes a native main landmark", async ({ page }) => {
+    await stubNetwork(page);
+    await gotoPortal(page);
+    const info = await page.evaluate(() => {
+      const main = document.getElementById("main-app");
+      return {
+        mains: document.querySelectorAll("main").length,
+        tag: main?.tagName || "",
+        role: main?.getAttribute("role") || "",
+        hasReview: Boolean(main?.querySelector("#review-type")),
+      };
+    });
+    expect(info).toEqual({ mains: 1, tag: "MAIN", role: "main", hasReview: true });
+  });
+
+  test("Saved draft resumes automatically after reload", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+    await page.locator("#employee-id").fill("RESUME-42");
+    await page.waitForTimeout(300);
+    await page.locator("#btn-save-draft-v525").click();
+    await expect.poll(() => page.evaluate(() => Object.keys(window.ReviewDraftsV525?.list() || {}).length), { timeout: 5000 }).toBe(1);
+
+    await page.reload({ waitUntil: "load" });
+    await waitDocumentLoaded(page);
+    await revealAll(page);
+    await expect.poll(() => page.evaluate(() => document.getElementById("employee-id")?.value || ""), { timeout: 12000 }).toBe("RESUME-42");
+    expect(await page.evaluate(() => document.documentElement.dataset.activeWorkflowPage)).toBe("2");
+    expect(await page.evaluate(() => /Resumed /.test(document.querySelector("#review-draft-toast-v525")?.textContent || ""))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test("Mobile Tools stays clear and hosts Start Over", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPanel2(page);
+    await revealAll(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(400);
+
+    const layout = await page.evaluate(() => {
+      const tools = document.querySelector("#v85-tools .v85-tools-button");
+      const header = document.querySelector("header.flat-header-v5");
+      const tr = tools.getBoundingClientRect();
+      const hr = header.getBoundingClientRect();
+      const hits = [];
+      for (const el of document.querySelectorAll("#panel-2 label, #panel-2 input, #panel-2 select, #panel-2 button, #panel-2 p, #panel-2 h2, #panel-2 span")) {
+        if (el.closest("#v85-tools")) continue;
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden" || r.width < 5 || r.height < 5) continue;
+        const ox = Math.min(tr.right, r.right) - Math.max(tr.left, r.left);
+        const oy = Math.min(tr.bottom, r.bottom) - Math.max(tr.top, r.top);
+        if (ox > 4 && oy > 4) hits.push(el.id || el.textContent.trim().slice(0, 30));
+      }
+      return {
+        inHeaderBand: tr.top >= 0 && tr.bottom <= hr.bottom + 1 && tr.right <= window.innerWidth + 1,
+        overlaps: hits.slice(0, 5),
+      };
+    });
+    expect(layout.inHeaderBand).toBe(true);
+    expect(layout.overlaps).toEqual([]);
+
+    await page.locator("#v85-tools .v85-tools-button").click();
+    await expect.poll(() => page.evaluate(() => {
+      const menu = document.querySelector("#v85-tools .v85-tools-menu");
+      const start = document.getElementById("ultra-start-over");
+      if (!menu || !menu.getClientRects().length || !start || !start.getClientRects().length) return null;
+      const mr = menu.getBoundingClientRect();
+      const sr = start.getBoundingClientRect();
+      return {
+        menuInViewport: mr.top >= 0 && mr.left >= 0 && mr.bottom <= window.innerHeight + 1 && mr.right <= window.innerWidth + 1,
+        startInMenu: menu.contains(start),
+        startLabel: start.textContent.trim(),
+        startHeight: Math.round(sr.height),
+      };
+    }), { timeout: 5000 }).toEqual({ menuInViewport: true, startInMenu: true, startLabel: "Start Over", startHeight: 44 });
+
+    let message = "";
+    page.once("dialog", (dialog) => { message = dialog.message(); dialog.accept(); });
+    const reloaded = page.waitForEvent("load", { timeout: 15000 }).catch(() => null);
+    await page.locator("#ultra-start-over").click();
+    await reloaded;
+    expect(message).toContain("Clear this review and start over?");
+    expect(await page.evaluate(() => document.getElementById("employee-id")?.value || "")).toBe("");
+    expect(errors).toEqual([]);
+  });
+
 });
