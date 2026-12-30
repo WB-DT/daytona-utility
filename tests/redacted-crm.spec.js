@@ -886,9 +886,9 @@ test("Redacted CRM: zero-match filter shows a clear empty state and recovers", a
   await context.close();
 });
 
-test("Redacted CRM: narrow workspace stacks and every host dark theme stays readable", async ({ browser }) => {
+test("Redacted CRM: unified form fits every width and every host dark theme stays readable", async ({ browser }) => {
   test.setTimeout(180000);
-  // Phone: after selecting an account the note box and action column stack at full width.
+  // Phone: the unified form is one column with strategy first, then contact tiles, quick copy and note.
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const phone = await phoneCtx.newPage();
   const phoneErrors = [];
@@ -901,158 +901,183 @@ test("Redacted CRM: narrow workspace stacks and every host dark theme stays read
       const r = document.querySelector(sel).getBoundingClientRect();
       return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
     };
+    const host = document.getElementById("profile-column");
+    const ws = document.querySelector(".card.workspace");
+    const form = document.getElementById("crm-form-body");
+    const fields = [...form.children].filter(el => el.getBoundingClientRect().width > 0);
+    const contacts = fields.filter(el => el.classList.contains("crm-contact-copy"));
+    const order = {
+      strategy: fields.findIndex(el => el.classList.contains("crm-field-strategy")),
+      contact: fields.findIndex(el => el.classList.contains("crm-contact-copy")),
+      quickCopy: fields.findIndex(el => el.id === "workspace-copy-toolbar"),
+      note: fields.findIndex(el => el.classList.contains("crm-field-note")),
+      footer: fields.findIndex(el => el.id === "workspace-controls-footer")
+    };
     const left = document.getElementById("left-workspace-panel");
     const right = document.getElementById("right-workspace-panel");
+    const formRect = form.getBoundingClientRect();
     return {
-      left: box("#left-workspace-panel"),
-      right: box("#right-workspace-panel"),
       ws: box(".card.workspace"),
-      dir: getComputedStyle(left.parentElement).flexDirection,
-      leftBorderRight: getComputedStyle(left).borderRightWidth,
-      leftBorderBottom: getComputedStyle(left).borderBottomWidth,
-      leftOver: left.scrollWidth - left.clientWidth,
-      rightOver: right.scrollWidth - right.clientWidth,
+      host: box("#profile-column"),
+      form: box("#crm-form-body"),
+      cols: getComputedStyle(form).gridTemplateColumns.split(" ").length,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      formOver: form.scrollWidth - form.clientWidth,
+      wsOver: ws.scrollWidth - ws.clientWidth,
+      hostOver: host.scrollWidth - host.clientWidth,
+      hostOverflowY: getComputedStyle(host).overflowY,
+      hostScrolls: host.scrollHeight > host.clientHeight + 1,
+      leftHidden: left.hidden && getComputedStyle(left).display === "none",
+      rightHidden: right.hidden && getComputedStyle(right).display === "none",
+      firstFieldStrategy: fields[0]?.classList.contains("crm-field-strategy") === true,
+      order,
+      strategy: box(".crm-field-strategy"),
+      contact: box(".crm-contact-copy"),
+      contactWidths: contacts.map(el => Math.round(el.getBoundingClientRect().width)),
+      contactTops: contacts.map(el => Math.round(el.getBoundingClientRect().top)),
+      contactReadOnly: Array.from(document.querySelectorAll("#crm-form-body .crm-contact-copy input")).every(input => input.readOnly),
+      quickCopy: box("#workspace-copy-toolbar"),
+      noteField: box(".crm-field-note"),
       notesW: document.getElementById("qb-notes-input").getBoundingClientRect().width,
-      copyToolbar: box("#workspace-copy-toolbar"),
       footer: box("#workspace-controls-footer"),
-      midW: document.getElementById("profile-column").getBoundingClientRect().width,
-      rowOverflowY: getComputedStyle(left.parentElement).overflowY,
-      midOverflowY: getComputedStyle(document.getElementById("profile-column")).overflowY,
-      overflow: document.documentElement.scrollWidth - window.innerWidth
+      footerHeights: [...new Set(Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary")).map(b => Math.round(b.getBoundingClientRect().height)))],
+      copyHeights: Array.from(document.querySelectorAll("#workspace-copy-toolbar .workspace-copy-btn")).map(b => Math.round(b.getBoundingClientRect().height)),
+      quickGroups: Array.from(document.querySelectorAll("#quick-action-grid .crm-quick-group")).map(g => g.dataset.quickGroup),
+      contentFits: fields.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= formRect.left - 1 && r.right <= formRect.right + 1;
+      })
     };
   });
   const stack = await measure();
-  expect(stack.dir).toBe("column");
-  expect(stack.overflow).toBeLessThanOrEqual(0);
-  expect(stack.leftOver).toBeLessThanOrEqual(0);
-  expect(stack.rightOver).toBeLessThanOrEqual(0);
-  expect(stack.left.w).toBeGreaterThanOrEqual(stack.ws.w - 10);
-  expect(stack.right.w).toBeGreaterThanOrEqual(stack.ws.w - 10);
-  expect(Math.abs(stack.right.x - stack.left.x)).toBeLessThanOrEqual(1);
-  expect(stack.right.y).toBeGreaterThanOrEqual(stack.left.bottom - 1);
-  expect(stack.leftBorderRight).toBe("0px");
-  expect(stack.leftBorderBottom).toBe("1px");
-  expect(stack.notesW).toBeGreaterThanOrEqual(300);
-  expect(stack.copyToolbar.right).toBeLessThanOrEqual(stack.ws.right + 1);
+  expect(stack.cols, "phone form is one column").toBe(1);
+  expect(stack.overflow, "390px page overflow").toBeLessThanOrEqual(0);
+  expect(stack.formOver, "390px form overflow").toBeLessThanOrEqual(0);
+  expect(stack.wsOver, "390px sheet overflow").toBeLessThanOrEqual(0);
+  expect(stack.hostOver, "390px host overflow").toBeLessThanOrEqual(0);
+  expect(stack.leftHidden && stack.rightHidden, "old split panels stay hidden").toBe(true);
+  expect(stack.firstFieldStrategy, "strategy panel is the first form field").toBe(true);
+  expect(stack.order.strategy).toBeLessThan(stack.order.contact);
+  expect(stack.order.contact).toBeLessThan(stack.order.quickCopy);
+  expect(stack.order.quickCopy).toBeLessThan(stack.order.note);
+  expect(stack.order.note).toBeLessThan(stack.order.footer);
+  expect(stack.strategy.bottom, "strategy panel sits above contact tiles").toBeLessThanOrEqual(stack.contact.y + 1);
+  expect(stack.quickCopy.bottom, "quick copy sits above the note").toBeLessThanOrEqual(stack.noteField.y + 1);
+  expect(stack.contactWidths.length, "three contact tiles").toBe(3);
+  expect(Math.min(...stack.contactWidths), "phone contact tiles span the form").toBeGreaterThanOrEqual(300);
+  expect(stack.contactTops[0]).toBeLessThan(stack.contactTops[1]);
+  expect(stack.contactTops[1]).toBeLessThan(stack.contactTops[2]);
+  expect(stack.contactReadOnly, "contact tiles are copy-only").toBe(true);
+  expect(stack.quickGroups, "quick links keep Tools and Scripts groups").toEqual(["tools", "scripts"]);
+  expect(stack.notesW, "phone note width").toBeGreaterThanOrEqual(300);
+  expect(stack.copyHeights.length, "quick copy buttons exist").toBeGreaterThan(0);
+  expect(Math.min(...stack.copyHeights), "phone quick copy tap height").toBeGreaterThanOrEqual(44);
+  expect(stack.contentFits, "phone form fields stay inside the form").toBe(true);
+  expect(stack.footer.right).toBeLessThanOrEqual(stack.ws.right + 1);
   expect(stack.footer.bottom).toBeLessThanOrEqual(stack.ws.bottom + 1);
-  // The expand toggle still hides the right column.
-  const expanded = await phone.evaluate(() => {
-    if (typeof window.expandLeftWorkspace === "function") window.expandLeftWorkspace();
-    const left = document.getElementById("left-workspace-panel");
-    const right = document.getElementById("right-workspace-panel");
-    const result = { expanded: left.classList.contains("expanded"), rightDisplay: getComputedStyle(right).display, leftW: left.getBoundingClientRect().width, wsW: document.querySelector(".card.workspace").getBoundingClientRect().width };
-    if (result.expanded) window.expandLeftWorkspace();
-    return result;
-  });
-  expect(expanded.expanded).toBe(true);
-  expect(expanded.rightDisplay).toBe("none");
-  expect(expanded.leftW).toBeGreaterThanOrEqual(expanded.wsW - 10);
   await phone.evaluate(() => { document.querySelector(".card.workspace").scrollIntoView({ block: "start" }); });
   await phone.waitForTimeout(250);
   await shot(phone, OUT_DIR, "workspace-390.png");
-  // At 320px with an account open the footer buttons still fit their labels inside the card.
+  // At 320px with an account open the fields and footer buttons still fit inside the card.
   await phone.setViewportSize({ width: 320, height: 568 });
   await phone.waitForTimeout(300);
-  const narrow = await phone.evaluate(() => {
-    const ws = document.querySelector(".card.workspace").getBoundingClientRect();
-    const footer = document.getElementById("workspace-controls-footer").getBoundingClientRect();
+  const narrow = await measure();
+  const narrowButtons = await phone.evaluate(() => {
     const buttons = Array.from(document.querySelectorAll("#workspace-controls-footer .btn-secondary"));
     return {
-      overflow: document.documentElement.scrollWidth - window.innerWidth,
-      footerBottom: footer.bottom,
-      wsBottom: ws.bottom,
       clipped: buttons.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.id || b.textContent.trim()),
       heights: buttons.map(b => Math.round(b.getBoundingClientRect().height))
     };
   });
+  expect(narrow.cols, "320px form is one column").toBe(1);
   expect(narrow.overflow, "320px page overflow").toBeLessThanOrEqual(0);
-  expect(narrow.clipped, "320px footer button labels fit").toEqual([]);
-  expect(narrow.heights, "320px footer button height").toEqual([44, 44, 44]);
-  expect(narrow.footerBottom, "320px footer inside card").toBeLessThanOrEqual(narrow.wsBottom + 1);
-  // Stacking starts at 760px; from 768px the two columns return with no overflow.
+  expect(narrow.formOver, "320px form overflow").toBeLessThanOrEqual(0);
+  expect(narrow.contentFits, "320px form fields stay inside the form").toBe(true);
+  expect(narrow.notesW, "320px note width").toBeGreaterThanOrEqual(250);
+  expect(narrowButtons.clipped, "320px footer button labels fit").toEqual([]);
+  expect(narrowButtons.heights, "320px footer button height").toEqual([44, 44, 44]);
+  expect(narrow.footer.bottom, "320px footer inside card").toBeLessThanOrEqual(narrow.ws.bottom + 1);
+  // One column holds through 640px; from 641px the six-column form returns with no overflow.
+  await phone.setViewportSize({ width: 640, height: 844 });
+  await phone.waitForTimeout(250);
+  expect((await measure()).cols, "640px form is one column").toBe(1);
   await phone.setViewportSize({ width: 760, height: 844 });
   await phone.waitForTimeout(250);
-  expect((await measure()).dir).toBe("column");
-  await phone.setViewportSize({ width: 768, height: 844 });
-  await phone.waitForTimeout(250);
   const wide = await measure();
-  expect(wide.dir).toBe("row");
-  expect(wide.overflow).toBeLessThanOrEqual(0);
-  expect(wide.left.w).toBeGreaterThan(320);
-  // 769-900px uses the single-column layout: full-width workspace, panels side by side (~370px+).
-  await phone.setViewportSize({ width: 900, height: 844 });
-  await phone.waitForTimeout(300);
-  const tablet = await measure();
-  expect(tablet.midW).toBeGreaterThanOrEqual(800);
-  expect(tablet.dir).toBe("row");
-  expect(tablet.left.w).toBeGreaterThan(400);
-  expect(tablet.right.w).toBeGreaterThan(400);
-  expect(tablet.overflow).toBeLessThanOrEqual(0);
-  // 901-1279px stacks the panels at full middle-column width: the card grows to fit both panels
-  // and the middle column scrolls (no short inner scroll window).
-  for (const [width, minPanel] of [[901, 340], [1024, 460], [1200, 540], [1279, 600]]) {
+  expect(wide.cols, "760px form uses six columns").toBe(6);
+  expect(wide.overflow, "760px page overflow").toBeLessThanOrEqual(0);
+  expect(wide.formOver, "760px form overflow").toBeLessThanOrEqual(0);
+  expect(wide.strategy.bottom, "760px strategy stays above contact tiles").toBeLessThanOrEqual(wide.contact.y + 1);
+  expect(Math.min(...wide.contactWidths), "760px contact tiles fit three across").toBeGreaterThanOrEqual(210);
+  expect(wide.contactTops.every(top => Math.abs(top - wide.contactTops[0]) <= 1), "760px contact tiles share one row").toBe(true);
+  // 768-900px uses the single wide column: the full-width form keeps six columns and fits.
+  for (const width of [768, 900]) {
     await phone.setViewportSize({ width, height: 844 });
     await phone.waitForTimeout(300);
-    const stacked = await measure();
-    expect(stacked.dir, `${width}px workspace direction`).toBe("column");
-    expect(stacked.left.w, `${width}px left panel width`).toBeGreaterThanOrEqual(minPanel);
-    expect(stacked.right.w, `${width}px right panel width`).toBeGreaterThanOrEqual(minPanel);
-    expect(Math.abs(stacked.right.x - stacked.left.x), `${width}px panel alignment`).toBeLessThanOrEqual(1);
-    expect(stacked.right.y, `${width}px right panel below left`).toBeGreaterThanOrEqual(stacked.left.bottom - 1);
-    expect(stacked.rowOverflowY, `${width}px row overflow`).toBe("visible");
-    expect(stacked.midOverflowY, `${width}px middle-column scroll`).toBe("auto");
-    expect(stacked.leftOver, `${width}px left panel overflow`).toBeLessThanOrEqual(0);
-    expect(stacked.rightOver, `${width}px right panel overflow`).toBeLessThanOrEqual(0);
-    expect(stacked.ws.h, `${width}px workspace card height`).toBeGreaterThanOrEqual(stacked.left.h + stacked.right.h - 4);
-    expect(stacked.right.bottom, `${width}px right panel inside card`).toBeLessThanOrEqual(stacked.ws.bottom + 1);
-    expect(stacked.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    const single = await measure();
+    expect(single.cols, `${width}px form uses six columns`).toBe(6);
+    expect(single.host.w, `${width}px middle column width`).toBeGreaterThanOrEqual(width === 900 ? 800 : 700);
+    expect(single.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(single.formOver, `${width}px form overflow`).toBeLessThanOrEqual(0);
+    expect(single.contentFits, `${width}px form fields fit`).toBe(true);
   }
-  // In the stacked range the middle column scrolls to the workspace footer while the account header stays pinned.
+  // 901-1279px keeps the six-column form inside the narrower middle column.
+  // The form host scrolls so the footer stays reachable without page overflow.
+  for (const width of [901, 1024, 1200, 1279]) {
+    await phone.setViewportSize({ width, height: 844 });
+    await phone.waitForTimeout(300);
+    const narrowCol = await measure();
+    expect(narrowCol.cols, `${width}px form uses six columns`).toBe(6);
+    expect(narrowCol.host.w, `${width}px middle column width`).toBeGreaterThanOrEqual(360);
+    expect(narrowCol.hostOverflowY, `${width}px form host scroll`).toBe("auto");
+    expect(narrowCol.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(narrowCol.formOver, `${width}px form overflow`).toBeLessThanOrEqual(0);
+    expect(narrowCol.wsOver, `${width}px sheet overflow`).toBeLessThanOrEqual(0);
+    expect(narrowCol.hostOver, `${width}px host overflow`).toBeLessThanOrEqual(0);
+    expect(narrowCol.contentFits, `${width}px form fields fit`).toBe(true);
+    expect(narrowCol.firstFieldStrategy, `${width}px strategy is first`).toBe(true);
+    expect(Math.min(...narrowCol.contactWidths), `${width}px contact tiles fit`).toBeGreaterThanOrEqual(100);
+    expect(narrowCol.notesW, `${width}px note width`).toBeGreaterThanOrEqual(300);
+    expect(narrowCol.footer.right, `${width}px footer fits the sheet`).toBeLessThanOrEqual(narrowCol.ws.right + 1);
+    expect(narrowCol.footer.bottom, `${width}px footer inside sheet`).toBeLessThanOrEqual(narrowCol.ws.bottom + 1);
+  }
+  // At 1024px the middle column scrolls to the form footer while the form stays in bounds.
   await phone.setViewportSize({ width: 1024, height: 844 });
   await phone.waitForTimeout(300);
   const scrolled = await phone.evaluate(() => {
-    const mid = document.getElementById("profile-column");
-    mid.scrollTop = mid.scrollHeight;
-    const header = document.getElementById("contact-sticky-header").getBoundingClientRect();
+    const host = document.getElementById("profile-column");
+    host.scrollTop = host.scrollHeight;
     const footer = document.getElementById("workspace-controls-footer").getBoundingClientRect();
-    const midRect = mid.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    const ws = document.querySelector(".card.workspace");
     return {
-      scrolled: mid.scrollTop > 0,
-      headerTop: Math.round(header.top - midRect.top),
-      headerVisible: header.top >= midRect.top - 1 && header.bottom <= midRect.bottom + 1,
-      footerVisible: footer.top >= midRect.top - 1 && footer.bottom <= midRect.bottom + 1
+      scrolled: host.scrollTop > 0,
+      footerVisible: footer.top >= hostRect.top - 1 && footer.bottom <= hostRect.bottom + 1,
+      hostOver: host.scrollWidth - host.clientWidth,
+      wsOver: ws.scrollWidth - ws.clientWidth,
+      overflow: document.documentElement.scrollWidth - window.innerWidth
     };
   });
   expect(scrolled.scrolled, "middle column scrolls").toBe(true);
-  expect(scrolled.headerVisible, "account header stays visible while scrolling").toBe(true);
-  expect(Math.abs(scrolled.headerTop), "account header pinned at top").toBeLessThanOrEqual(2);
   expect(scrolled.footerVisible, "workspace footer reachable by scrolling").toBe(true);
-  // The expand toggle works in the stacked range too.
-  const stackedExpanded = await phone.evaluate(() => {
-    if (typeof window.expandLeftWorkspace === "function") window.expandLeftWorkspace();
-    return new Promise(resolve => setTimeout(() => {
-      const left = document.getElementById("left-workspace-panel");
-      const right = document.getElementById("right-workspace-panel");
-      const ws = document.querySelector(".card.workspace");
-      const result = { expanded: left.classList.contains("expanded"), rightDisplay: getComputedStyle(right).display, leftW: left.getBoundingClientRect().width, wsW: ws.getBoundingClientRect().width };
-      if (result.expanded) window.expandLeftWorkspace();
-      resolve(result);
-    }, 400));
-  });
-  expect(stackedExpanded.expanded).toBe(true);
-  expect(stackedExpanded.rightDisplay).toBe("none");
-  expect(stackedExpanded.leftW).toBeGreaterThanOrEqual(stackedExpanded.wsW - 10);
-  await phone.waitForTimeout(450);
-  await phone.evaluate(() => { document.querySelector(".card.workspace").scrollIntoView({ block: "start" }); });
+  expect(scrolled.hostOver, "scrolled host overflow").toBeLessThanOrEqual(0);
+  expect(scrolled.wsOver, "scrolled sheet overflow").toBeLessThanOrEqual(0);
+  expect(scrolled.overflow, "scrolled page overflow").toBeLessThanOrEqual(0);
   await phone.waitForTimeout(200);
   await shot(phone, OUT_DIR, "workspace-1024.png");
-  // From 1280px the two columns return beside each other with panels over 300px wide.
-  await phone.setViewportSize({ width: 1280, height: 844 });
-  await phone.waitForTimeout(300);
-  const desktop = await measure();
-  expect(desktop.dir).toBe("row");
-  expect(desktop.left.w).toBeGreaterThan(300);
-  expect(desktop.overflow).toBeLessThanOrEqual(0);
+  // From 1280px the middle column is wider again and the form still fits without overflow.
+  for (const width of [1280, 1440]) {
+    await phone.setViewportSize({ width, height: 844 });
+    await phone.waitForTimeout(300);
+    const desktop = await measure();
+    expect(desktop.cols, `${width}px form uses six columns`).toBe(6);
+    expect(desktop.host.w, `${width}px middle column width`).toBeGreaterThan(width === 1440 ? 700 : 600);
+    expect(desktop.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(desktop.formOver, `${width}px form overflow`).toBeLessThanOrEqual(0);
+    expect(desktop.contentFits, `${width}px form fields fit`).toBe(true);
+    expect(desktop.notesW, `${width}px note width`).toBeGreaterThanOrEqual(560);
+    expect(desktop.footer.right, `${width}px footer fits the sheet`).toBeLessThanOrEqual(desktop.ws.right + 1);
+  }
   expect(phoneErrors).toEqual([]);
   await phoneCtx.close();
 
@@ -1286,17 +1311,18 @@ test("Redacted CRM: Competitor menu stays attached, shows every option and does 
   expect(luminance(dark.ink)).toBeGreaterThan(0.6);
   await page.keyboard.press("Escape");
 
-  // A resize that moves the trigger off-screen closes the menu instead of leaving it floating.
+  // The unified form keeps the trigger just at the fold at 600px tall, so resize to 480px
+  // to move it off-screen; the menu must close instead of floating without its field.
   await trigger.click();
   await expect(menu).toBeVisible();
-  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.setViewportSize({ width: 1024, height: 480 });
   await expect(menu).toBeHidden();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await page.setViewportSize({ width: 1440, height: 900 });
   expect(errors).toEqual([]);
 
-  // Phone: the menu fits the viewport, shows every option without a cut-off Done button,
-  // and reveals the Other input plus Done after Other is checked.
+  // Phone: the menu attaches on the side with room, fits the viewport, shows every option
+  // without a cut-off Done button, and reveals the Other input plus Done after Other is checked.
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const phone = await phoneCtx.newPage();
   const phoneErrors = [];
@@ -1312,16 +1338,21 @@ test("Redacted CRM: Competitor menu stays attached, shows every option and does 
     const dd = document.getElementById("competitor-dropdown");
     const m = dd.getBoundingClientRect();
     const options = [...dd.querySelectorAll(".custom-dropdown-item")];
+    const dir = dd.dataset.dropDirection;
     return {
-      gap: Math.round(d.top - m.bottom),
+      dir,
+      gap: Math.round(dir === "up" ? d.top - m.bottom : m.top - d.bottom),
+      aligned: Math.abs(m.left - d.left) <= 1 && Math.abs(m.right - d.right) <= 1,
       allOptionsVisible: options.every(el => { const r = el.getBoundingClientRect(); return r.top >= m.top - 1 && r.bottom <= m.bottom + 1; }),
       scrolls: dd.scrollHeight > dd.clientHeight + 1,
       insideViewport: m.left >= 0 && m.right <= innerWidth && m.top >= 0 && m.bottom <= innerHeight,
       doneHidden: getComputedStyle(dd.querySelector("button")).display === "none"
     };
   });
-  expect(mobile.gap).toBeGreaterThanOrEqual(4);
+  expect(["up", "down"]).toContain(mobile.dir);
+  expect(mobile.gap, "phone menu sits next to the field").toBeGreaterThanOrEqual(4);
   expect(mobile.gap).toBeLessThanOrEqual(6);
+  expect(mobile.aligned, "phone menu aligns with the field").toBe(true);
   expect(mobile.allOptionsVisible).toBe(true);
   expect(mobile.scrolls).toBe(false);
   expect(mobile.insideViewport).toBe(true);

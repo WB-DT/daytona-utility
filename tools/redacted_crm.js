@@ -233,9 +233,26 @@
     if (label && detail != null) setText(label, detail);
   }
 
+  // Let the call note grow with its text so a long note stays easy to read.
+  function resizeNoteInput() {
+    var note = document.getElementById('qb-notes-input');
+    if (!note) return;
+    var compact = !!(window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
+    var minHeight = compact ? 104 : 92;
+    var maxHeight = 360;
+    note.style.setProperty('height', 'auto', 'important');
+    var contentHeight = note.scrollHeight;
+    var nextHeight = Math.max(minHeight, Math.min(contentHeight, maxHeight));
+    note.style.setProperty('height', nextHeight + 'px', 'important');
+    note.style.setProperty('min-height', minHeight + 'px', 'important');
+    note.style.setProperty('max-height', maxHeight + 'px', 'important');
+    note.style.setProperty('overflow-y', contentHeight > maxHeight + 1 ? 'auto' : 'hidden', 'important');
+  }
+
   function syncCallFlow() {
     var flow = document.getElementById('crm-callflow');
     if (!flow) return;
+    resizeNoteInput();
     var company = textOf('#acct-company');
     var accountNumber = textOf('#acct-number-header');
     var selected = !!company && !isPlaceholder(company);
@@ -739,6 +756,8 @@
       profile.insertBefore(flow, profile.firstChild);
     }
 
+    buildUnifiedForm();
+
     var expandBtn = document.querySelector('#left-workspace-panel button[onclick*="expandLeftWorkspace"]');
     if (expandBtn && !expandBtn.hasAttribute('aria-label')) expandBtn.setAttribute('aria-label', 'Toggle note box full width');
 
@@ -764,6 +783,317 @@
 
     ensureHeaderLayout(host);
     bindThemeToggle();
+  }
+
+  // Rebuild the middle column as one visible form: every field keeps its id and host handler,
+  // gets a real label, and sits in a single grid with one scroll area.
+  function buildUnifiedForm() {
+    var host = document.getElementById('profile-column');
+    if (!host || host.classList.contains('crm-form-built')) return;
+    var ws = host.querySelector('.card.workspace');
+    var header = document.getElementById('contact-sticky-header');
+    var flow = document.getElementById('crm-callflow');
+    var left = document.getElementById('left-workspace-panel');
+    var right = document.getElementById('right-workspace-panel');
+    if (!ws || !header || !flow || !left || !right) return;
+    var wsRow = left.parentElement;
+
+    host.classList.add('crm-form-host');
+    ws.classList.add('crm-form-sheet');
+    header.classList.add('crm-form-head');
+    flow.classList.add('crm-form-flow');
+    header.classList.remove('contact-section-collapsed');
+    if (typeof MutationObserver !== 'undefined') {
+      new MutationObserver(function () {
+        if (header.classList.contains('contact-section-collapsed')) header.classList.remove('contact-section-collapsed');
+      }).observe(header, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    var headRow = document.getElementById('profile-card-header');
+    var actions = headRow ? headRow.querySelector('.crm-form-head-actions') : null;
+    if (headRow && !actions) {
+      actions = document.createElement('div');
+      actions.className = 'crm-form-head-actions';
+      headRow.appendChild(actions);
+    }
+    var flowAction = document.getElementById('crm-flow-action');
+    var saveBtn = document.getElementById('crm-save-btn');
+    if (actions) {
+      if (flowAction) actions.appendChild(flowAction);
+      if (saveBtn) actions.appendChild(saveBtn);
+    }
+    var collapseBtn = header.querySelector('.contact-collapse-btn');
+    if (collapseBtn) {
+      collapseBtn.hidden = true;
+      collapseBtn.setAttribute('aria-hidden', 'true');
+      collapseBtn.tabIndex = -1;
+    }
+    var flowId = flow.querySelector('.crm-flow-id');
+    if (flowId) flowId.setAttribute('hidden', '');
+    var flowHeadRight = flow.querySelector('.crm-flow-head-right');
+    if (flowHeadRight) flowHeadRight.setAttribute('hidden', '');
+
+    function makeField(cls) {
+      var el = document.createElement('div');
+      el.className = 'crm-field ' + (cls || '');
+      return el;
+    }
+
+    var body = document.createElement('div');
+    body.id = 'crm-form-body';
+    body.className = 'crm-form-body';
+    ws.insertBefore(body, ws.firstChild);
+
+    // 1. Contact name, phone, email: real labels, moved into the form grid.
+    var contactGrid = header.querySelector('.grid.grid-cols-4');
+    if (contactGrid) {
+      var contactSpec = { 'contact-name-most': 'Contact name', 'contact-phone-primary': 'Phone', 'contact-email-most': 'Email' };
+      Array.prototype.slice.call(contactGrid.children).forEach(function (cell) {
+        var input = cell.querySelector('input[id]');
+        var text = input && contactSpec[input.id];
+        if (!text) { cell.hidden = true; header.appendChild(cell); return; }
+        var oldLabel = cell.querySelector('label');
+        var label = document.createElement('label');
+        label.className = 'crm-field-label';
+        label.setAttribute('for', input.id);
+        label.textContent = text;
+        if (oldLabel && oldLabel.parentNode) oldLabel.parentNode.replaceChild(label, oldLabel);
+        else cell.insertBefore(label, cell.firstChild);
+        input.readOnly = true;
+        input.setAttribute('placeholder', '\u2014');
+        input.setAttribute('title', 'Click to copy');
+        var copyIcon = document.createElement('span');
+        copyIcon.className = 'crm-copy-icon';
+        copyIcon.setAttribute('aria-hidden', 'true');
+        copyIcon.innerHTML = '<i class="fas fa-copy"></i>';
+        cell.appendChild(copyIcon);
+        input.addEventListener('keydown', function (event) {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            input.click();
+          }
+        });
+        cell.addEventListener('click', function (event) {
+          if (event.target !== input) input.click();
+        });
+        cell.classList.add('crm-field', 'crm-contact-copy', 'crm-readonly-field');
+        cell.removeAttribute('style');
+        body.appendChild(cell);
+      });
+      contactGrid.remove();
+    }
+
+    // 2. Quick copy bar above the call note.
+    var toolbar = document.getElementById('workspace-copy-toolbar');
+    if (toolbar) {
+      var copyLabelSpan = toolbar.querySelector('.workspace-copy-label span');
+      if (copyLabelSpan) copyLabelSpan.textContent = 'Quick copy';
+      toolbar.classList.add('crm-form-copy');
+      body.appendChild(toolbar);
+    }
+
+    // 3. Call note field with a visible label and the save controls.
+    var noteField = makeField('crm-span-6 crm-field-note');
+    var noteHead = document.createElement('div');
+    noteHead.className = 'crm-field-head';
+    var noteLabel = document.createElement('label');
+    noteLabel.className = 'crm-field-label';
+    noteLabel.setAttribute('for', 'qb-notes-input');
+    noteLabel.textContent = 'Call note';
+    noteHead.appendChild(noteLabel);
+    var noteBox = document.getElementById('note-entry-box');
+    var templateButton = noteBox ? noteBox.querySelector('button[onclick*="insertTemplate"]') : null;
+    var saveControls = document.getElementById('save-controls');
+    var noteTools = document.createElement('div');
+    noteTools.className = 'crm-note-tools';
+    if (templateButton) noteTools.appendChild(templateButton);
+    if (saveControls) noteTools.appendChild(saveControls);
+    if (noteTools.childNodes.length) noteHead.appendChild(noteTools);
+    noteField.appendChild(noteHead);
+    if (noteBox) noteField.appendChild(noteBox);
+    var noteInput = noteBox ? noteBox.querySelector('#qb-notes-input') : document.getElementById('qb-notes-input');
+    if (noteInput) {
+      noteInput.setAttribute('placeholder', 'Write a call note...');
+      noteInput.setAttribute('aria-label', 'Call note');
+    }
+    body.appendChild(noteField);
+
+    // 4. Locations, decision maker and competitor fields.
+    var detailGrid = left.querySelector('div.grid.grid-cols-4');
+    if (detailGrid) {
+      Array.prototype.slice.call(detailGrid.children).forEach(function (cell) {
+        var label = cell.querySelector(':scope > label');
+        if (cell.id === 'competitor-container') {
+          var control = document.createElement('div');
+          control.className = 'crm-competitor-control';
+          var display = document.getElementById('competitor-display');
+          var hiddenInput = document.getElementById('input-competitor');
+          var dropdown = document.getElementById('competitor-dropdown');
+          if (label) {
+            label.className = 'crm-field-label';
+            label.setAttribute('for', 'competitor-display');
+            label.textContent = 'Competitor';
+            cell.insertBefore(label, cell.firstChild);
+          }
+          if (display) control.appendChild(display);
+          if (hiddenInput) control.appendChild(hiddenInput);
+          if (dropdown) control.appendChild(dropdown);
+          cell.appendChild(control);
+        } else {
+          var input = cell.querySelector('input[id]');
+          if (label && input) {
+            label.className = 'crm-field-label';
+            label.setAttribute('for', input.id);
+            label.textContent = input.id === 'input-location' ? 'Locations' : 'Decision maker';
+            cell.insertBefore(label, cell.firstChild);
+            label.removeAttribute('style');
+            input.setAttribute('placeholder', input.id === 'input-location' ? 'Add locations' : 'Add decision maker');
+          }
+        }
+        cell.classList.add('crm-field');
+        body.appendChild(cell);
+      });
+      detailGrid.remove();
+    }
+
+    // 5. Follow-up and email template share one row.
+    var followBlock = null;
+    Array.prototype.slice.call(right.children).forEach(function (child) {
+      if (child.querySelector && child.querySelector('#follow-up-date')) followBlock = child;
+    });
+    if (followBlock) {
+      var fDate = document.getElementById('follow-up-date');
+      var fTime = document.getElementById('follow-up-time');
+      var createBtn = Array.prototype.slice.call(followBlock.querySelectorAll('button')).filter(function (b) {
+        return /Create Event/i.test(b.textContent || '');
+      })[0];
+      followBlock.className = 'crm-field crm-span-3 crm-field-followup';
+      followBlock.removeAttribute('style');
+      followBlock.textContent = '';
+      var fLegend = document.createElement('span');
+      fLegend.className = 'crm-field-label';
+      fLegend.id = 'crm-followup-label';
+      fLegend.textContent = 'Follow-up';
+      followBlock.appendChild(fLegend);
+      var fRow = document.createElement('div');
+      fRow.className = 'crm-followup-row';
+      fRow.setAttribute('role', 'group');
+      fRow.setAttribute('aria-labelledby', 'crm-followup-label');
+      function addSub(input, text) {
+        var sub = document.createElement('div');
+        sub.className = 'crm-subfield';
+        var lab = document.createElement('label');
+        lab.className = 'crm-subfield-label';
+        lab.setAttribute('for', input.id);
+        lab.textContent = text;
+        sub.appendChild(lab);
+        sub.appendChild(input);
+        fRow.appendChild(sub);
+      }
+      if (fDate) addSub(fDate, 'Date');
+      if (fTime) addSub(fTime, 'Time');
+      if (createBtn) {
+        var actionSub = document.createElement('div');
+        actionSub.className = 'crm-subfield crm-subfield-action';
+        createBtn.classList.add('crm-create-event');
+        actionSub.appendChild(createBtn);
+        fRow.appendChild(actionSub);
+      }
+      followBlock.appendChild(fRow);
+      body.appendChild(followBlock);
+    }
+
+    var emailCard = document.getElementById('email-template-card');
+    if (emailCard) {
+      var emailLabel = emailCard.querySelector('label');
+      if (emailLabel) {
+        emailLabel.className = 'crm-field-label crm-email-label';
+        emailLabel.setAttribute('for', 'email-template-dropdown');
+        emailLabel.textContent = 'Email template';
+      }
+      emailCard.classList.add('crm-field', 'crm-span-3', 'crm-field-email');
+      body.appendChild(emailCard);
+    }
+
+    // 6. Current action strategy: first block in the form, above the contact tiles.
+    var strategyBlock = right.firstElementChild;
+    if (strategyBlock && strategyBlock.querySelector('.form-wide-container')) {
+      strategyBlock.classList.add('crm-field', 'crm-span-6', 'crm-field-strategy');
+      var strategySpan = strategyBlock.querySelector('.form-wide-container span');
+      if (strategySpan && /action strategy/i.test(strategySpan.textContent || '')) strategySpan.textContent = 'Current action strategy';
+      body.insertBefore(strategyBlock, body.firstChild);
+    }
+
+    // 7. Quick links, grouped into tools and scripts.
+    var quickGrid = document.getElementById('quick-action-grid');
+    if (quickGrid) {
+      var quickField = makeField('crm-span-6 crm-field-links');
+      var quickLabel = document.createElement('span');
+      quickLabel.className = 'crm-field-label';
+      quickLabel.id = 'crm-quick-links-label';
+      quickLabel.textContent = 'Quick links';
+      quickField.appendChild(quickLabel);
+      var quickButtons = Array.prototype.slice.call(quickGrid.querySelectorAll('.quick-action-btn'));
+      var scriptButtons = quickButtons.filter(function (button) {
+        return button.id === 'btn-script' || button.id === 'btn-diesel-surcharge-script';
+      });
+      var toolButtons = quickButtons.filter(function (button) { return scriptButtons.indexOf(button) < 0; });
+      quickGrid.textContent = '';
+      quickGrid.classList.remove('crm-quick-grid');
+      quickGrid.classList.add('crm-quick-groups');
+      quickGrid.removeAttribute('style');
+      function addQuickGroup(key, labelText, list) {
+        var group = document.createElement('div');
+        group.className = 'crm-quick-group';
+        group.dataset.quickGroup = key;
+        var groupLabel = document.createElement('span');
+        groupLabel.className = 'crm-quick-group-label';
+        groupLabel.id = 'crm-quick-group-' + key;
+        groupLabel.textContent = labelText;
+        var grid = document.createElement('div');
+        grid.className = 'crm-quick-group-grid';
+        grid.setAttribute('role', 'group');
+        grid.setAttribute('aria-labelledby', groupLabel.id);
+        list.forEach(function (button) { grid.appendChild(button); });
+        group.appendChild(groupLabel);
+        group.appendChild(grid);
+        quickGrid.appendChild(group);
+      }
+      addQuickGroup('tools', 'Tools', toolButtons);
+      addQuickGroup('scripts', 'Scripts', scriptButtons);
+      quickField.appendChild(quickGrid);
+      body.appendChild(quickField);
+    }
+
+    // 8. Lead conversion fields (shown for lead records by the host).
+    var leadPanel = document.getElementById('lead-workspace-panel');
+    if (leadPanel) {
+      leadPanel.classList.add('crm-field', 'crm-span-6', 'crm-field-lead');
+      var leadLabel = leadPanel.querySelector('label:not(.lead-choice-card)');
+      if (leadLabel) leadLabel.setAttribute('for', 'lead-account-number');
+      body.appendChild(leadPanel);
+    }
+
+    // 9. Form actions at the end of the same form.
+    var footer = document.getElementById('workspace-controls-footer');
+    if (footer) {
+      footer.classList.add('crm-form-footer');
+      footer.classList.remove('absolute', 'bottom-0', 'left-0', 'w-full');
+      footer.removeAttribute('style');
+      body.appendChild(footer);
+    }
+
+    var otherInput = document.getElementById('comp-other-text');
+    if (otherInput && !otherInput.getAttribute('aria-label')) otherInput.setAttribute('aria-label', 'Other competitor');
+
+    if (wsRow && wsRow !== ws) wsRow.remove();
+    left.hidden = true;
+    right.hidden = true;
+    ws.appendChild(left);
+    ws.appendChild(right);
+    host.classList.add('crm-form-built');
+    if (window.requestAnimationFrame) window.requestAnimationFrame(resizeNoteInput);
+    else setTimeout(resizeNoteInput, 0);
   }
 
   // The host email modal markup has no handlers for Bold, Italic, Underline,
@@ -1174,7 +1504,7 @@
     installBrandGuards();
     refreshGalleryOutcome();
     scheduleSync();
-    window.addEventListener('resize', syncSortDropdownWidth);
+    window.addEventListener('resize', function () { syncSortDropdownWidth(); resizeNoteInput(); });
     setInterval(function () {
       var main = document.getElementById('main-app-container');
       if (main && getComputedStyle(main).display !== 'none') {
