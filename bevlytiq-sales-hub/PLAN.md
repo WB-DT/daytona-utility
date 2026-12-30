@@ -3,10 +3,10 @@
 **Goal:** One working copy of `BevLytiq_Sales_Hub.html` that reads and writes Dataverse through the three Power Query sources the team gave us, and keeps the original demo mode.
 
 **Files**
-- App (deliverable): `release/daytona-utility-main/BevLytiq_Sales_Hub.html` (single file, build tag `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28: 196,885 bytes, sha256 `f6c216512d0bcebf18196d05b108f8158f0af0003dbb66bce26d37dcb534c8b3`; published to `main` at repo root `BevLytiq_Sales_Hub.html`: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`)
+- App (deliverable): `release/daytona-utility-main/BevLytiq_Sales_Hub.html` (single file, build tag `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; cache/offline pass 2026-12-30: 230,429 bytes, sha256 `35294f6e3a054696b2332879e408c9d5c4b4ed5e3e79887acd9690e54f022bc7`; local review fixes not yet pushed; published root copy will update on push; Pages URL `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`)
 - Engine source: `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` (built into the app by `bevlytiq-sales-hub/tools/build_app.py`)
 - Fixtures: `bevlytiq-sales-hub/mock-data.json` (deal mode), `mock-data-logmode.json` (log mode), built by `tools/make_fixture.py`
-- Tests: `tests/bevlytiq-sales-hub.spec.js` (30 tests), `tests/helpers/bevlytiq-session.js`
+- Tests: `tests/bevlytiq-sales-hub.spec.js` (52 tests), `tests/helpers/bevlytiq-session.js`
 - Tour spec: `bevlytiq-sales-hub/tools/guide.json`; outputs in `guide/bevlytiq/`
 
 **Origin and auth (read from the app)**
@@ -70,6 +70,8 @@
 | Overlay reload: table without payload column keeps notes, edited price and new task after reload | needs sign-in (stub) |
 | Overlay reload: log mode without payload column keeps notes after reload | needs sign-in (stub) |
 | Unknown stage labels: keyword-mapped to the nearest stage, unmatched listed in a note | needs sign-in (stub) |
+
+**Review fix pass (2026-12-30):** T8 (empty board search says `No deals match`) and T14 (Enter on the Import file input does not run Merge) fixed with named tests; added a large-workspace online-overlay offline-reload test. Full suite 52/52 twice. Review fixes are local and not pushed.
 
 **Stages (html-app-team)**
 - [x] 0 Intake, [x] 1 Plan, [x] 2 Design (kept the app's existing design system; no new visuals), [x] 3 Build (node --check clean), [x] 4 Data and sign-in

@@ -84,3 +84,10 @@ L1-L5 in `TEST-REPORT.md`: real sign-in on the Pages origin, real column/entity 
 ## E. Closed as not reproducible / no defect
 
 FE-2 list view already shows "No deals match."; Board empty-column text is kept as a suggestion. All validation probes in `chaos-report.md` (blank names, malformed import, XSS, double submit, huge/negative inline prices) passed with no change.
+
+## F. Review fix pass (2026-12-30)
+
+- **T8 — Fixed:** Pipeline board empty columns now say `No deals match` when a search or deal-type filter is active. Empty columns without a filter still say `Drop a deal here`. Test: `pipeline board search: empty filter results say No deals match, not Drop a deal here`.
+- **T14 — Fixed:** the dialog Enter-to-submit rule now excludes `input[type=file]`, so Enter on the Import file picker leaves the dialog open and does not run Merge. Test: `import dialog: Enter on the file input does not run Merge`.
+- Added `large workspace: an online no-payload edit survives an offline reload through the saved overlay` for the IndexedDB view/overlay restore path.
+- Still later suggestions, not defects: T9, T10, T11, T12, T13. Build: 230,429 bytes, sha256 `35294f6e…`; suite 52 passed twice. Local only; not pushed.

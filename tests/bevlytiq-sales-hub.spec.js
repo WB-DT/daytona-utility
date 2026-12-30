@@ -1536,3 +1536,60 @@ test("large workspace: an offline edit survives an offline reload and stays queu
   expect(pending).toEqual(["Offline large workspace edit survives"]);
   expect(errors).toEqual([]);
 });
+
+test("pipeline board search: empty filter results say No deals match, not Drop a deal here", async ({ page }) => {
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  await page.locator("#d-pq").fill("zzzz-no-deal");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("0 deals shown");
+  const empties = page.locator("#d-board .colm .empty");
+  await expect(empties).toHaveCount(4);
+  for (const text of await empties.allTextContents()) expect(text.trim()).toBe("No deals match");
+  await expect(page.locator("#d-board")).not.toContainText("Drop a deal here");
+  expect(errors).toEqual([]);
+});
+
+test("import dialog: Enter on the file input does not run Merge", async ({ page }) => {
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
+  await page.locator("#desk .side").getByRole("button", { name: "Import data" }).click();
+  await expect(page.locator("#modal")).toHaveClass(/on/);
+  await page.locator("#mx-if").dispatchEvent("keydown", { key: "Enter" });
+  await page.waitForTimeout(150);
+  await expect(page.locator("#toast")).not.toContainText("Choose a file or paste the JSON first");
+  await expect(page.locator("#modal")).toHaveClass(/on/);
+  expect(errors).toEqual([]);
+});
+
+test("large workspace: an online no-payload edit survives an offline reload through the saved overlay", async ({ page }) => {
+  const rows = [];
+  for (let n = 1; n <= 2501; n++) {
+    rows.push(realLogRow(n, "Holly Evans", n === 1 ? "Harkins Overlay Account" : "Account " + n, "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change"));
+  }
+  const fixture = realLogFixture(rows);
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  expect(await page.evaluate(() => localStorage.getItem("bevlytiq-sales-hub-live-v1"))).toBeNull();
+  const openUniqueDeal = async () => {
+    await H.navButton(page, "Pipeline").click();
+    await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+    await page.locator("#d-pq").fill("Harkins Overlay Account");
+    await page.locator("#d-main table.tbl tbody tr", { hasText: "Harkins Overlay Account" }).first().click();
+    await page.locator("#d-main h1", { hasText: "Harkins Overlay Account" }).waitFor({ timeout: 10000 });
+  };
+  await openUniqueDeal();
+  const notes = page.locator('#d-main textarea[data-ed="notes"]');
+  await notes.fill("Online edit kept in the saved overlay");
+  await notes.blur();
+  const w = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && String(x.body.cr714_fulldetaileddescriptionofissue || "").includes("Online edit kept"));
+  expect(w.body.cr714_payload).toBeUndefined();
+  await expect(page.locator("#d-main [data-outbox]")).toHaveCount(0);
+
+  await page.evaluate(() => sessionStorage.setItem("__mockSilentFail", "1"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Last synced copy");
+  await openUniqueDeal();
+  await expect(page.locator('#d-main textarea[data-ed="notes"]')).toHaveValue("Online edit kept in the saved overlay");
+  expect(errors).toEqual([]);
+});

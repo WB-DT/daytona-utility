@@ -34,3 +34,11 @@ Target: `release/daytona-utility-main/BevLytiq_Sales_Hub.html`. Publish pass (20
 1. Remove `'unsafe-inline'` from `script-src` if the app is ever split into an HTML + JS file (S1).
 2. Optionally shorten MSAL cache lifetime / switch to session storage if the team registration allows (S3).
 3. Add column allow-listing per environment if the payload column is ever exposed to a wider audience (S4).
+
+## Review pass addendum (2026-12-30)
+
+Build 230,429 bytes, sha256 `35294f6e3a054696b2332879e408c9d5c4b4ed5e3e79887acd9690e54f022bc7`. Read-only check of the loading screen and IndexedDB cache changes:
+- No new secret, token, external script, URL or network call. CSP is unchanged.
+- New data at rest: IndexedDB `bevlytiq-sales-hub-cache` stores raw rows, table metadata, the normalized view and pending edits (no access tokens). Sign out clears it (`cacheClear()`). This extends S3 from localStorage to IndexedDB; accepted offline design.
+- XSS sinks: 7 `innerHTML` uses remain, same as the round-4 count; the loading screen updates only `textContent` and fixed DOM nodes. Cached rows and edits pass through `sanitizeOpp` / `sanitizeTask` before render.
+- No Critical or High findings. T8/T14 fixes are text and key-handler changes only.

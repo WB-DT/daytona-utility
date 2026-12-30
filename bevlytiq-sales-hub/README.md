@@ -4,7 +4,7 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 
 ## Files
 
-- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 230,322 bytes, sha256 `9e5bcfe9746023686b035f1b66d18fc8577cc6ae69685ef655028733ec9a5a52`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata, row-id, real column mapping, temporary rep filter, write-safe mappings and equipment pricing 2026-12-29; customer contact mapping and W.B. Mason submitter display, account number, service address and hours mapping, Sale totals in pipeline list and cards, native workflow columns and payload mapping 2026-12-30; loading screen, IndexedDB row cache and incremental modifiedon refresh, large-workspace offline edit cache, small-table incremental cache 2026-12-30)
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 230,429 bytes, sha256 `35294f6e3a054696b2332879e408c9d5c4b4ed5e3e79887acd9690e54f022bc7`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata, row-id, real column mapping, temporary rep filter, write-safe mappings and equipment pricing 2026-12-29; customer contact mapping and W.B. Mason submitter display, account number, service address and hours mapping, Sale totals in pipeline list and cards, native workflow columns and payload mapping 2026-12-30; loading screen, IndexedDB row cache and incremental modifiedon refresh, large-workspace offline edit cache, small-table incremental cache, board empty-search wording and Import Enter-key fixes 2026-12-30)
 - `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
 - `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
 - `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
@@ -12,7 +12,7 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 - `bevlytiq-sales-hub/tools/make_fixture.py` — rebuilds the fake fixtures
 - `bevlytiq-sales-hub/tools/guide.json` — tour spec for the guide deck and video
 - `bevlytiq-sales-hub/mock-data.json`, `mock-data-logmode.json` — fake test data (deal mode and log mode)
-- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (48 tests) with fake MSAL and fake Dataverse
+- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (52 tests) with fake MSAL and fake Dataverse
 - Guide outputs: `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides), `guide/bevlytiq/preview.html`, `guide/bevlytiq/demo.webm`, `guide/bevlytiq/steps.json`, `guide/bevlytiq/sections.json`
 - Reports: `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `RELEASE.md`, `security-report.md`, `threat-model.md`, `static-analysis.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`, `fresh-eyes-report.md`, `power-user-report.md`, `chaos-report.md`, `mobile-report.md`, `PLAN.md`
 - Round table: `test-results/bevlytiq-sales-hub/roundtable/` (`app.json`, `live-log.jsonl`, before/after screenshots)
@@ -28,6 +28,13 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 - `cr714_employeeinformation1` and `cr714_employeetable_crm_sync` are also saved in IndexedDB after the first load and refreshed with `modifiedon gt <cursor>` on later visits.
 - The Data connection dialog has `Refresh changed rows` (incremental) and `Reload all rows` (full rebuild).
 - Live timing (2026-12-30, read-only copied Chrome session, local fixed build at the published origin): first visit 78.7 s, 27 GETs, 41,192 log rows + 579 roster rows + 8,615 sync rows saved in IndexedDB and a 41,192-deal view. Second visit opened the cached view in 0.86 s and reached `Dataverse live` in 4.4 s, 18 GETs, with only `modifiedon gt` requests for all three data tables. 0 writes, 0 errors.
+
+## Review fixes (2026-12-30)
+
+- Pipeline board: when a search or deal-type filter returns no deals, each empty column now says `No deals match` instead of `Drop a deal here`. Without a filter, the drop hint stays.
+- Import dialog: Enter on the `Backup file` input no longer runs Merge and no longer shows the `Choose a file or paste the JSON first` toast. Enter still runs the primary action on text fields (New opportunity, Add task).
+- Large workspace: added a test that an online edit saved only in the browser overlay (no payload column) survives an offline reload through the saved IndexedDB view.
+- Build: 230,429 bytes, sha256 `35294f6e3a054696b2332879e408c9d5c4b4ed5e3e79887acd9690e54f022bc7`. Playwright suite: 52 passed (29.2 s), run twice.
 
 ## Origin and sign-in
 
