@@ -11717,7 +11717,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var period = selectedText('review-period') || raw('review-period');
     var rows = kpiRows();
     var counts = { EE: 0, ME: 0, BE: 0 };
-    rows.forEach(function (row) { if (Object.prototype.hasOwnProperty.call(counts, row.currentRating)) counts[row.currentRating] += 1; });
+    rows.forEach(function (row) {
+      [row.previousRating, row.currentRating].forEach(function (code) {
+        if (code && Object.prototype.hasOwnProperty.call(counts, code)) counts[code] += 1;
+      });
+    });
     var isExtended = Boolean(typeValue && typeValue !== 'eom' && typeValue !== 'eoq');
     var lastMonthText = raw('eom-opportunities-last-month') || (typeof window.getOpportunitiesLastMonthV52518 === 'function' ? window.getOpportunitiesLastMonthV52518() : '');
     return {

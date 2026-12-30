@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.51`.
+- Core script query: `performance-review-core.v524.js?v=525.52`.
 
 ## Sign-in and data
 
@@ -73,7 +73,7 @@ Rating pill colors (preview and Word export):
 3. Complete the acknowledgement and sign-off, then **Complete & Submit Review**. Submission writes the review to Dataverse and needs a signed-in session.
 4. **Back to Review** returns to Step 2.
 
-The exported `.docx` uses the same rating pills as the preview. This includes the scorecard, the legend and the Overall/Attendance rating boxes.
+The exported `.docx` uses the same rating pills as the preview. This includes the scorecard, the legend and the Overall/Attendance rating boxes. The Exceeds / Meets / Below counter below the KPI table counts every rating pill in the KPI table, in both the Last Month and This Month rows.
 
 The Word file keeps the review in one portrait flow, then gives each Dataverse reporting table its own landscape page:
 

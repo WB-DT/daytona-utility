@@ -1011,6 +1011,7 @@ test.describe("Performance Review Portal", () => {
       });
     });
     const previewPills = previewRaw.map((pill) => ({ text: pill.text, bg: toHex(pill.bg), fg: toHex(pill.color) }));
+    const previewSummary = await page.evaluate(() => [...document.querySelectorAll("#page3-actual-review-document .prd-summary-strip div b")].map((el) => el.textContent.trim()));
 
     // Put one small Dataverse table in each report card so the DOCX includes both reports.
     await page.evaluate(() => {
@@ -1089,6 +1090,7 @@ test.describe("Performance Review Portal", () => {
       const coachingSection = sections.findIndex((s) => s.tables.some((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text) && /SMART ACTION PLAN/i.test(t.text)));
       const scorecardTable = sections[scorecardSection]?.tables.find((t) => /PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text));
       const coachingTable = sections[coachingSection]?.tables.find((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text));
+      const summaryTable = sections[scorecardSection]?.tables.find((t) => /^\d+\s+EXCEEDS\s+\d+\s+MEETS\s+\d+\s+BELOW$/i.test(t.text.trim()));
       const reportSection = (needle) => sections.findIndex((s) => s.tables.some((t) => t.text.toUpperCase().includes(needle)));
       return {
         pills,
@@ -1097,6 +1099,7 @@ test.describe("Performance Review Portal", () => {
         sectionTableCounts: sections.map((s) => s.tables.length),
         scorecardSection,
         coachingSection,
+        summaryText: summaryTable ? summaryTable.text.trim() : "",
         loginReportSection: reportSection("SCHEDULED SHIFT"),
         avayaReportSection: reportSection("ACD CALLS"),
         reportTableCounts: sections.map((s) => s.tables.filter((t) => /SCHEDULED SHIFT|ACD CALLS/.test(t.text.toUpperCase())).length),
@@ -1122,6 +1125,9 @@ test.describe("Performance Review Portal", () => {
       expect(pill.fg, `${pill.text} DOCX text color`).toBe(expected[pill.text].fg);
     }
     expect(docx.pills).toEqual(previewPills);
+    // The counter counts every KPI table rating pill, including Meets and Last Month ratings.
+    expect(previewSummary).toEqual(["2", "1", "1"]);
+    expect(docx.summaryText).toBe("2 EXCEEDS 1 MEETS 1 BELOW");
     // The review stays together in one portrait flow; each Dataverse report starts on its own landscape page.
     expect(docx.sectionOrients).toEqual(["portrait", "landscape", "landscape"]);
     expect(docx.scorecardSection).toBe(0);
