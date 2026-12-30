@@ -370,6 +370,7 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
   }
   const projectsWithoutWorkflow = projects.filter(app => !withWorkflow.has(app.id)).map(app => ({ id: app.id, name: app.name }));
   const projectsWithWorkflow = projects.filter(app => withWorkflow.has(app.id)).map(app => ({ id: app.id, name: app.name }));
+  const projectsWithoutActivityThisWeek = projects.filter(app => !usedProjectIds.has(app.id)).map(app => ({ id: app.id, name: app.name }));
   return {
     ...state,
     usageSummary: {
@@ -380,6 +381,8 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
       projectsWithWorkflow,
       projectsWithoutWorkflow,
       withoutCount: projectsWithoutWorkflow.length,
+      projectsWithoutActivityThisWeek,
+      withoutActivityCount: projectsWithoutActivityThisWeek.length,
       usedProjectIds: [...usedProjectIds]
     }
   };

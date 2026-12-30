@@ -289,7 +289,9 @@ try {
       && usageSummary.withoutCount === 1 && usageSummary.projectsWithoutWorkflow?.length === 1
       && usageSummary.projectsWithoutWorkflow[0]?.id === 'bevlytiq-sales-hub'
       && usageSummary.projectsWithoutWorkflow[0]?.name === 'BevLytiq Sales Hub'
-      && usageSummary.projectsWithWorkflow?.map(item => item.id).join(',') === 'workforce,performance-review,act-managers',
+      && usageSummary.projectsWithWorkflow?.map(item => item.id).join(',') === 'workforce,performance-review,act-managers'
+      && usageSummary.withoutActivityCount === 3
+      && usageSummary.projectsWithoutActivityThisWeek?.map(item => item.id).join(',') === 'performance-review,act-managers,bevlytiq-sales-hub',
       JSON.stringify(usageSummary));
   }
   scratchDir = join(tempRoot, 'test-results', scratchId);
@@ -595,7 +597,7 @@ try {
     check('workflow API exposes tracker reminders for today', reminderApi.status === 200 && reminderApi.body.trackerReminders?.dateKey === todayKey && Array.isArray(reminderApi.body.trackerReminders?.reminders) && reminderApi.body.trackerReminders.count === reminderApi.body.trackerReminders.reminders.length && reminderApi.body.workflows?.every(item => 'trackerReminder' in item), JSON.stringify(reminderApi.body.trackerReminders));
     const usageApi = await getJson(`${base}/api/workflows`);
     const usage = usageApi.body.usageSummary || {};
-    check('workflow API exposes weekly usage summary and projects without workflows', usageApi.status === 200 && usage.weekStart <= todayKey && todayKey <= usage.weekEnd && Number.isInteger(usage.usedThisWeek) && usage.usedThisWeek >= 1 && usage.totalWorkflows === usageApi.body.workflows?.length && usage.withoutCount === (usage.projectsWithoutWorkflow || []).length && (usage.projectsWithoutWorkflow || []).every(item => typeof item.id === 'string' && typeof item.name === 'string'), JSON.stringify(usage));
+    check('workflow API exposes weekly usage summary and projects without workflows', usageApi.status === 200 && usage.weekStart <= todayKey && todayKey <= usage.weekEnd && Number.isInteger(usage.usedThisWeek) && usage.usedThisWeek >= 1 && usage.totalWorkflows === usageApi.body.workflows?.length && usage.withoutCount === (usage.projectsWithoutWorkflow || []).length && (usage.projectsWithoutWorkflow || []).every(item => typeof item.id === 'string' && typeof item.name === 'string') && usage.withoutActivityCount === (usage.projectsWithoutActivityThisWeek || []).length && (usage.projectsWithoutActivityThisWeek || []).every(item => typeof item.id === 'string' && typeof item.name === 'string'), JSON.stringify(usage));
     const cliWorkflows = runCli('workflows');
     let cliWorkflowsJson = {};
     try { cliWorkflowsJson = JSON.parse(cliWorkflows.stdout); } catch { cliWorkflowsJson = {}; }
@@ -1228,10 +1230,12 @@ try {
       hidden: document.getElementById('workflow-usage-summary')?.hidden,
       inWorkflows: Boolean(document.querySelector('#workflows #workflow-usage-summary')),
       stat: document.querySelector('#workflow-usage-summary .workflow-usage-stat')?.textContent || '',
-      missing: document.querySelector('#workflow-usage-summary .workflow-usage-missing')?.textContent || ''
+      missing: document.querySelector('#workflow-usage-summary .workflow-usage-missing:not(.workflow-usage-inactive)')?.textContent || '',
+      inactive: document.querySelector('#workflow-usage-summary .workflow-usage-inactive')?.textContent || ''
     }));
     const missingProjectNames = (usageServer.projectsWithoutWorkflow || []).map(item => item.name);
-    check('Automated workflow summary shows workflows used this week and projects with no workflow', usageView.hidden === false && usageView.inWorkflows && usageView.stat === `Workflows used this week: ${usageServer.usedThisWeek}` && usageView.missing.startsWith('Projects with no workflow: ') && (missingProjectNames.length ? missingProjectNames.every(name => usageView.missing.includes(name)) : usageView.missing === 'Projects with no workflow: none'), JSON.stringify({ usageView, usageServer }));
+    const inactiveProjectNames = (usageServer.projectsWithoutActivityThisWeek || []).map(item => item.name);
+    check('Automated workflow summary shows workflows used this week and projects with no workflow', usageView.hidden === false && usageView.inWorkflows && usageView.stat === `Workflows used this week: ${usageServer.usedThisWeek}` && usageView.missing.startsWith('Projects with no workflow: ') && (missingProjectNames.length ? missingProjectNames.every(name => usageView.missing.includes(name)) : usageView.missing === 'Projects with no workflow: none') && usageView.inactive.startsWith('Projects with no workflow activity this week: ') && (inactiveProjectNames.length ? inactiveProjectNames.every(name => usageView.inactive.includes(name)) : usageView.inactive === 'Projects with no workflow activity this week: none'), JSON.stringify({ usageView, usageServer }));
 
     // Fix requests section: severity order, composer, card actions and Team Hub notes.
     const fixServerBeforeUi = (await getJson(`${base}/api/fix-requests`)).body;

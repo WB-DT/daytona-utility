@@ -153,7 +153,13 @@
     missingWrap.append(document.createTextNode(missing.length
       ? missing.map(project => project.name || project.id || '').filter(Boolean).join(', ')
       : 'none'));
-    els.usage.append(usedStat, missingWrap);
+    const inactive = Array.isArray(summary.projectsWithoutActivityThisWeek) ? summary.projectsWithoutActivityThisWeek : [];
+    const inactiveWrap = makeNode('span', 'workflow-usage-missing workflow-usage-inactive');
+    inactiveWrap.append(makeNode('strong', '', 'Projects with no workflow activity this week: '));
+    inactiveWrap.append(document.createTextNode(inactive.length
+      ? inactive.map(project => project.name || project.id || '').filter(Boolean).join(', ')
+      : 'none'));
+    els.usage.append(usedStat, missingWrap, inactiveWrap);
   }
 
   function summaryText(counts, workflows) {
@@ -179,7 +185,12 @@
     const usage = state.usageSummary && typeof state.usageSummary === 'object' ? state.usageSummary : null;
     const signature = JSON.stringify({
       counts: state.counts || null,
-      usage: usage ? [usage.weekStart, usage.usedThisWeek, usage.withoutCount, (usage.projectsWithoutWorkflow || []).map(project => project.id || project.name || project)] : null,
+      usage: usage ? [
+        usage.weekStart, usage.usedThisWeek, usage.withoutCount,
+        (usage.projectsWithoutWorkflow || []).map(project => project.id || project.name || project),
+        usage.withoutActivityCount,
+        (usage.projectsWithoutActivityThisWeek || []).map(project => project.id || project.name || project)
+      ] : null,
       reminders: reminderList.map(item => [item.requestId, item.appId, item.dateKey, item.reason, item.message]),
       workflows: workflows.map(item => [
         item.id, item.requestId, item.title, item.severity, item.app, item.status, item.owner,
