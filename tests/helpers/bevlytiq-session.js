@@ -97,6 +97,7 @@ async function stubNetwork(page, baseUrl, fixture, opts = {}) {
     writeFail: !!opts.writeFail,
     failStatus: opts.failStatus || 400,
     failMessage: opts.failMessage || "Simulated Dataverse rejection",
+    delayLogMs: opts.delayLogMs || 0,
     nextId: 1,
   };
   Object.keys(fixture.tables).forEach((logical) => {
@@ -167,6 +168,7 @@ async function stubNetwork(page, baseUrl, fixture, opts = {}) {
             const row = rows.find((r) => r[t.idAttr] === rid);
             return row ? json(route, 200, row) : json(route, 404, { error: { message: "Record not found" } });
           }
+          if (state.delayLogMs && logical === "cr714_beveragelog") await new Promise((r) => setTimeout(r, state.delayLogMs));
           if (state.paginate) {
             const half = Math.ceil(rows.length / 2);
             if (!url.searchParams.get("$skiptoken")) return json(route, 200, { value: rows.slice(0, half), "@odata.nextLink": `https://${DV_HOST}/api/data/v9.2/${es}?$skiptoken=2` });

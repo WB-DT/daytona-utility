@@ -11,6 +11,7 @@ const DV_REDIRECT='https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.ht
 const MSAL_URL='https://alcdn.msauth.net/browser/2.14.2/js/msal-browser.min.js';
 const MSAL_SRI='sha384-ggh+EF1aSqm+Y4yvv2n17KpurNcZTeYtUZUvhPziElsstmIEubyEB6AIVpKLuZgr';
 const LIVE_CACHE='bevlytiq-sales-hub-live-v1',OUTBOX_KEY='bevlytiq-sales-hub-outbox-v1',OVERLAY_KEY='bevlytiq-sales-hub-overlay-v1';
+const CACHE_DB='bevlytiq-sales-hub-cache',CACHE_VERSION=1,SNAPSHOT_VERSION=1,CACHE_OVERLAP_MS=5*60*1000;
 const DV_TABLES={
   roster:{key:'roster',logical:'cr714_employeeinformation1',label:'Employee information',candidates:['cr714_employeeinformation1s'],idAttr:'cr714_employeeinformation1id'},
   sync:{key:'sync',logical:'cr714_employeetable_crm_sync',label:'Employee CRM sync',candidates:['cr714_employeetable_crm_syncs','cr714_employeetable_crm_sync'],idAttr:'cr714_employeetable_crm_syncid'},
@@ -39,6 +40,76 @@ function dvDateTime(v){
   const m=s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/);if(m)return m[1]+'T'+m[2]+':'+m[3];
   const d=new Date(v);return isNaN(d.getTime())?'':ymd(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
 }
+
+/* ---------- Browser cache (IndexedDB): full rows between sessions, then incremental refresh ---------- */
+let cacheDbPromise=null;
+function cacheDb(){
+  if(typeof indexedDB==='undefined')return Promise.resolve(null);
+  if(cacheDbPromise)return cacheDbPromise;
+  cacheDbPromise=new Promise(resolve=>{
+    let req;
+    try{req=indexedDB.open(CACHE_DB,CACHE_VERSION)}catch(e){resolve(null);return}
+    req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains('kv'))db.createObjectStore('kv',{keyPath:'key'});if(!db.objectStoreNames.contains('rows'))db.createObjectStore('rows')};
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>{cacheDbPromise=null;resolve(null)};
+    req.onblocked=()=>resolve(null);
+  });
+  return cacheDbPromise;
+}
+function cacheTxDone(tx){return new Promise(resolve=>{tx.oncomplete=()=>resolve(true);tx.onerror=()=>resolve(false);tx.onabort=()=>resolve(false)})}
+async function cacheGet(key){
+  try{const db=await cacheDb();if(!db)return null;return await new Promise(resolve=>{try{const tx=db.transaction('kv','readonly');const r=tx.objectStore('kv').get(key);r.onsuccess=()=>resolve(r.result||null);r.onerror=()=>resolve(null)}catch(e){resolve(null)}})}catch(e){return null}
+}
+async function cachePut(key,value){
+  try{const db=await cacheDb();if(!db)return false;const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(Object.assign({},value,{key:key}));return await cacheTxDone(tx)}catch(e){return false}
+}
+async function cacheDelete(key){
+  try{const db=await cacheDb();if(!db)return false;const tx=db.transaction('kv','readwrite');tx.objectStore('kv').delete(key);return await cacheTxDone(tx)}catch(e){return false}
+}
+async function cacheClear(){
+  try{const db=await cacheDb();if(!db)return false;const tx=db.transaction(['kv','rows'],'readwrite');tx.objectStore('kv').clear();tx.objectStore('rows').clear();return await cacheTxDone(tx)}catch(e){return false}
+}
+function cacheRowRange(acctKey,logical){const p=acctKey+'|'+logical+'|';return IDBKeyRange.bound(p,p+'\uffff')}
+async function cachePutRows(acctKey,logical,idAttr,rows){
+  if(!rows||!rows.length)return true;
+  try{const db=await cacheDb();if(!db)return false;const tx=db.transaction('rows','readwrite');const st=tx.objectStore('rows');rows.forEach(row=>{const id=rowIdOf(row,idAttr);if(id)st.put(row,acctKey+'|'+logical+'|'+id)});return await cacheTxDone(tx)}catch(e){return false}
+}
+async function cacheGetRows(acctKey,logical){
+  try{const db=await cacheDb();if(!db)return [];return await new Promise(resolve=>{try{const tx=db.transaction('rows','readonly');const r=tx.objectStore('rows').getAll(cacheRowRange(acctKey,logical));r.onsuccess=()=>resolve(Array.isArray(r.result)?r.result:[]);r.onerror=()=>resolve([])}catch(e){resolve([])}})}catch(e){return []}
+}
+async function cacheClearRows(acctKey,logical){
+  try{const db=await cacheDb();if(!db)return false;const tx=db.transaction('rows','readwrite');tx.objectStore('rows').delete(cacheRowRange(acctKey,logical));return await cacheTxDone(tx)}catch(e){return false}
+}
+function cacheAccountKey(acc){const a=acc||{};return String(a.homeAccountId||a.localAccountId||a.username||'default')}
+function cacheTableKey(acctKey,logical){return 'table:'+acctKey+':'+logical}
+function cacheViewKey(acctKey){return 'view:'+acctKey}
+function cacheSyncKey(acctKey){return 'lastsync:'+acctKey}
+function cacheEditKey(acctKey,oppId){return 'edit:'+acctKey+':'+oppId}
+async function cacheListPrefix(prefix){
+  try{const db=await cacheDb();if(!db)return [];return await new Promise(resolve=>{try{const tx=db.transaction('kv','readonly');const r=tx.objectStore('kv').getAll(IDBKeyRange.bound(prefix,prefix+'\uffff'));r.onsuccess=()=>resolve(Array.isArray(r.result)?r.result:[]);r.onerror=()=>resolve([])}catch(e){resolve([])}})}catch(e){return []}
+}
+function snapshotTableSummary(t){return t?{key:t.key,logical:t.logical,label:t.label,entitySet:t.entitySet||'',idAttr:t.idAttr||'',rowCount:t.rowCount||0,payloadCol:t.payloadCol||'',status:t.status||'ok',error:t.error||''}:null}
+function maxModifiedOn(rows){let ms=0;(rows||[]).forEach(r=>{const t=Date.parse(r&&r.modifiedon);if(t>ms)ms=t});return ms?new Date(ms).toISOString():''}
+function modifiedSinceIso(cursor){const ms=Date.parse(cursor);if(!isFinite(ms))return '';return new Date(Math.max(0,ms-CACHE_OVERLAP_MS)).toISOString()}
+function tableHasModified(info,rows){
+  if((info.attrs||[]).some(a=>a&&a.LogicalName==='modifiedon'))return true;
+  if(info.cols&&typeof info.cols.has==='function'&&info.cols.has('modifiedon'))return true;
+  return (rows||[]).some(r=>r&&r.modifiedon!==undefined&&r.modifiedon!==null&&r.modifiedon!=='');
+}
+function mergeTableRows(oldRows,changed,idAttr){
+  if(!changed||!changed.length)return oldRows;
+  const byId=new Map();
+  (oldRows||[]).forEach((r,i)=>{const id=rowIdOf(r,idAttr);if(id)byId.set(id,i)});
+  const out=(oldRows||[]).slice();
+  changed.forEach(r=>{
+    const id=rowIdOf(r,idAttr);
+    if(!id){out.push(r);return}
+    if(byId.has(id))out[byId.get(id)]=r;
+    else{byId.set(id,out.length);out.push(r)}
+  });
+  return out;
+}
+
 /* Read one column, preferring the Dataverse formatted value for option sets and lookups. */
 function dvField(row,col){
   if(!row||!col)return '';
@@ -122,14 +193,16 @@ async function dvRequest(url,opts){
     throw e;
   }
 }
-async function dvAll(url){
+async function dvAll(url,onPage){
   const origin=new URL(DV_ORG).origin;let next=url;const rows=[],seen=new Set();let pages=0;
   while(next&&pages<80){
     if(seen.has(next))throw new Error('Dataverse returned a repeated page link.');
     seen.add(next);
     const r=await dvRequest(next);const d=r.data||{};
-    if(Array.isArray(d.value))rows.push(...d.value);
+    const pageRows=Array.isArray(d.value)?d.value:[];
+    rows.push(...pageRows);
     pages++;
+    if(onPage){try{onPage({pageRows:pageRows,totalRows:rows.length,pages:pages})}catch(e){}}
     const nl=d['@odata.nextLink'];
     if(!nl){next='';break}
     let u;try{u=new URL(String(nl),DV_API)}catch(e){throw new Error('Dataverse returned an invalid next page link.')}
@@ -204,7 +277,12 @@ function resolveMap(fields,cols){
   for(const k in fields){out[k]=fields[k].find(c=>cols.has(c))||''}
   return out;
 }
-function resolveColMap(cols){return resolveMap(LOG_FIELDS,cols)}
+function resolveColMap(cols){
+  const out=resolveMap(LOG_FIELDS,cols);
+  /* cr714_name and cr714_email hold the W.B. Mason submitter only when the live customer contact columns exist. */
+  if(!cols.has('cr714_servicecontactsfirstandlastname')&&!cols.has('cr714_contactemailaddress')){delete out.submitterName;delete out.submitterEmail}
+  return out;
+}
 const EMP_FIELDS={
   name:['cr714_employeename','cr714_name','cr714_fullname','cr714_employee'],
   repName:['cr714_repname','cr714_salesrepname','cr714_rep'],
@@ -219,33 +297,67 @@ const EMP_FIELDS={
   directorFlag:['cr714_directorflag'],
   status:['cr714_status','cr714_employmentstatus']
 };
-async function loadTable(t){
-  const info={key:t.key,logical:t.logical,label:t.label,entitySet:'',idAttr:t.idAttr,rows:[],rowCount:0,status:'ok',error:'',attrs:[],cols:new Set(),map:{},schema:null,payloadCol:''};
+async function loadTable(t,opts){
+  opts=opts||{};
+  const cached=opts.cache||null,cmeta=cached&&cached.meta?cached.meta:null;
+  const info={key:t.key,logical:t.logical,label:t.label,entitySet:(cmeta&&cmeta.entitySet)||'',idAttr:(cmeta&&cmeta.idAttr)||t.idAttr,rows:[],rowCount:0,status:'ok',error:'',attrs:(cmeta&&Array.isArray(cmeta.attrs))?cmeta.attrs:[],cols:new Set(),map:{},schema:null,payloadCol:'',incremental:false,changedRows:null,changedCount:0,modifiedCursor:(cmeta&&cmeta.modifiedCursor)||'',canIncremental:!!(cmeta&&cmeta.canIncremental),schemaChanged:false,fromCache:!!cmeta,mapSig:''};
   CONN.tables[t.key]=info;
   try{
     let meta=null;
     if(CONN.capabilities.metadata!==false){meta=await dvMetadataFor(t.logical)}
     if(meta&&meta.EntitySetName){info.entitySet=meta.EntitySetName;if(meta.PrimaryIdAttribute)info.idAttr=meta.PrimaryIdAttribute}
     if(!info.entitySet){
-      let lastErr=null,found=false;
-      for(const c of t.candidates){
-        try{await dvRequest(`${DV_API}/${c}?$top=1`);info.entitySet=c;found=true;break}
-        catch(e){lastErr=e;if(e&&(e.status===401||e.status===403))throw e}
+      if(cmeta&&cmeta.entitySet){info.entitySet=cmeta.entitySet;if(cmeta.idAttr)info.idAttr=cmeta.idAttr}
+      else{
+        let lastErr=null,found=false;
+        for(const c of t.candidates){
+          try{await dvRequest(`${DV_API}/${c}?$top=1`);info.entitySet=c;found=true;break}
+          catch(e){lastErr=e;if(e&&(e.status===401||e.status===403))throw e}
+        }
+        if(!found){info.status=(lastErr&&lastErr.status===404)?'missing':'error';info.error=lastErr?dvErrorText(lastErr):'Table not found.';return info}
       }
-      if(!found){info.status=(lastErr&&lastErr.status===404)?'missing':'error';info.error=lastErr?dvErrorText(lastErr):'Table not found.';return info}
     }
-    if(!info.rows.length)info.rows=await dvAll(`${DV_API}/${encodeURIComponent(info.entitySet)}`);
-    info.rowCount=info.rows.length;
+    const base=`${DV_API}/${encodeURIComponent(info.entitySet)}`;
+    const canCache=!!(cached&&cmeta&&cmeta.complete&&Array.isArray(cached.rows)&&cached.rows.length&&!opts.forceFull&&cmeta.entitySet===info.entitySet&&(cmeta.idAttr||t.idAttr)===(info.idAttr||t.idAttr));
+    const cursor=(cmeta&&cmeta.modifiedCursor)||maxModifiedOn(cached&&cached.rows);
+    let incremental=!!(canCache&&cmeta.canIncremental&&cursor);
+    const pageFor=inc=>p=>{if(opts.onPage)opts.onPage(Object.assign({incremental:inc,idAttr:info.idAttr,entitySet:info.entitySet},p))};
+    const fullFetch=async()=>{
+      incremental=false;info.incremental=false;info.changedRows=null;
+      if(opts.onFullStart){try{opts.onFullStart(info)}catch(e){}}
+      info.rows=await dvAll(base,pageFor(false));
+      info.rowCount=info.rows.length;info.changedCount=info.rows.length;
+    };
+    info.incremental=incremental;
+    if(incremental){
+      const since=modifiedSinceIso(cursor);
+      try{
+        const changed=await dvAll(`${base}?$filter=${encodeURIComponent('modifiedon gt '+since)}&$orderby=${encodeURIComponent('modifiedon asc')}`,pageFor(true));
+        info.changedRows=changed;
+        info.rows=mergeTableRows(cached.rows,changed,info.idAttr||t.idAttr);
+        info.rowCount=info.rows.length;info.changedCount=changed.length;
+      }catch(e){
+        if(e&&e.status===401)throw e;
+        if(e&&e.status===400)await fullFetch();
+        else throw e;
+      }
+    }else{
+      await fullFetch();
+    }
     info.rows.forEach(r=>{Object.keys(r).forEach(k=>{
       if(k.startsWith('@'))return;
       if(k.startsWith('_')){const m=/^_(.+)_value(@.*)?$/.exec(k);if(m)info.cols.add(m[1]);return}
       const b=k.split('@')[0];if(b)info.cols.add(b);
     })});
-    try{info.attrs=await dvAttributesFor(t.logical)}catch(e){if(e&&e.status===401)throw e;info.attrs=[]}
+    try{const fresh=await dvAttributesFor(t.logical);if(fresh&&fresh.length)info.attrs=fresh;else if(!info.attrs.length)info.attrs=[]}
+    catch(e){if(e&&e.status===401)throw e;if(!info.attrs.length)info.attrs=[]}
     (info.attrs||[]).forEach(a=>{if(a&&a.LogicalName)info.cols.add(a.LogicalName)});
     info.schema={entitySet:info.entitySet,idAttr:info.idAttr||t.idAttr,cols:info.cols,attrs:new Map(),types:{},options:{},payloadCol:'',payloadMax:0,map:{}};
     applyAttributes(info);
     info.map=t.key==='roster'?resolveMap(EMP_FIELDS,info.cols):(t.key==='sync'?{}:resolveColMap(info.cols));info.schema.map=info.map;info.payloadCol=info.schema.payloadCol;
+    info.incremental=incremental;info.canIncremental=tableHasModified(info,info.rows);info.modifiedCursor=maxModifiedOn(info.rows);
+    info.mapSig=JSON.stringify({map:info.map,payloadCol:info.payloadCol});
+    if(cmeta&&cmeta.mapSig&&cmeta.mapSig!==info.mapSig)info.schemaChanged=true;
     return info;
   }catch(e){
     if(e&&e.status===401)throw e;

@@ -24,8 +24,13 @@ function realLogRow(n, name, account, phone, rep, agreement, request, issue, ext
     cr714_beveragelogid: "c1000000-0000-4000-8000-" + String(n).padStart(12, "0"),
     cr714_name: name,
     cr714_accountname: account,
+    cr714_customernumber: "C" + String(1000000 + n),
+    cr714_servicefulladdressmustincludesuiteofficeandzipcode: "100 Main St, Springfield, IL 62704",
+    cr714_servicedaysandhoursofoperation: "M-F 8:00 AM - 5:00 PM",
     cr714_contactphonenumber: phone,
-    cr714_email: name.split(" ")[0].toLowerCase() + "@example.com",
+    cr714_email: name.toLowerCase().replace(/\s+/g, ".") + "@wbmason.com",
+    cr714_servicecontactsfirstandlastname: name,
+    cr714_contactemailaddress: name.toLowerCase().replace(/\s+/g, ".") + "@example.com",
     cr714_salesrepname: rep,
     cr714_agreementstatus: agreement,
     cr714_typeofrequests: request,
@@ -48,8 +53,13 @@ function realLogFixture(rows) {
     { LogicalName: "cr714_beveragelogid", AttributeType: "Uniqueidentifier", IsValidForCreate: false, IsValidForUpdate: false },
     col("cr714_name", "String", { MaxLength: 200 }),
     col("cr714_accountname", "String", { MaxLength: 250 }),
+    col("cr714_customernumber", "String", { MaxLength: 50 }),
+    col("cr714_servicefulladdressmustincludesuiteofficeandzipcode", "String", { MaxLength: 500 }),
+    col("cr714_servicedaysandhoursofoperation", "String", { MaxLength: 500 }),
     col("cr714_contactphonenumber", "String", { MaxLength: 50 }),
     col("cr714_email", "String", { MaxLength: 100 }),
+    col("cr714_servicecontactsfirstandlastname", "String", { MaxLength: 200 }),
+    col("cr714_contactemailaddress", "String", { MaxLength: 200 }),
     col("cr714_salesrepname", "String", { MaxLength: 100 }),
     col("cr714_agreementstatus", "String", { MaxLength: 100 }),
     col("cr714_typeofrequests", "Memo", { MaxLength: 1045638 }),
@@ -70,6 +80,31 @@ function realLogFixture(rows) {
     realLogRow(4, "Petra Zamora", "KRSD Preschool at New London", "603-526-9166", "Petra Zamora", "Rental", "Cancellation", "wants to cancel service for the coolers at this location"),
     realLogRow(5, "Omar Feld", "Ben Co", "401-555-0100", "Ben Johnston", "Rental", "ETA", "need an ETA for the new cooler install"),
   ];
+  return fixture;
+}
+
+// Adds the recommended native workflow columns and the payload column to the live-shaped fixture.
+function withDealColumns(rows) {
+  const fixture = realLogFixture(rows);
+  const t = fixture.tables.cr714_beveragelog;
+  const col = (name, type, extra = {}) => Object.assign({ LogicalName: name, AttributeType: type, IsValidForCreate: true, IsValidForUpdate: true }, extra);
+  t.attributes.push(
+    col("cr714_stage", "String", { MaxLength: 100 }),
+    col("cr714_stageat", "DateTime"),
+    col("cr714_termmonths", "Integer"),
+    col("cr714_payload", "Memo", { MaxLength: 1048576 }),
+    col("cr714_executedat", "DateTime"),
+    col("cr714_signername", "String", { MaxLength: 120 }),
+    col("cr714_signertitle", "String", { MaxLength: 120 }),
+    col("cr714_approvaldecision", "String", { MaxLength: 40 }),
+    col("cr714_approvalby", "String", { MaxLength: 80 }),
+    col("cr714_approvalat", "DateTime"),
+    col("cr714_approvalnote", "String", { MaxLength: 500 }),
+    col("cr714_lostreason", "String", { MaxLength: 100 }),
+    col("cr714_lostcompetitor", "String", { MaxLength: 120 }),
+    col("cr714_lostat", "DateTime"),
+    col("cr714_lostnote", "String", { MaxLength: 500 })
+  );
   return fixture;
 }
 
@@ -102,6 +137,140 @@ test("live: real cr714_beveragelog columns map to contact, phone, notes, agreeme
   const typeSel = page.getByLabel("Deal type");
   await expect(typeSel.locator("option", { hasText: "Service" })).toHaveCount(1);
   await expect(typeSel.locator("option", { hasText: "Cancellation" })).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test("live: contact card maps the customer contact and email and shows the W.B. Mason submitter separately", async ({ page }) => {
+  const row = realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change", {
+    cr714_servicecontactsfirstandlastname: "Dawn Batzel",
+    cr714_contactemailaddress: "dawn.batzel@harkins.example.com",
+  });
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  const listRow = page.locator("#d-main table.tbl tbody tr").first();
+  await expect(listRow).toContainText("Dawn Batzel");
+  await expect(listRow).not.toContainText("Holly Evans");
+  await listRow.click();
+  const contactCard = page.locator("#d-main section.card", { has: page.getByRole("heading", { name: "Contact" }) });
+  await expect(contactCard).toContainText("Dawn Batzel");
+  await expect(contactCard.locator("a[href='mailto:dawn.batzel@harkins.example.com']")).toBeVisible();
+  await expect(contactCard).toContainText("W.B. Mason submitter");
+  await expect(contactCard).toContainText("Holly Evans");
+  await expect(contactCard.locator("a[href='mailto:holly.evans@wbmason.com']")).toBeVisible();
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  await expect(page.locator('#d-main [data-ed="f.contactName"]')).toHaveValue("Dawn Batzel");
+  await expect(page.locator('#d-main [data-ed="f.email"]')).toHaveValue("dawn.batzel@harkins.example.com");
+
+  // The phone Contact section shows the same customer contact and the submitter separately.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#mob nav.mtab").getByRole("button", { name: /Pipeline/ }).click();
+  await page.locator("#mob .mcard").first().click();
+  await page.locator("#mob .mhero").waitFor();
+  const mobile = page.locator("#mob");
+  await expect(mobile).toContainText("Dawn Batzel");
+  await expect(mobile).toContainText("Requested by (W.B. Mason): Holly Evans, holly.evans@wbmason.com");
+  expect(errors).toEqual([]);
+});
+
+test("live: contact edits save to the customer columns and leave the W.B. Mason submitter columns alone", async ({ page }) => {
+  const row = realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change", {
+    cr714_servicecontactsfirstandlastname: "Dawn Batzel",
+    cr714_contactemailaddress: "dawn.batzel@harkins.example.com",
+  });
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Harkins Builders");
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  const name = page.locator('#d-main [data-ed="f.contactName"]');
+  await name.fill("Dawn Batzel-Smith");
+  await name.blur();
+  const w1 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_servicecontactsfirstandlastname === "Dawn Batzel-Smith");
+  expect(w1.id).toBe("c1000000-0000-4000-8000-000000000001");
+  expect(w1.body.cr714_name).toBeUndefined();
+  expect(w1.body.cr714_email).toBeUndefined();
+  expect(w1.body.cr714_contactemailaddress).toBeUndefined();
+
+  const email = page.locator('#d-main [data-ed="f.email"]');
+  await email.fill("dawn.smith@harkins.example.com");
+  await email.blur();
+  const w2 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_contactemailaddress === "dawn.smith@harkins.example.com");
+  expect(w2.body.cr714_servicecontactsfirstandlastname).toBeUndefined();
+  expect(w2.body.cr714_name).toBeUndefined();
+  expect(w2.body.cr714_email).toBeUndefined();
+
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const contactCard = page.locator("#d-main section.card", { has: page.getByRole("heading", { name: "Contact" }) });
+  await expect(contactCard).toContainText("Dawn Batzel-Smith");
+  await expect(contactCard.locator("a[href='mailto:dawn.smith@harkins.example.com']")).toBeVisible();
+  await expect(contactCard).toContainText("W.B. Mason submitter");
+  await expect(contactCard).toContainText("Holly Evans");
+  expect(errors).toEqual([]);
+});
+
+test("live: customer number, service address and hours map to Account # and Agreement fields", async ({ page }) => {
+  const row = realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change", {
+    cr714_customernumber: "C3314208",
+    cr714_servicefulladdressmustincludesuiteofficeandzipcode: "100 West Main Street, Suite 300, Harkins Building, Springfield, IL 62704",
+    cr714_servicedaysandhoursofoperation: "Mon-Fri 7:00 AM - 5:00 PM",
+  });
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Harkins Builders");
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  await expect(page.locator('#d-main [data-ed="f.accountNumber"]')).toHaveValue("C3314208");
+  await expect(page.locator('#d-main [data-ed="f.shippingAddress"]')).toHaveValue("100 West Main Street, Suite 300, Harkins Building");
+  await expect(page.locator('#d-main [data-ed="f.city"]')).toHaveValue("Springfield");
+  await expect(page.locator('#d-main [data-ed="f.state"]')).toHaveValue("IL");
+  await expect(page.locator('#d-main [data-ed="f.zip"]')).toHaveValue("62704");
+  await expect(page.locator('#d-main [data-ed="f.hours"]')).toHaveValue("Mon-Fri 7:00 AM - 5:00 PM");
+  const ready = page.locator("#d-main section.card", { has: page.getByRole("heading", { name: /Agreement readiness/ }) });
+  await expect(ready).toContainText("Required and missing: Billing address");
+  await expect(ready).not.toContainText("Shipping address");
+  await expect(ready).not.toContainText("Hours");
+  await H.navButton(page, "Accounts").click();
+  await expect(page.locator("#d-main")).toContainText("C3314208");
+  expect(errors).toEqual([]);
+});
+
+test("live: service address with a newline and a full state name still splits into city, state and zip", async ({ page }) => {
+  const row = realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change", {
+    cr714_servicefulladdressmustincludesuiteofficeandzipcode: "77 Harbor Point Drive, Unit 4B\nBoston, Massachusetts 02110-1234",
+  });
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Harkins Builders");
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  await expect(page.locator('#d-main [data-ed="f.shippingAddress"]')).toHaveValue("77 Harbor Point Drive, Unit 4B");
+  await expect(page.locator('#d-main [data-ed="f.city"]')).toHaveValue("Boston");
+  await expect(page.locator('#d-main [data-ed="f.state"]')).toHaveValue("MA");
+  await expect(page.locator('#d-main [data-ed="f.zip"]')).toHaveValue("02110-1234");
+  expect(errors).toEqual([]);
+});
+
+test("live: account number and hours edits save to the live columns and stay write-safe", async ({ page }) => {
+  const row = realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change", {
+    cr714_customernumber: "C3314208",
+    cr714_servicefulladdressmustincludesuiteofficeandzipcode: "100 West Main Street, Suite 300, Springfield, IL 62704",
+    cr714_servicedaysandhoursofoperation: "Mon-Fri 7:00 AM - 5:00 PM",
+  });
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture: realLogFixture([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Harkins Builders");
+  await page.getByRole("tab", { name: "Agreement" }).click();
+  const acct = page.locator('#d-main [data-ed="f.accountNumber"]');
+  await acct.fill("C9999999");
+  await acct.blur();
+  const w1 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_customernumber === "C9999999");
+  expect(w1.body.cr714_servicedaysandhoursofoperation).toBeUndefined();
+  expect(w1.body.cr714_servicefulladdressmustincludesuiteofficeandzipcode).toBeUndefined();
+  const hours = page.locator('#d-main [data-ed="f.hours"]');
+  await hours.fill("24 hours");
+  await hours.blur();
+  const w2 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_servicedaysandhoursofoperation === "24 hours");
+  expect(w2.body.cr714_customernumber).toBeUndefined();
+  expect(w2.body.cr714_servicefulladdressmustincludesuiteofficeandzipcode).toBeUndefined();
   expect(errors).toEqual([]);
 });
 
@@ -1002,7 +1171,7 @@ test("live: editing a deal never writes back unchanged new columns (Own, long is
   expect(w1.id).toBe("c1000000-0000-4000-8000-000000000001");
   expect(w1.body.cr714_accountname).toBe("Mighty Leo Productions, LLC");
   expect(w1.body.cr714_salesrepname).toBe("Jordan Reyes");
-  for (const k of ["cr714_agreementstatus", "cr714_fulldetaileddescriptionofissue", "cr714_typeofrequests", "cr714_mostcommonitemnumbers", "cr714_name", "cr714_contactphonenumber"]) {
+  for (const k of ["cr714_agreementstatus", "cr714_fulldetaileddescriptionofissue", "cr714_typeofrequests", "cr714_mostcommonitemnumbers", "cr714_name", "cr714_email", "cr714_servicecontactsfirstandlastname", "cr714_contactemailaddress", "cr714_customernumber", "cr714_servicedaysandhoursofoperation", "cr714_servicefulladdressmustincludesuiteofficeandzipcode", "cr714_contactphonenumber"]) {
     expect(w1.body[k], k + " must not be overwritten when unchanged").toBeUndefined();
   }
 
@@ -1021,6 +1190,167 @@ test("live: editing a deal never writes back unchanged new columns (Own, long is
   const w3 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.body.cr714_agreementstatus === "Rental");
   expect(w3.body.cr714_agreementstatus).toBe("Rental");
   for (const k of ["cr714_typeofrequests", "cr714_mostcommonitemnumbers", "cr714_fulldetaileddescriptionofissue"]) expect(w3.body[k], k).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
+test("live: native stage, term, approval, signer and lost columns are read when the payload is empty", async ({ page }) => {
+  const won = realLogRow(1, "Tina Tester", "Won Co", "401-555-0101", "Jordan Reyes", "Rental", "Service", "installed", {
+    cr714_stage: "Closed-Won", cr714_stageat: "2026-12-20T10:30", cr714_termmonths: 36, cr714_executedat: "2026-12-20T10:30",
+    cr714_signername: "Jane Doe", cr714_signertitle: "CFO", cr714_approvaldecision: "Approved", cr714_approvalby: "Dana Whitfield (Manager)", cr714_approvalat: "2026-12-19T09:00", cr714_approvalnote: "ok",
+    cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed",
+  });
+  const lost = realLogRow(2, "Omar Feld", "Lost Co", "401-555-0102", "Jordan Reyes", "Rental", "Service", "price too high", {
+    cr714_stage: "Closed-Lost", cr714_lostreason: "Price", cr714_lostcompetitor: "Other Co", cr714_lostat: "2026-12-21T11:00", cr714_lostnote: "Too high",
+  });
+  const { errors } = await H.openApp(page, baseUrl, { fixture: withDealColumns([won, lost]) });
+  await H.waitPill(page, "Dataverse live");
+  await expect(page.locator("#d-main [data-warn='payload']")).toHaveCount(0);
+  await H.navButton(page, "Pipeline").click();
+  await H.showClosed(page);
+  await H.openDeal(page, "Won Co");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Won");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("36 months");
+  await expect(page.locator("#d-main .nx")).toContainText("Signed by Jane Doe");
+  await page.locator("#d-main .back").click();
+  await H.navButton(page, "Approvals").click();
+  await expect(page.locator("#d-main")).toContainText("Approved by Dana Whitfield (Manager)");
+  await H.openDeal(page, "Lost Co");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Lost");
+  await expect(page.locator("#d-main .nx")).toContainText("Lost: Price");
+  await expect(page.locator("#d-main .nx")).toContainText("Went with Other Co.");
+  await expect(page.locator("#d-main .nx")).toContainText("Too high");
+  expect(errors).toEqual([]);
+});
+
+test("live: quote lines and tasks save in the payload column and native stage/term columns", async ({ page }) => {
+  const row = realLogRow(1, "Tina Tester", "Native Deal Co", "401-555-0101", "Jordan Reyes", "Rental", "Service", "new brewer", { cr714_stage: "Lead" });
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture: withDealColumns([row]) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Native Deal Co");
+  await page.locator("#d-main .nx").getByRole("button", { name: "Start quote" }).click();
+  const w0 = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && x.body.cr714_stage === "Quoting");
+  expect(w0.body.cr714_termmonths).toBe(12);
+  expect(typeof w0.body.cr714_stageat).toBe("string");
+  expect(w0.body.cr714_signername).toBeUndefined();
+  expect(w0.body.cr714_approvaldecision).toBeUndefined();
+  expect(w0.body.cr714_lostreason).toBeUndefined();
+  expect(JSON.parse(w0.body.cr714_payload).stage).toBe("Quoting");
+  await page.locator("#d-main .nx").getByRole("button", { name: "Add equipment" }).click();
+  await page.locator('#modal [data-act="pick"][data-v="KEUK1500S"]').click();
+  const w = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && String(x.body.cr714_payload || "").includes("KEUK1500S"));
+  const pl = JSON.parse(w.body.cr714_payload);
+  expect(pl.equipment[0].sku).toBe("KEUK1500S");
+  await page.locator("#d-main .wsact").getByRole("button", { name: "Add task" }).click();
+  await page.locator("#mx-tt").fill("Call about quote");
+  await page.locator("#modal").getByRole("button", { name: "Add task" }).click();
+  const wt = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && String(x.body.cr714_payload || "").includes("Call about quote"));
+  const pl2 = JSON.parse(wt.body.cr714_payload);
+  expect(pl2.tasks.map((t) => t.title)).toContain("Call about quote");
+  expect(pl2.equipment[0].sku).toBe("KEUK1500S");
+  const saved = network.entities.cr714_beveragelogs.find((r) => r.cr714_accountname === "Native Deal Co");
+  expect(saved.cr714_stage).toBe("Quoting");
+  expect(saved.cr714_termmonths).toBe(12);
+  expect(saved.cr714_payload).toContain("Call about quote");
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Native Deal Co");
+  await expect(page.locator("#d-main").getByText("Call about quote")).toBeVisible();
+  await page.getByRole("tab", { name: "Quote" }).click();
+  await expect(page.locator("#d-main table.qt").first()).toContainText("Keurig K1500");
+  expect(await page.evaluate(() => localStorage.getItem("bevlytiq-sales-hub-overlay-v1"))).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test("live: approval, signer and lost actions write native columns and clearing approval clears its columns", async ({ page }) => {
+  const rows = [
+    realLogRow(1, "Tina Tester", "Approve Co", "401-555-0101", "Jordan Reyes", "Rental", "Service", "new brewer", { cr714_stage: "Pending Approval", cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(2, "Omar Feld", "Sign Co", "401-555-0102", "Jordan Reyes", "Rental", "Service", "new brewer", { cr714_stage: "Sent for E-Sign", cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed" }),
+    realLogRow(3, "Katie Morey", "Lost Write Co", "401-555-0103", "Jordan Reyes", "Rental", "Service", "price too high", { cr714_stage: "Lead" }),
+  ];
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture: withDealColumns(rows), account: H.ACCOUNTS.dana });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Approve Co");
+  await page.locator("#d-main .nx").getByRole("button", { name: "Approve" }).click();
+  const wa = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && x.body.cr714_approvaldecision === "Approved");
+  expect(wa.body.cr714_stage).toBe("Sent for E-Sign");
+  expect(wa.body.cr714_approvalby).toBe("Dana Whitfield (Manager)");
+  expect(typeof wa.body.cr714_approvalat).toBe("string");
+  expect(JSON.parse(wa.body.cr714_payload).approval.decision).toBe("Approved");
+  await page.getByRole("tab", { name: "Quote" }).click();
+  const price = page.locator('#d-main input[data-ed$=".price"]').first();
+  await price.fill("16.00");
+  await price.blur();
+  const wc = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && x.body.cr714_stage === "Quoting" && x.body.cr714_approvaldecision === null);
+  expect(wc.body.cr714_approvalby).toBeNull();
+  expect(wc.body.cr714_approvalat).toBeNull();
+  expect(wc.body.cr714_approvalnote).toBeUndefined();
+  expect(JSON.parse(wc.body.cr714_payload).approval).toBeNull();
+
+  await page.locator("#d-main .back").click();
+  await H.openDeal(page, "Sign Co");
+  await page.locator("#d-main .nx").getByRole("button", { name: "Mark as signed" }).click();
+  await page.locator("#mx-sn").fill("Jane Doe");
+  await page.locator("#mx-st").fill("CFO");
+  await page.locator("#modal").getByRole("button", { name: "Close as won" }).click();
+  const ws = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && x.body.cr714_stage === "Closed-Won");
+  expect(ws.body.cr714_signername).toBe("Jane Doe");
+  expect(ws.body.cr714_signertitle).toBe("CFO");
+  expect(typeof ws.body.cr714_executedat).toBe("string");
+  const pl = JSON.parse(ws.body.cr714_payload);
+  expect(pl.signer).toEqual({ name: "Jane Doe", title: "CFO" });
+  expect(typeof pl.executedAt).toBe("string");
+
+  await page.locator("#d-main .back").click();
+  await H.openDeal(page, "Lost Write Co");
+  await page.locator("#d-main .wsact").getByRole("button", { name: "Mark lost" }).click();
+  await page.locator("#mx-lr").selectOption("Price");
+  await page.locator("#mx-lc").selectOption("Primo Water");
+  await page.locator("#mx-ln").fill("Too high");
+  await page.locator("#modal").getByRole("button", { name: "Mark lost" }).click();
+  const wl = await H.waitWrite(network, (x) => x.method === "PATCH" && x.ok && x.body.cr714_lostreason === "Price");
+  expect(wl.body.cr714_stage).toBe("Closed-Lost");
+  expect(wl.body.cr714_lostcompetitor).toBe("Primo Water");
+  expect(typeof wl.body.cr714_lostat).toBe("string");
+  expect(wl.body.cr714_lostnote).toBe("Too high");
+  const pll = JSON.parse(wl.body.cr714_payload);
+  expect(pll.lost.reason).toBe("Price");
+  expect(pll.lost.competitor).toBe("Primo Water");
+  expect(errors).toEqual([]);
+});
+
+test("live: Own/Sale deals show their sale total in the pipeline list and cards instead of $0/mo", async ({ page }) => {
+  const rows = [
+    realLogRow(1, "Tina Tester", "Own Corp", "401-555-0101", "Jordan Reyes", "Own", "New BSA", "new machine", { cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Not Plumbed" }),
+    realLogRow(2, "Lindsey Griest", "Rent Corp", "310-365-3382", "Jordan Reyes", "Rental", "Service", "filter change", { cr714_mostcommonitemnumbers: "K1500 - KEUK1500S", cr714_equipmenttype: "Keurig", cr714_servicemachinetype: "Plumbed" }),
+  ];
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture(rows) });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  const cards = page.locator("#d-main .oc");
+  await expect(cards).toHaveCount(2);
+  const ownCard = cards.filter({ hasText: "Own Corp" });
+  await expect(ownCard).toContainText("$180");
+  await expect(ownCard).not.toContainText("$0/mo");
+  const rentCard = cards.filter({ hasText: "Rent Corp" });
+  await expect(rentCard).toContainText("$15/mo");
+  await expect(page.locator('#d-board .colm[data-stage="Lead"] .colh')).toContainText("$15/mo, $180 sale");
+
+  await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  await expect(page.locator("#d-main table.tbl thead")).toContainText("Est. MRR / Sale");
+  const ownRow = page.locator("#d-main table.tbl tbody tr", { hasText: "Own Corp" });
+  await expect(ownRow.locator("td.num").first()).toHaveText("$180.00");
+  await expect(ownRow).not.toContainText("$0.00");
+  const rentRow = page.locator("#d-main table.tbl tbody tr", { hasText: "Rent Corp" });
+  await expect(rentRow.locator("td.num").first()).toHaveText("$15.00");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#mob nav.mtab").getByRole("button", { name: /Pipeline/ }).click();
+  const ownMobile = page.locator("#mob .mcard", { hasText: "Own Corp" });
+  await expect(ownMobile).toContainText("$180");
+  await expect(ownMobile).not.toContainText("$0/mo");
+  const rentMobile = page.locator("#mob .mcard", { hasText: "Rent Corp" });
+  await expect(rentMobile).toContainText("$15/mo");
   expect(errors).toEqual([]);
 });
 
@@ -1067,5 +1397,142 @@ test("live: equipment columns map to price-book lines so deals show MRR instead 
   await H.openDeal(page, "Ben Co");
   await page.getByRole("tab", { name: "Quote" }).click();
   await expect(page.locator("#d-main table.qt").first()).toContainText("No equipment yet.");
+  expect(errors).toEqual([]);
+});
+
+test("loading screen shows on the first live load, saves rows in IndexedDB, and later refreshes incrementally", async ({ page }) => {
+  const fixture = realLogFixture([
+    realLogRow(1, "Holly Evans", "Harkins Builders", "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change"),
+    realLogRow(2, "Dana Batzel", "RXR", "212-430-2080", "Jordan Reyes", "Rental", "ETA", "need ETA"),
+  ]);
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture, delayLogMs: 350 });
+  await expect(page.locator("#load-screen")).toBeVisible();
+  await expect(page.locator("#load-screen")).toContainText("BevLytiq Sales Hub");
+  await expect(page.locator("#load-title")).not.toBeEmpty();
+  await H.waitPill(page, "Dataverse live");
+  await expect(page.locator("#load-screen")).toBeHidden();
+
+  const readCache = () =>
+    page.evaluate(async () => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open("bevlytiq-sales-hub-cache");
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const getAll = (store) =>
+        new Promise((res, rej) => {
+          const tx = db.transaction(store, "readonly");
+          const r = tx.objectStore(store).getAll();
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+      const kv = await getAll("kv");
+      const rowKeys = await new Promise((res, rej) => {
+        const tx = db.transaction("rows", "readonly");
+        const r = tx.objectStore("rows").getAllKeys();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      db.close();
+      return {
+        keys: kv.map((x) => x.key),
+        rowCount: rowKeys.filter((k) => String(k).includes("|cr714_beveragelog|")).length,
+        meta: kv.find((x) => x.key === "table:mock.jordan:cr714_beveragelog"),
+        view: kv.find((x) => x.key === "view:mock.jordan"),
+      };
+    });
+  const first = await readCache();
+  expect(first.keys).toEqual(expect.arrayContaining(["table:mock.jordan:cr714_beveragelog", "view:mock.jordan", "lastsync:mock.jordan"]));
+  expect(first.rowCount).toBe(2);
+  expect(first.meta.complete).toBe(true);
+  expect(first.meta.canIncremental).toBe(true);
+  expect(first.view.allOpps.length).toBe(2);
+
+  const rows = network.entities.cr714_beveragelogs;
+  rows[0].cr714_accountname = "Harkins Builders Updated";
+  rows[0].modifiedon = "2026-12-29T10:00:00Z";
+  rows.push(realLogRow(3, "Katie Morey", "RXR North", "212-430-2081", "Jordan Reyes", "Rental", "Service", "new leak"));
+  network.apiLog.length = 0;
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("3 deals shown");
+  await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  await expect(page.locator("#d-main table.tbl")).toContainText("Harkins Builders Updated");
+  await expect(page.locator("#d-main table.tbl")).toContainText("RXR North");
+
+  const logGets = network.apiLog.filter((x) => x.method === "GET" && x.path.includes("/cr714_beveragelogs") && !x.path.includes("("));
+  expect(logGets.length).toBeGreaterThan(0);
+  expect(decodeURIComponent(logGets[0].path)).toContain("$filter=modifiedon gt");
+  expect(decodeURIComponent(logGets[0].path)).toContain("modifiedon asc");
+  const second = await readCache();
+  expect(second.rowCount).toBe(3);
+  expect(second.view.allOpps.length).toBe(3);
+  expect(errors).toEqual([]);
+});
+
+test("saved IndexedDB copy opens as the last synced copy when the silent refresh fails", async ({ page }) => {
+  const { errors } = await H.openApp(page, baseUrl);
+  await H.waitPill(page, "Dataverse live");
+  await page.evaluate(() => localStorage.removeItem("bevlytiq-sales-hub-live-v1"));
+  await page.evaluate(() => sessionStorage.setItem("__mockSilentFail", "1"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Last synced copy");
+  await H.navButton(page, "Pipeline").click();
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("5 deals shown");
+  await expect(page.locator("#desk .banner").first()).toContainText("Last synced copy");
+  expect(errors).toEqual([]);
+});
+
+test("large workspace: an offline edit survives an offline reload and stays queued", async ({ page }) => {
+  const rows = [];
+  for (let n = 1; n <= 2501; n++) {
+    rows.push(realLogRow(n, "Holly Evans", n === 1 ? "Harkins Unique Account" : "Account " + n, "484-555-0147", "Jordan Reyes", "Rental", "Service", "filter change"));
+  }
+  const fixture = realLogFixture(rows);
+  const { errors, network } = await H.openApp(page, baseUrl, { fixture });
+  await H.waitPill(page, "Dataverse live");
+  expect(await page.evaluate(() => localStorage.getItem("bevlytiq-sales-hub-live-v1"))).toBeNull();
+
+  await page.evaluate(() => sessionStorage.setItem("__mockSilentFail", "1"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Last synced copy");
+  const openUniqueDeal = async () => {
+    await H.navButton(page, "Pipeline").click();
+    await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+    await page.locator("#d-pq").fill("Harkins Unique Account");
+    await page.locator("#d-main table.tbl tbody tr", { hasText: "Harkins Unique Account" }).first().click();
+    await page.locator("#d-main h1", { hasText: "Harkins Unique Account" }).waitFor({ timeout: 10000 });
+  };
+
+  await openUniqueDeal();
+  const notes = page.locator('#d-main textarea[data-ed="notes"]');
+  await expect(notes).toHaveValue("filter change");
+  await notes.fill("Offline large workspace edit survives");
+  await notes.blur();
+  await expect(page.locator("#d-main [data-outbox]")).toContainText("1 save waiting");
+  expect(network.writes.length).toBe(0);
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await H.waitPill(page, "Last synced copy");
+  await expect(page.locator("#d-main [data-outbox]")).toContainText("1 save waiting");
+  await openUniqueDeal();
+  await expect(page.locator('#d-main textarea[data-ed="notes"]')).toHaveValue("Offline large workspace edit survives");
+  const pending = await page.evaluate(async () => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open("bevlytiq-sales-hub-cache");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const kv = await new Promise((res, rej) => {
+      const tx = db.transaction("kv", "readonly");
+      const r = tx.objectStore("kv").getAll();
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    db.close();
+    return kv.filter((x) => String(x.key || "").startsWith("edit:mock.jordan:")).map((x) => x.opp && x.opp.notes);
+  });
+  expect(pending).toEqual(["Offline large workspace edit survives"]);
   expect(errors).toEqual([]);
 });

@@ -4,18 +4,30 @@ Single-file sales hub for W.B. Mason Beverage Service inside sales reps and mana
 
 ## Files
 
-- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 196,945 bytes, sha256 `8c5be9c4c492de9102e3f0e73f4533520f2e2574bb04c79f5cc0e6536e050ccb`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata, row-id, real column mapping, temporary rep filter, write-safe mappings and equipment pricing 2026-12-29)
+- `release/daytona-utility-main/BevLytiq_Sales_Hub.html` — the app (one file, 230,322 bytes, sha256 `9e5bcfe9746023686b035f1b66d18fc8577cc6ae69685ef655028733ec9a5a52`; build `1.0.0-dataverse-2026-12-18`; round 4, 2026-12-27; review pass and flag-fix pass 2026-12-28; publish pass 2026-12-28; sample-data removal 2026-12-28; live metadata, row-id, real column mapping, temporary rep filter, write-safe mappings and equipment pricing 2026-12-29; customer contact mapping and W.B. Mason submitter display, account number, service address and hours mapping, Sale totals in pipeline list and cards, native workflow columns and payload mapping 2026-12-30; loading screen, IndexedDB row cache and incremental modifiedon refresh, large-workspace offline edit cache, small-table incremental cache 2026-12-30)
 - `BevLytiq_Sales_Hub.html` at the repo root — the published copy on `main` (GitHub Pages: `https://wb-dt.github.io/daytona-utility/BevLytiq_Sales_Hub.html`), byte-identical to the release build
 - `bevlytiq-sales-hub/src/01-dataverse.js`, `02-normalize.js`, `03-sync.js` — the Dataverse engine source (injected into the app)
 - `bevlytiq-sales-hub/tools/build_app.py` — rebuilds the app from the source parts
+- `bevlytiq-sales-hub/tools/add_dataverse_columns.ps1` — dry-run by default; with an admin token and `-Apply`, creates the recommended native columns and `cr714_payload` in `cr714_beveragelog`
 - `bevlytiq-sales-hub/tools/make_fixture.py` — rebuilds the fake fixtures
 - `bevlytiq-sales-hub/tools/guide.json` — tour spec for the guide deck and video
 - `bevlytiq-sales-hub/mock-data.json`, `mock-data-logmode.json` — fake test data (deal mode and log mode)
-- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (37 tests) with fake MSAL and fake Dataverse
+- `tests/bevlytiq-sales-hub.spec.js`, `tests/helpers/bevlytiq-session.js` — Playwright suite (48 tests) with fake MSAL and fake Dataverse
 - Guide outputs: `guide/bevlytiq/bevlytiq-guide.pptx` (25 slides), `guide/bevlytiq/preview.html`, `guide/bevlytiq/demo.webm`, `guide/bevlytiq/steps.json`, `guide/bevlytiq/sections.json`
 - Reports: `TEST-REPORT.md`, `FIX-ORDER.md`, `DIRECTOR-LOG.md`, `RELEASE.md`, `security-report.md`, `threat-model.md`, `static-analysis.md`, `perf-report.md`, `a11y-report.md`, `signin-report.md`, `REGRESSION.md`, `fresh-eyes-report.md`, `power-user-report.md`, `chaos-report.md`, `mobile-report.md`, `PLAN.md`
 - Round table: `test-results/bevlytiq-sales-hub/roundtable/` (`app.json`, `live-log.jsonl`, before/after screenshots)
 - Release package: `release/bevlytiq-sales-hub-1.0.0-2026-12-18/` and `release/bevlytiq-sales-hub-1.0.0-2026-12-18.zip` (with `.sha256` sidecar and `MANIFEST.txt`)
+
+## Loading, saved cache and incremental refresh (2026-12-30)
+
+- First live load shows a full loading screen with staged progress (sign in, team/CRM lists, deals, save). Pages from `cr714_beveragelog` are written to IndexedDB as they arrive.
+- After a full load, the app saves the raw rows, table metadata and the normalized workspace (`allOpps`, tasks, reps, identity) in IndexedDB under the signed-in account.
+- Later visits open the saved workspace first, then run an incremental `modifiedon gt <cursor>` refresh (with a 5 minute overlap) and merge only changed rows. A schema change or missing `modifiedon` falls back to a full reload.
+- The saved workspace also backs the offline/stale view when the silent token refresh fails. Sign out clears IndexedDB and localStorage.
+- Edits made offline or in a large workspace (>2,500 visible deals, which skips the localStorage copy) are saved as pending edit records in IndexedDB. The cached view reapplies them, including task changes, on an offline reload. A confirmed Dataverse save removes the pending edit record.
+- `cr714_employeeinformation1` and `cr714_employeetable_crm_sync` are also saved in IndexedDB after the first load and refreshed with `modifiedon gt <cursor>` on later visits.
+- The Data connection dialog has `Refresh changed rows` (incremental) and `Reload all rows` (full rebuild).
+- Live timing (2026-12-30, read-only copied Chrome session, local fixed build at the published origin): first visit 78.7 s, 27 GETs, 41,192 log rows + 579 roster rows + 8,615 sync rows saved in IndexedDB and a 41,192-deal view. Second visit opened the cached view in 0.86 s and reached `Dataverse live` in 4.4 s, 18 GETs, with only `modifiedon gt` requests for all three data tables. 0 writes, 0 errors.
 
 ## Origin and sign-in
 
@@ -66,6 +78,39 @@ Checked in live-stub mode (fake MSAL session; Dataverse Web API answered with th
 - Sale (`Own`) parsed equipment lines use the app's sale price (`list x term`), so the deal shows a sale total and contract value instead of $0; the MRR column and card still show $0/mo for Sale deals because the app tracks monthly MRR for rentals only.
 - Live check with the real account (read-only, copied Chrome session, local file at the published origin): `Dataverse live` in 69.6 s; 27 Dataverse GETs, 0 HTTP errors, 0 console errors, 0 failed requests. Default 2 deals: Matt Test $15.00/mo (TCV $180.00, Keurig K1500) and Chrysalis Center Real Estate dba Liberty Gardens $12.00/mo (TCV $144.00, Oasis Atlantis Cooler). Test rep filter, George Rebisz: 40 deals, 4 with $0.00 MRR (Newco/unknown equipment), 36 with MRR (for example $12.00, $35.00/mo). Playwright suite: 37 passed (2 new tests for write-safe edits and equipment pricing).
 
+## Customer contact mapping and W.B. Mason submitter (2026-12-30)
+
+- Live contact mapping changed: `contactName` now maps to `cr714_servicecontactsfirstandlastname` (fallback `cr714_contactname`, ...); `email` maps to `cr714_contactemailaddress` (fallback `cr714_contactemail`, `cr714_emailaddress`, `cr714_email`). `cr714_name` and `cr714_email` are no longer used as the customer contact.
+- When the live customer contact columns exist, `cr714_name` and `cr714_email` are read as the W.B. Mason submitter (read-only). The deal Contact card shows a separate "W.B. Mason submitter" row with the name and mailto link; the phone deal Contact section shows a "Requested by (W.B. Mason)" line. The Pipeline list and Accounts show the customer contact.
+- Contact name and email edits PATCH `cr714_servicecontactsfirstandlastname` and `cr714_contactemailaddress`. Both are in the write-safe snapshot, so unchanged values are not rewritten, and the app never writes the submitter columns.
+- Playwright suite: 39 passed (2 new tests: customer contact and separate submitter on desktop and phone; contact/email edits save to the customer columns and leave `cr714_name` and `cr714_email` alone).
+
+## Live account number, service address and hours mapping (2026-12-30)
+
+- `cr714_customernumber` maps to Account # (`accountNumber`), so Accounts and the Agreement Account # show the live number.
+- `cr714_servicefulladdressmustincludesuiteofficeandzipcode` is parsed into Shipping address, City, State and Zip. The parser handles commas and newlines, 5-digit or ZIP+4 codes, and 2-letter or full state names.
+- `cr714_servicedaysandhoursofoperation` maps to Days and hours of operation (`hours`).
+- Live deals now fill Account #, Shipping address, City, State, Zip and Hours in the Agreement. Billing address still has no live source column and stays missing.
+- Account # and Hours edits PATCH `cr714_customernumber` and `cr714_servicedaysandhoursofoperation` and are write-safe. The combined service address column is read-only; its parsed fields stay in the browser overlay.
+- Playwright suite: 42 passed (3 new tests: Account #/address/hours display and Agreement readiness; a newline/full-state-name address split; write-safe account/hours edits).
+
+## Own/Sale deal totals in the pipeline (2026-12-30)
+
+- Own (Sale) deals show their sale total in the pipeline board card, list row and phone pipeline card. They no longer show `$0/mo`.
+- Rental deals still show MRR, with `/mo` on cards.
+- The list column header is now `Est. MRR / Sale`. Sorting uses the shown value: sale total for Sale deals, MRR for other deals.
+- Board column totals show MRR and sale totals separately when a stage has both.
+- Playwright suite: 43 passed (1 new test covering board, list and phone cards).
+
+## Native Dataverse columns for workflow and quote data (2026-12-30)
+
+- Decision: save workflow fields in native `cr714_beveragelog` columns, and save nested quote lines, pricing, tasks and history in one `cr714_payload` Memo column as JSON. Dataverse has no array columns, and the app already reads and writes the payload object.
+- Native columns recommended: `cr714_stage` (String 100), `cr714_stageat` (DateTime), `cr714_termmonths` (Integer, 1-120), `cr714_executedat` (DateTime), `cr714_signername` (String 120), `cr714_signertitle` (String 120), `cr714_approvaldecision` (String 40), `cr714_approvalby` (String 80), `cr714_approvalat` (DateTime), `cr714_approvalnote` (String 500), `cr714_lostreason` (String 100), `cr714_lostcompetitor` (String 120), `cr714_lostat` (DateTime), `cr714_lostnote` (String 500).
+- Payload column: `cr714_payload` (Memo, 1,048,576 max). It stores quote lines (`equipment`, `pricing`), `tasks`, `history`, and the full app deal object, so tasks and quote lines survive reload and sign-in on another browser.
+- The app engine now reads these native columns when the payload is empty, and writes them when the payload column is absent or with it: stage/term/stage time, signer and executed time, approval decision, and lost details. Clearing approval (quote edit) or lost details clears the native columns with `null`. Unchanged new columns are not written back.
+- `tools/add_dataverse_columns.ps1` lists the columns in a dry run. It creates missing columns only with `-Apply` and an admin token (System Customizer). The columns are not created in production yet: that is a schema write and needs explicit approval and an admin session.
+- Playwright suite: 46 passed (3 new tests: native read without payload; payload quote lines/tasks and native stage/term save and survive reload; approval/signer/lost writes and approval clear).
+
 ## Look changes approved in round 4 (2026-12-27)
 The user approved T5-T7 from `FIX-ORDER.md`:
 - The phone pill shows the visible connection status label in every state.
@@ -98,7 +143,7 @@ The supplied data is three tables only. The app maps what it can to native colum
 
 **cr714_beveragelog - deal rows**
 - **Payload column** (detected by name, e.g. `cr714_payload`, `cr714_appjson`, ...; Memo/string, writable): stores the whole deal object: `type`, `parentId`, `mode`, `termMonths`, `stage`, `owner`, `created`, `updated`, `stageAt`, `f`, `equipment` (each line: id, qty, sku, desc, price, subsidized, install), `pricing` floors, `history`, `notes`, `signer`, `approval`, `lost`, `executedAt`, and the deal's `tasks` (id, kind, title, due, done, created, doneAt).
-- **Mapped native columns** (written as well, and read when no payload exists): accountName, accountNumber, contactName, tele, email, repName, stage, mode, termMonths, type, notes, equipment (short text `name x qty; ...`). Candidate logical names are in `bevlytiq-sales-hub/src/02-normalize.js` (`LOG_FIELDS`); add the real names there if they differ. The real `cr714_` columns added for the live table (contact, phone, notes, agreement, request type, item numbers) are write-safe: they are only written when the app value changed since load (see the write-safe section above).
+- **Mapped native columns** (written as well, and read when no payload exists): accountName, accountNumber, contactName, tele, email, repName, stage, mode, termMonths, type, notes, equipment (short text `name x qty; ...`). Candidate logical names are in `bevlytiq-sales-hub/src/02-normalize.js` (`LOG_FIELDS`); add the real names there if they differ. The real `cr714_` columns added for the live table (customer contact `cr714_servicecontactsfirstandlastname` and `cr714_contactemailaddress`, customernumber, phone, hours, notes, agreement, request type, item numbers) are write-safe: they are only written when the app value changed since load (see the write-safe section above). `cr714_name` and `cr714_email` are read as the separate W.B. Mason submitter when the live contact columns exist. The combined service address column is read-only and is split into Shipping address, City, State and Zip.
 - **Payload or overlay only:** 17 more fields in `f` have no native column: `billingAddress, shippingAddress, city, state, zip, employees, ext, floor, room, hours, startDate, repPhone, branchManager, accountExec, ocsSpecialist, salesRep, csr`. The same applies to per-line equipment price/subsidized/install, `pricing`, `history`, `tasks`, `signer`, `approval`, `lost`, `executedAt`, `stageAt`, `parentId`.
 - **Option columns:** `stage`, `mode` and `type` must be Choice columns whose labels match the app labels ("Lead, Quoting, Pending Approval, Sent for E-Sign, Closed-Won, Closed-Lost"; "Rental, Demo, Lease-Purchase, Sale"; "New, Enhancement, Win-Back"). If a label does not match, the native option value is skipped (the payload still saves). On read, unknown stage labels are keyword-mapped (for example "Quote in Progress" -> Quoting); labels with no match go to Lead and show a note.
 - **Name guesses to confirm:** `cr714_status` is a candidate for `stage`; `cr714_type` for both deal `type` and `activityType`. If the table uses those columns for something else, remove them from the wrong list in `LOG_FIELDS`.
