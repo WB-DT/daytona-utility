@@ -83,12 +83,22 @@ All four Medium findings are fixed in the portal:
 - **MB-02** — Start Over moves into the Tools menu on phones; the same label and confirm dialog apply.
 - **MB-01** — the Tools button moves to the top right of the header band on phones, so it no longer covers fields, help text or textareas.
 - **PW-01** — after a reload the only saved draft resumes automatically (toast "Resumed …"); with more than one draft the Saved reviews dialog opens.
-- **AY-01** — `#main-app` is now a native `<main>` element (with `role="main"`).
+- **AY-01** — `#main-app` is now a native `<main>` element (with `role="main"`) with the accessible name "Performance review workspace".
 
-Validation: `npx playwright test tests/performance-review-portal.spec.js` — **15 passed (1.3m)**, including new tests for the main landmark, automatic draft resume and phone Tools / Start Over.
+Validation: `bun x playwright test tests/performance-review-portal.spec.js` — **16 passed (1.4m)**, including tests for the labelled main landmark, Step 3 heading order, automatic draft resume and phone Tools / Start Over.
 
 **MB-03 (Low)** is also fixed: the phone Saved reviews dialog now gives **Start next month** a 44 px minimum height, and the mobile Playwright test checks the button heights at 390 and 320 px.
 
-**AY-02 (Low)** is fixed: the document title in the Step 3 preview is now an H2, so Step 3 has one H1 and no skipped heading level. **CH-01 (Low)** is fixed: an invalid KPI value shows one inline message below the edited field (with the restored value note), and no error toasts stack over the toolbar. Playwright checks the inline error placement and the Step 3 heading outline; suite: **15 passed (1.3m)**.
+**AY-02 (Low)** is fixed: the document title in the Step 3 preview is now an H2, so Step 3 has one H1 and no skipped heading level. **CH-01 (Low)** is fixed: an invalid KPI value shows one inline message below the edited field (with the restored value note), and no error toasts stack over the toolbar. Playwright checks the inline error placement and the Step 3 heading outline.
+
+### Final accessibility pass (2026-12-30)
+
+The main landmark has a clear accessible name, "Performance review workspace". The Playwright test **Step 3 exposes the labelled main landmark and a logical heading order** opens Step 3 and confirms:
+
+- one main landmark (`<main id="main-app">`) with the accessible name "Performance review workspace", found by role;
+- the main landmark contains Step 3;
+- Step 3 has one H1 (the portal title), the document title is an H2, and no visible heading level is skipped in reading order.
+
+Suite result: `bun x playwright test tests/performance-review-portal.spec.js` — **16 passed (1.4m)**.
 
 The remaining Low findings (NB-01, NB-02, AY-03, AY-04) are open.

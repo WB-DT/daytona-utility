@@ -101,3 +101,12 @@
 - [x] Added 3 Playwright tests (main landmark, draft auto-resume, phone Tools/Start Over) and ran `tests/performance-review-portal.spec.js`: 15 passed (1.4m).
 - [x] Fixed MB-03 phone Saved reviews "Start next month" button height (44 px) with CSS `?v=525.38`; added mobile test check; 15 passed; published.
 - [x] Fixed Low AY-02 (Step 3 one H1, no heading jump) and CH-01 (inline KPI error below edited field, no stacked toasts); core `?v=525.48`; Playwright 15 passed; published.
+
+## BevLytiq screenshot check (2026-12-30)
+- [x] Check rep dropdown duplicates: no exact duplicate labels; near-duplicates are source typos (Becky Puckedtt, Bella Sanatana, Bella Santanna, Bella Landi - Jonathan Shorrock). Case variants merge. 1,620 rep entries from 41,192 rows.
+- [x] Check Role: Rep for Matt Bleakley: employee row has title Rep, all manager flags N, manager John Diaz, sr manager Taylor Whitaker, 0 reports. Role is correct from cr714_employeeinformation1.
+- [x] Fix rep select display: after choosing a rep, the select showed My rows while the temporary filter was active. It now shows the chosen rep (src/03-sync.js repOptsHtml, built from CONN.reps with selected).
+- [x] Connection dialog: show "no payload column" only for cr714_beveragelog, not for the employee tables.
+- [x] Tests: add select value and dialog assertions to the rep filter and manager tests; full suite 37 passed. Local build 196,954 bytes, sha256 e26a8677...; not published.
+- [ ] Decide whether the temporary Test rep filter should stay visible to Rep accounts (it lets any signed-in user browse all reps' rows client-side).
+- [x] Final accessibility pass: labelled main landmark ("Performance review workspace"); Playwright confirms labelled main landmark and Step 3 heading order; suite 16 passed; test report updated and published.

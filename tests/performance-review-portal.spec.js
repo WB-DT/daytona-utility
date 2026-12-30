@@ -873,17 +873,6 @@ test.describe("Performance Review Portal", () => {
       return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
     }), { timeout: 8000 }).toBe(1);
 
-    // Step 3 has one H1 and no heading level jump.
-    const headings = await page.evaluate(() => [...document.querySelectorAll("h1,h2,h3,h4,h5,h6")]
-      .filter((h) => h.getClientRects().length && getComputedStyle(h).visibility !== "hidden" && !h.closest("[hidden],[inert]"))
-      .map((h) => ({ level: Number(h.tagName.slice(1)), text: (h.textContent || "").trim().replace(/\s+/g, " ").slice(0, 50) })));
-    expect(headings.filter((h) => h.level === 1)).toHaveLength(1);
-    const skips = [];
-    for (let i = 1; i < headings.length; i += 1) {
-      if (headings[i].level - headings[i - 1].level > 1) skips.push(`${headings[i - 1].text} (H${headings[i - 1].level}) -> ${headings[i].text} (H${headings[i].level})`);
-    }
-    expect(skips).toEqual([]);
-
     // Edit a Page 3 KPI value so print and export must show live data.
     const edited = await page.evaluate(async () => {
       const row = [...document.querySelectorAll("#page3-connected-kpi-host #page2-sbs-grid tr[data-column-key]")]
@@ -1071,13 +1060,65 @@ test.describe("Performance Review Portal", () => {
     const info = await page.evaluate(() => {
       const main = document.getElementById("main-app");
       return {
-        mains: document.querySelectorAll("main").length,
+        mains: document.querySelectorAll("main, [role='main']").length,
         tag: main?.tagName || "",
         role: main?.getAttribute("role") || "",
+        label: main?.getAttribute("aria-label") || "",
         hasReview: Boolean(main?.querySelector("#review-type")),
       };
     });
-    expect(info).toEqual({ mains: 1, tag: "MAIN", role: "main", hasReview: true });
+    expect(info).toEqual({ mains: 1, tag: "MAIN", role: "main", label: "Performance review workspace", hasReview: true });
+  });
+
+  test("Step 3 exposes the labelled main landmark and a logical heading order", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+    const rating = await page.evaluate(() => {
+      const select = document.getElementById("eom-overall-rating");
+      return [...select.options].find((o) => o.value)?.value || "";
+    });
+    expect(rating).not.toBe("");
+    await page.locator("#eom-overall-rating").selectOption(rating);
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => {
+      const panel3 = document.getElementById("panel-3");
+      return Boolean(panel3 && panel3.getClientRects().length > 0);
+    }), { timeout: 15000 }).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
+    }), { timeout: 8000 }).toBe(1);
+
+    // One main landmark, named, and it wraps Step 3.
+    const main = await page.evaluate(() => {
+      const nodes = [...document.querySelectorAll("main, [role='main']")];
+      const node = nodes[0];
+      return {
+        count: nodes.length,
+        tag: node?.tagName || "",
+        label: node?.getAttribute("aria-label") || "",
+        wrapsStep3: Boolean(node?.querySelector("#panel-3")),
+      };
+    });
+    expect(main).toEqual({ count: 1, tag: "MAIN", label: "Performance review workspace", wrapsStep3: true });
+    await expect(page.getByRole("main", { name: "Performance review workspace" })).toHaveCount(1);
+
+    // Step 3: the portal title is the only H1, the document title is H2, and no level is skipped.
+    const titleTag = await page.evaluate(() => document.querySelector("#page3-actual-review-document .prd-title")?.tagName || "");
+    expect(titleTag).toBe("H2");
+    const headings = await page.evaluate(() => [...document.querySelectorAll("h1,h2,h3,h4,h5,h6")]
+      .filter((h) => h.getClientRects().length && getComputedStyle(h).visibility !== "hidden" && !h.closest("[hidden],[inert]"))
+      .map((h) => ({ level: Number(h.tagName.slice(1)), text: (h.textContent || "").trim().replace(/\s+/g, " ").slice(0, 50) })));
+    expect(headings.filter((h) => h.level === 1)).toHaveLength(1);
+    const skips = [];
+    for (let i = 1; i < headings.length; i += 1) {
+      if (headings[i].level - headings[i - 1].level > 1) skips.push(`${headings[i - 1].text} (H${headings[i - 1].level}) -> ${headings[i].text} (H${headings[i].level})`);
+    }
+    expect(skips).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
   test("Saved draft resumes automatically after reload", async ({ page }) => {

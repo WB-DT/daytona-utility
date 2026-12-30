@@ -131,13 +131,13 @@ Then open `http://127.0.0.1:4440/`.
 
 ## Automated checks
 
-The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing and inline errors, drafts, tools menu, light theme contrast, mobile layout, Step 3 heading order, print/DOCX export and the DOCX rating pill match.
+The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing and inline errors, drafts, tools menu, light theme contrast, mobile layout, the main landmark label, Step 3 heading order, print/DOCX export and the DOCX rating pill match.
 
 ```text
 npx playwright test tests/performance-review-portal.spec.js
 ```
 
-Last run (2026-12-30): 15 passed.
+Last run (2026-12-30): 16 passed.
 
 The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
 
