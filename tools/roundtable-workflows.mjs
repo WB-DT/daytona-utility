@@ -4,6 +4,7 @@
 // normal claim and done actions. Every stage change returns Team Hub notes.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { entryHasData, normalizeTrackerEntry } from './roundtable-tracker.mjs';
 
 export const WORKFLOWS_FILE = 'workflows.json';
 const MAX_WORKFLOWS = 60;
@@ -196,6 +197,137 @@ export function workflowState(filePath) {
     .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active')
       || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   return { id: 'workflows', updatedAt, counts: summarize(decorated), workflows: decorated };
+}
+
+// Project tracker reminders: a finished fix request should leave today's
+// tracker entry for its project saved after the request was marked done.
+const REMINDER_STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'app', 'apps', 'fix', 'request', 'requests', 'update', 'work', 'round', 'table', 'project', 'projects']);
+const TRACKER_APP_ALIASES = new Map([
+  ['act', 'act-managers'], ['act managers', 'act-managers'], ['act manager console', 'act-managers'], ['manager console', 'act-managers'],
+  ['action tracker', 'action-tracker'], ['pbi action tracker', 'action-tracker'], ['action reporting', 'action-tracker'],
+  ['power bi action reporting', 'action-tracker'], ['pbi', 'action-tracker'], ['pbi dataset errors', 'action-tracker'],
+  ['portal', 'performance-review'], ['review portal', 'performance-review'], ['performance review', 'performance-review'],
+  ['performance review portal', 'performance-review'], ['local apps', 'performance-review'],
+  ['bevlytiq', 'bevlytiq-sales-hub'], ['sales hub', 'bevlytiq-sales-hub'],
+  ['mvgo', 'mvgo-catalog'], ['catalog', 'mvgo-catalog'],
+  ['reporting', 'reporting-suite'], ['reporting suite', 'reporting-suite'],
+  ['top secret', 'top-secret'], ['workforce', 'workforce']
+]);
+
+function trackerLabel(value) {
+  return cleanLine(value || '', 160).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function reminderDateKey(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// Match a fix request to one monitored project by app name, alias, title or unique words.
+export function matchTrackerProject(request, apps = []) {
+  const list = (Array.isArray(apps) ? apps : []).filter(app => app && typeof app.id === 'string' && app.id);
+  if (!list.length || !request) return null;
+  const appText = trackerLabel(request.app);
+  const titleText = trackerLabel(request.title);
+  const appById = id => list.find(app => trackerLabel(app.id) === trackerLabel(id)) || null;
+  const exact = list.find(app => appText && (appText === trackerLabel(app.id) || appText === trackerLabel(app.name)));
+  if (exact) return exact;
+  const segments = [...new Set([appText, ...String(request.app || '').split(/\s+[-\u2013\u2014:|]\s+/).map(trackerLabel)].filter(Boolean))];
+  for (const key of segments) {
+    const app = appById(TRACKER_APP_ALIASES.get(key) || '');
+    if (app) return app;
+  }
+  const contains = list.find(app => {
+    const nameKey = trackerLabel(app.name);
+    const idKey = trackerLabel(app.id);
+    return (nameKey.length >= 4 && appText.includes(nameKey)) || (idKey.length >= 4 && appText.includes(idKey));
+  });
+  if (contains) return contains;
+  const titleFull = list.find(app => {
+    const nameKey = trackerLabel(app.name);
+    return nameKey.length >= 4 && titleText.includes(nameKey);
+  });
+  if (titleFull) return titleFull;
+  const wordsFor = app => [...new Set([...trackerLabel(app.name).split(' '), ...trackerLabel(app.id).split(' ')])]
+    .filter(word => word.length >= 4 && !REMINDER_STOP_WORDS.has(word));
+  const termCounts = new Map();
+  for (const app of list) for (const word of wordsFor(app)) termCounts.set(word, (termCounts.get(word) || 0) + 1);
+  const appWords = new Set(appText.split(' ').filter(Boolean));
+  const titleWords = new Set(titleText.split(' ').filter(Boolean));
+  let best = null;
+  let bestScore = 0;
+  let tie = false;
+  for (const app of list) {
+    let score = 0;
+    for (const term of wordsFor(app)) {
+      if (termCounts.get(term) !== 1) continue;
+      if (appWords.has(term)) score += 3;
+      if (titleWords.has(term)) score += 1;
+    }
+    if (score > bestScore) { best = app; bestScore = score; tie = false; }
+    else if (score === bestScore && score > 0) tie = true;
+  }
+  return tie || bestScore < 2 ? null : best;
+}
+
+// One reminder per fix request completed today whose project tracker was not
+// saved after completion (or has no entry for today yet).
+export function buildTrackerReminders({ requests = [], apps = [], todayKey = '' } = {}) {
+  const reminders = new Map();
+  if (!todayKey) return reminders;
+  const projects = (Array.isArray(apps) ? apps : [])
+    .filter(app => app && typeof app.id === 'string' && app.id)
+    .map(app => ({
+      id: app.id,
+      name: cleanLine(app.name || app.id, 100) || app.id,
+      tracker: app.tracker && typeof app.tracker === 'object' ? app.tracker : {}
+    }));
+  for (const request of Array.isArray(requests) ? requests : []) {
+    if (!request || request.status !== 'done' || typeof request.id !== 'string' || !request.id) continue;
+    const completedAt = request.completedAt || request.updatedAt;
+    const completedMs = Date.parse(completedAt || '');
+    if (!Number.isFinite(completedMs) || reminderDateKey(completedAt) !== todayKey) continue;
+    const app = matchTrackerProject(request, projects);
+    if (!app) continue;
+    const rawEntry = app.tracker.days && typeof app.tracker.days === 'object' ? app.tracker.days[todayKey] : null;
+    const hasToday = entryHasData(normalizeTrackerEntry(rawEntry || {}));
+    const entryUpdatedMs = Date.parse(rawEntry?.updatedAt || '') || 0;
+    if (hasToday && entryUpdatedMs >= completedMs) continue;
+    const message = hasToday
+      ? `Today's tracker entry for ${app.name} was saved before this fix was marked done. Update it with this work block.`
+      : `No tracker entry today for ${app.name}. Add this work block to today's tracker.`;
+    reminders.set(request.id, {
+      needed: true,
+      requestId: request.id,
+      requestTitle: cleanLine(request.title || 'Untitled request', 160) || 'Untitled request',
+      workflowId: workflowIdFor(request.id),
+      dateKey: todayKey,
+      appId: app.id,
+      appName: app.name,
+      reason: hasToday ? 'stale' : 'missing',
+      completedAt: new Date(completedMs).toISOString(),
+      message
+    });
+  }
+  return reminders;
+}
+
+// Adds per-workflow tracker reminders plus a flattened reminder list to the
+// workflow state sent to the page.
+export function attachTrackerReminders(state, { requests = [], apps = [], todayKey = '' } = {}) {
+  if (!state || typeof state !== 'object') return state;
+  const reminders = buildTrackerReminders({ requests, apps, todayKey });
+  const workflows = (Array.isArray(state.workflows) ? state.workflows : []).map(workflow => ({
+    ...workflow,
+    trackerReminder: reminders.get(workflow.requestId) || null
+  }));
+  const list = [...reminders.values()];
+  return {
+    ...state,
+    trackerReminders: { dateKey: todayKey, count: list.length, reminders: list },
+    workflows
+  };
 }
 
 function pushEvent(workflow, stageId, type, text, nowIso) {

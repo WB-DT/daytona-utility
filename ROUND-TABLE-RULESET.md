@@ -24,6 +24,9 @@ The round-table app, the local server, and any assistant work must follow it.
 - Every fix request starts the five-stage automated workflow. Use the automated
   workflow for every change, keep its stages and notes current, and report new
   project progress in the tracker as soon as the work lands.
+- When a fix request is marked done, the Automated workflow must show a tracker
+  update reminder until today's tracker entry for its project is saved after
+  completion. Use "Log progress" on the reminder to open today's entry.
 - "No cost savings since last week" is a failure: every project must show cost
   savings for the most recent working week.
 - After any code or data change, re-run `node tools/check-roundtable.mjs` and

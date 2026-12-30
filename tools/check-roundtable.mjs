@@ -19,6 +19,9 @@ import {
 import {
   fixRequestsState, normalizeFixStatus
 } from './roundtable-fix-requests.mjs';
+import {
+  attachTrackerReminders, buildTrackerReminders, matchTrackerProject
+} from './roundtable-workflows.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -218,6 +221,52 @@ try {
     const unitFresh = requeuedUnit.requests.find(item => item.id === 'unit-fresh');
     const unitAlias = requeuedUnit.requests.find(item => item.id === 'unit-waiting');
     check('waiting statuses map to the open queue and stale claims requeue while fresh claims stay in progress', normalizeFixStatus('waiting') === 'open' && normalizeFixStatus('queued') === 'open' && normalizeFixStatus('pending') === 'open' && normalizeFixStatus('stale') === 'open' && unitStale?.status === 'open' && unitStale?.claimedBy === '' && unitStale?.claimedAt === null && typeof unitStale?.requeuedAt === 'string' && /stale/i.test(unitStale?.requeueReason || '') && unitFresh?.status === 'in_progress' && unitFresh?.claimedBy === 'Active agent' && unitAlias?.status === 'open' && requeuedUnit.counts.open === 2 && requeuedUnit.counts.inProgress === 1, JSON.stringify({ unitStale, unitFresh, unitAlias, counts: requeuedUnit.counts }));
+  }
+  // Tracker reminder unit rules: match projects, flag missing or stale today entries, attach to workflows.
+  {
+    const reminderApps = [
+      { id: 'workforce', name: 'Workforce Project', tracker: { days: {} } },
+      { id: 'act-managers', name: 'ACT + Manager Console', tracker: { days: {} } },
+      { id: 'performance-review', name: 'Performance Review Portal', tracker: { days: {} } }
+    ];
+    const reminderRequests = [
+      { id: 'fix-rem-1', status: 'done', title: 'Workforce fix', app: 'Workforce', completedAt: '2026-12-30T12:00:00' },
+      { id: 'fix-rem-2', status: 'done', title: 'Portal fix', app: 'Portal', completedAt: '2026-12-30T12:05:00' },
+      { id: 'fix-rem-3', status: 'done', title: 'Round table work', app: 'Round table', completedAt: '2026-12-30T12:10:00' },
+      { id: 'fix-rem-4', status: 'open', title: 'Workforce open', app: 'Workforce', completedAt: null }
+    ];
+    const remindersMissing = buildTrackerReminders({ requests: reminderRequests, apps: reminderApps, todayKey: '2026-12-30' });
+    check('tracker reminder matches projects by name or alias and skips unmatched or open requests',
+      matchTrackerProject({ app: 'ACT' }, reminderApps)?.id === 'act-managers'
+      && matchTrackerProject({ app: 'Performance Review Portal' }, reminderApps)?.id === 'performance-review'
+      && matchTrackerProject({ app: 'Round table', title: 'Round table update' }, reminderApps) === null
+      && remindersMissing.has('fix-rem-1') && remindersMissing.get('fix-rem-1')?.appId === 'workforce'
+      && remindersMissing.get('fix-rem-1')?.appName === 'Workforce Project' && remindersMissing.get('fix-rem-1')?.reason === 'missing'
+      && remindersMissing.get('fix-rem-2')?.appId === 'performance-review'
+      && !remindersMissing.has('fix-rem-3') && !remindersMissing.has('fix-rem-4'),
+      JSON.stringify([...remindersMissing.values()]));
+    const reminderAppsSaved = reminderApps.map(app => {
+      if (app.id === 'workforce') return { ...app, tracker: { days: { '2026-12-30': { work: 2, notes: 'Finished', updatedAt: '2026-12-30T12:30:00' } } } };
+      if (app.id === 'performance-review') return { ...app, tracker: { days: { '2026-12-30': { work: 1, notes: 'Earlier', updatedAt: '2026-12-30T09:00:00' } } } };
+      return app;
+    });
+    const remindersSaved = buildTrackerReminders({ requests: reminderRequests, apps: reminderAppsSaved, todayKey: '2026-12-30' });
+    const attached = attachTrackerReminders({
+      id: 'workflows', counts: { total: 2 },
+      workflows: [
+        { id: 'wf-rem-1', requestId: 'fix-rem-1', status: 'done' },
+        { id: 'wf-rem-2', requestId: 'fix-rem-2', status: 'done' }
+      ]
+    }, { requests: reminderRequests, apps: reminderAppsSaved, todayKey: '2026-12-30' });
+    check('tracker reminder clears after today\'s entry is saved and stays for a stale entry',
+      !remindersSaved.has('fix-rem-1') && remindersSaved.get('fix-rem-2')?.reason === 'stale'
+      && remindersSaved.get('fix-rem-2')?.message.includes('before this fix was marked done')
+      && remindersSaved.get('fix-rem-2')?.message.includes('Performance Review Portal'),
+      JSON.stringify([...remindersSaved.values()]));
+    check('tracker reminders attach to workflow state and per-workflow items',
+      attached.trackerReminders?.count === 1 && attached.trackerReminders?.reminders?.[0]?.requestId === 'fix-rem-2'
+      && attached.workflows?.[0]?.trackerReminder === null && attached.workflows?.[1]?.trackerReminder?.requestId === 'fix-rem-2',
+      JSON.stringify({ reminders: attached.trackerReminders, workflows: attached.workflows.map(item => item.trackerReminder) }));
   }
   scratchDir = join(tempRoot, 'test-results', scratchId);
   const port = await freePort();
@@ -518,6 +567,8 @@ try {
     const wfBadAction = await getJson(`${base}/api/workflows`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'explode', id: addedFixId }) });
     const wfUnknown = await getJson(`${base}/api/workflows`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'note', id: 'missing-wf', text: 'x' }) });
     check('workflow API and state expose workflows, accept live notes and reject bad input', wfApi.status === 200 && wfApi.body.counts?.total >= 5 && wfApi.body.counts?.stagesTotal === wfApi.body.counts?.total * 5 && wfState?.workflows?.some(item => item.requestId === addedFixId) && wfNote.status === 200 && wfNote.body.workflow?.latestEvent === 'Flow Checker: Checked the button layout' && wfNoteFeed?.text === 'Checked the button layout' && wfNoteFeed?.from === 'Flow Checker' && wfBadAction.status === 400 && wfUnknown.status === 404, JSON.stringify({ api: wfApi.body.counts, stateCount: wfState?.workflows?.length, note: { status: wfNote.status, latest: wfNote.body.workflow?.latestEvent, feed: wfNoteFeed?.text }, bad: wfBadAction.status, unknown: wfUnknown.status }));
+    const reminderApi = await getJson(`${base}/api/workflows`);
+    check('workflow API exposes tracker reminders for today', reminderApi.status === 200 && reminderApi.body.trackerReminders?.dateKey === todayKey && Array.isArray(reminderApi.body.trackerReminders?.reminders) && reminderApi.body.trackerReminders.count === reminderApi.body.trackerReminders.reminders.length && reminderApi.body.workflows?.every(item => 'trackerReminder' in item), JSON.stringify(reminderApi.body.trackerReminders));
     const cliWorkflows = runCli('workflows');
     let cliWorkflowsJson = {};
     try { cliWorkflowsJson = JSON.parse(cliWorkflows.stdout); } catch { cliWorkflowsJson = {}; }
@@ -1202,6 +1253,86 @@ try {
       return { status: item?.querySelector('.fix-request-status')?.textContent || '', button: item?.querySelector('button[data-fix-action]')?.dataset.fixAction || '', hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].map(node => node.textContent || '').find(text => text.startsWith('Fixed fix request [HIGH] UI high fix')) || '' };
     }, uiFixId);
     check('fix request card marks done, updates counts and posts the fix note', uiFixDone?.status === 'done' && uiFixDone.completedAt && uiFixDone.resolution.includes('Marked done') && fixDoneState.counts.done === 2 && fixDoneView.status.startsWith('Done') && fixDoneView.button === 'reopen' && fixDoneView.hubFirst.startsWith('Fixed fix request [HIGH] UI high fix (ACT) — Marked done'), JSON.stringify({ uiFixDone, fixDoneView }));
+
+    const reminderToday = localDateKey(new Date());
+    const actTrackerPath = join(tempRoot, 'test-results', 'act-managers', 'roundtable', 'tracker.json');
+    const actDayBeforeReminder = JSON.parse(readFileSync(actTrackerPath, 'utf8')).days?.[reminderToday] || null;
+    await page.waitForFunction(id => {
+      const banner = document.getElementById('workflow-tracker-reminders');
+      const item = banner?.querySelector(`[data-tracker-reminder-request="${id}"]`);
+      return Boolean(banner && !banner.hidden && item) && Boolean(document.querySelector(`#workflows-list .workflow-reminder[data-tracker-reminder-request="${id}"]`));
+    }, uiFixId, { timeout: 10000 });
+    const reminderUi = await page.evaluate(id => {
+      const banner = document.getElementById('workflow-tracker-reminders');
+      const item = banner?.querySelector(`[data-tracker-reminder-request="${id}"]`);
+      const workflowItem = document.querySelector(`#workflows-list .workflow-reminder[data-tracker-reminder-request="${id}"]`);
+      const button = item?.querySelector('button[data-tracker-reminder-action="open"]');
+      return {
+        hidden: banner?.hidden,
+        title: banner?.querySelector('.workflow-reminders-title')?.textContent || '',
+        text: item?.textContent || '',
+        buttonLabel: button?.textContent || '',
+        buttonAria: button?.getAttribute('aria-label') || '',
+        buttonApp: button?.dataset.trackerReminderApp || '',
+        buttonDate: button?.dataset.trackerReminderDate || '',
+        workflowReminderText: workflowItem?.textContent || ''
+      };
+    }, uiFixId);
+    check('completed fix request shows a tracker update reminder in Automated workflow', reminderUi.hidden === false && /^Tracker updates? needed/.test(reminderUi.title) && reminderUi.text.includes('ACT + Manager Console') && /tracker/i.test(reminderUi.text) && reminderUi.buttonLabel === 'Log progress' && reminderUi.buttonAria.includes('ACT + Manager Console') && reminderUi.buttonApp === 'act-managers' && reminderUi.buttonDate === reminderToday && reminderUi.workflowReminderText.includes('ACT + Manager Console'), JSON.stringify(reminderUi));
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeReminder = await page.evaluate(async () => (await window.axe.run(document.getElementById('workflows'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(violation => violation.id));
+    check('workflow tracker reminder has 0 axe violations', axeReminder.length === 0, JSON.stringify(axeReminder));
+
+    await page.locator(`#workflow-tracker-reminders [data-tracker-reminder-request="${uiFixId}"] button[data-tracker-reminder-action="open"]`).click();
+    await page.waitForFunction(() => document.getElementById('day-dialog')?.open === true, null, { timeout: 5000 });
+    const reminderDialog = await page.evaluate(() => ({
+      open: document.getElementById('day-dialog')?.open === true,
+      dialogApp: window.RoundTable.state.trackerDialogApp || '',
+      dialogDate: window.RoundTable.state.trackerDialogDate || '',
+      project: document.getElementById('mProject')?.value || '',
+      projectHidden: document.getElementById('day-project-field')?.hidden === true,
+      date: document.getElementById('day-dialog-date')?.textContent || '',
+      title: document.getElementById('day-dialog-title')?.textContent || ''
+    }));
+    check('tracker reminder button opens today\'s tracker dialog for the request project', reminderDialog.open && reminderDialog.dialogApp === 'act-managers' && reminderDialog.dialogDate === reminderToday && reminderDialog.project === 'act-managers' && !reminderDialog.projectHidden && reminderDialog.date.includes('ACT + Manager Console') && reminderDialog.title.toLowerCase().includes('progress'), JSON.stringify({ reminderDialog, expectedDate: reminderToday }));
+
+    const actNoteBefore = await page.locator('#mNotes').inputValue();
+    await page.locator('#mNotes').fill(`${actNoteBefore ? `${actNoteBefore}\n` : ''}Tracker reminder UI check`);
+    await page.locator('#day-save').click();
+    await page.waitForFunction(() => document.getElementById('day-dialog')?.open === false, null, { timeout: 8000 });
+    await page.waitForFunction(id => {
+      const banner = document.getElementById('workflow-tracker-reminders');
+      return !banner?.querySelector(`[data-tracker-reminder-request="${id}"]`) && !document.querySelector(`#workflows-list .workflow-reminder[data-tracker-reminder-request="${id}"]`);
+    }, uiFixId, { timeout: 10000 });
+    const reminderCleared = await page.evaluate(id => {
+      const banner = document.getElementById('workflow-tracker-reminders');
+      const bannerItems = banner?.querySelectorAll('.workflow-reminder-banner-item').length || 0;
+      return {
+        bannerHidden: banner?.hidden === true,
+        bannerItems,
+        bannerConsistent: banner?.hidden === (bannerItems === 0),
+        bannerItem: Boolean(banner?.querySelector(`[data-tracker-reminder-request="${id}"]`)),
+        workflowReminder: Boolean(document.querySelector(`#workflows-list .workflow-reminder[data-tracker-reminder-request="${id}"]`)),
+        dialogOpen: document.getElementById('day-dialog')?.open === true
+      };
+    }, uiFixId);
+    check('saving today\'s tracker entry clears the tracker reminder', reminderCleared.bannerConsistent && !reminderCleared.bannerItem && !reminderCleared.workflowReminder && !reminderCleared.dialogOpen, JSON.stringify(reminderCleared));
+    if (actDayBeforeReminder) {
+      await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: 'act-managers', date: reminderToday, entry: {
+        work: Number(actDayBeforeReminder.work) || 0,
+        bugFixes: Number(actDayBeforeReminder.bugFixes) || 0,
+        aiIntegrations: Number(actDayBeforeReminder.aiIntegrations) || 0,
+        checks: Number(actDayBeforeReminder.checks) || 0,
+        hoursSaved: Number(actDayBeforeReminder.hoursSaved) || 0,
+        costSavings: Number(actDayBeforeReminder.costSavings) || 0,
+        notes: actDayBeforeReminder.notes || ''
+      } }) });
+    } else {
+      const currentActDay = (await getJson(`${base}/api/tracker?app=act-managers`)).body.tracker?.days?.[reminderToday];
+      if (currentActDay?.updatedAt) {
+        await getJson(`${base}/api/tracker`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ app: 'act-managers', date: reminderToday, delete: true, baseUpdatedAt: currentActDay.updatedAt }) });
+      }
+    }
 
     await page.locator(`#fix-requests-list .fix-request[data-request-id="${uiFixId}"] button[data-fix-action="reopen"]`).click();
     await page.waitForFunction(id => { const item = document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`); return Boolean(item) && !item.classList.contains('is-done') && item.querySelector('button[data-fix-action]')?.dataset.fixAction === 'done'; }, uiFixId, { timeout: 8000 });

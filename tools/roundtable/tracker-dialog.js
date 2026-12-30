@@ -287,5 +287,18 @@
     });
   }
 
-  Object.assign(RT, { initTrackerDialog, openDayDialog });
+  // Open today's tracker dialog for a project reminder. Switches scope when the
+  // page is pinned to a different project.
+  function openTrackerReminder(dateKey, appId = null) {
+    if (!state.app || !Array.isArray(state.apps) || !state.apps.length) return;
+    const today = typeof dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : dateKeyLocal();
+    const validApp = appId && state.apps.some(item => item.id === appId) ? appId : null;
+    if (validApp && state.app.scope !== 'all' && state.app.id !== validApp && typeof RT.selectAppScope === 'function') {
+      RT.selectAppScope(validApp);
+    }
+    if (state.app.scope === 'all') openDayDialog(today, validApp);
+    else openDayDialog(today);
+  }
+
+  Object.assign(RT, { initTrackerDialog, openDayDialog, openTrackerReminder });
 })(window.RoundTable);

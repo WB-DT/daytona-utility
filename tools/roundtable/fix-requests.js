@@ -258,9 +258,22 @@
     }
   }
 
+  function populateAppOptions() {
+    if (!els.appOptions) return;
+    const apps = Array.isArray(RT.state?.apps) ? RT.state.apps : [];
+    els.appOptions.replaceChildren();
+    apps.forEach(app => {
+      if (!app || !app.id || app.id === 'all' || !app.name || app.name === app.id) return;
+      const option = document.createElement('option');
+      option.value = app.name;
+      els.appOptions.appendChild(option);
+    });
+  }
+
   function openDialog(opener) {
     if (!els.dialog) return;
     dialogOpener = opener || document.activeElement;
+    populateAppOptions();
     showError('');
     if (typeof els.dialog.showModal === 'function') {
       if (!els.dialog.open) els.dialog.showModal();
@@ -290,6 +303,7 @@
       form: document.getElementById('fix-request-form'),
       severity: document.getElementById('fix-request-severity'),
       app: document.getElementById('fix-request-app'),
+      appOptions: document.getElementById('fix-request-app-options'),
       title: document.getElementById('fix-request-title'),
       details: document.getElementById('fix-request-details'),
       from: document.getElementById('fix-request-from'),

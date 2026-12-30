@@ -18,7 +18,7 @@ import {
   applyFixRequestAction, fixRequestsState, readFixRequestsFile, readFixRequestInbox, requeueStaleFixRequests
 } from './roundtable-fix-requests.mjs';
 import { startFixRequestWatcher } from './watch-fix-requests.mjs';
-import { WORKFLOWS_FILE, applyWorkflowAction, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
+import { WORKFLOWS_FILE, applyWorkflowAction, attachTrackerReminders, syncWorkflows, workflowState } from './roundtable-workflows.mjs';
 import {
   CONVERSATION_SAVINGS_FILE, isWorkingConversationStatus, localDateKey, recordConversationWork, summarizeConversationSavings
 } from './team-hub-conversations.mjs';
@@ -893,6 +893,28 @@ function syncWorkflowAutomation() {
   }
 }
 
+function projectTrackersForReminders() {
+  return sortedDiscoveredApps().map(item => ({
+    id: item.id,
+    name: displayNameFor(item.id, item.meta),
+    tracker: readTracker(item)
+  }));
+}
+
+function workflowsWithReminders(state) {
+  try {
+    const { requests } = readFixRequestsFile(fixRequestsFilePath());
+    return attachTrackerReminders(state, {
+      requests,
+      apps: projectTrackersForReminders(),
+      todayKey: localDateKey()
+    });
+  } catch (error) {
+    console.error(`Tracker reminder error: ${error?.message || error}`);
+    return attachTrackerReminders(state, { requests: [], apps: [], todayKey: localDateKey() });
+  }
+}
+
 function buildTeamHubStats(apps) {
   const todayKey = localDateKey();
   const empty = () => ({ work: 0, bugFixes: 0, aiIntegrations: 0, checks: 0, hoursSaved: 0, costSavings: 0 });
@@ -1429,6 +1451,12 @@ function buildState() {
   const discovered = sortedDiscoveredApps();
   const apps = discovered.map(scanApp);
   const totalFiles = apps.reduce((sum, app) => sum + app.fileCount, 0);
+  const fixRequests = readFixRequestsState();
+  const workflows = attachTrackerReminders(syncWorkflowAutomation(), {
+    requests: fixRequests.requests,
+    apps,
+    todayKey: localDateKey()
+  });
   return {
     generatedAt: new Date().toISOString(),
     pollMs: POLL_MS,
@@ -1437,8 +1465,8 @@ function buildState() {
     tracker: combineTrackers(apps),
     apps,
     teamHub: readTeamHub(discovered, { noteLimit: TEAM_HUB_STATE_NOTE_LIMIT }),
-    fixRequests: readFixRequestsState(),
-    workflows: syncWorkflowAutomation(),
+    fixRequests,
+    workflows,
     fixRequestInbox: readFixRequestInboxState()
   };
 }
@@ -1815,7 +1843,7 @@ const server = createServer(async (request, response) => {
       const result = applyFixRequestAction(fixRequestsFilePath(), body.action || body.type || '', body);
       const entry = postFixRequestFeedNote(result.feed, result.action, result.request);
       const state = readFixRequestsState();
-      const workflows = syncWorkflowAutomation();
+      const workflows = workflowsWithReminders(syncWorkflowAutomation());
       sendJson(response, result.action === 'add' ? 201 : 200, {
         ok: true,
         action: result.action,
@@ -1832,7 +1860,7 @@ const server = createServer(async (request, response) => {
   }
   if (pathname === '/api/workflows') {
     if (request.method === 'GET') {
-      sendJson(response, 200, syncWorkflowAutomation());
+      sendJson(response, 200, workflowsWithReminders(syncWorkflowAutomation()));
       return;
     }
     if (request.method !== 'POST') {
@@ -1845,11 +1873,12 @@ const server = createServer(async (request, response) => {
       const { requests } = readFixRequestsFile(fixRequestsFilePath());
       const result = applyWorkflowAction(workflowsFilePath(), requests, body.action || body.type || '', body);
       const entries = result.notes.map(note => postWorkflowFeedNote(note));
-      const state = syncWorkflowAutomation();
+      const state = workflowsWithReminders(syncWorkflowAutomation());
+      const workflow = state.workflows.find(item => item.id === result.workflow?.id) || result.workflow;
       sendJson(response, 200, {
         ok: true,
         action: result.action,
-        workflow: result.workflow,
+        workflow,
         entries,
         workflows: state,
         teamHub: readTeamHub(sortedDiscoveredApps())

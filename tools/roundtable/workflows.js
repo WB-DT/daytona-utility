@@ -89,7 +89,50 @@
 
     const latest = workflow.latestEvent || workflow.currentNote || '';
     if (latest) item.append(makeNode('p', 'workflow-latest', latest));
+
+    const reminder = workflow.trackerReminder;
+    if (workflow.status === 'done' && reminder) {
+      const box = makeNode('div', 'workflow-reminder');
+      box.dataset.trackerReminderRequest = workflow.requestId || '';
+      box.append(makeNode('span', 'workflow-reminder-text', reminder.message || 'Add today\'s progress to the tracker.'));
+      box.append(reminderButton(reminder));
+      item.append(box);
+    }
     return item;
+  }
+
+  function reminderButton(reminder) {
+    const button = makeNode('button', 'workflow-reminder-btn', 'Log progress');
+    button.type = 'button';
+    button.dataset.trackerReminderAction = 'open';
+    button.dataset.trackerReminderApp = reminder.appId || '';
+    button.dataset.trackerReminderDate = reminder.dateKey || '';
+    button.dataset.trackerReminderRequest = reminder.requestId || '';
+    const label = reminder.appName || 'this project';
+    button.setAttribute('aria-label', `Log progress for ${label} today`);
+    button.title = `Log progress for ${label} today`;
+    return button;
+  }
+
+  function renderReminders(state) {
+    if (!els.reminders) return;
+    const reminders = Array.isArray(state?.trackerReminders?.reminders) ? state.trackerReminders.reminders : [];
+    els.reminders.replaceChildren();
+    els.reminders.hidden = reminders.length === 0;
+    if (!reminders.length) return;
+    els.reminders.append(makeNode('p', 'workflow-reminders-title',
+      reminders.length === 1 ? 'Tracker update needed' : `Tracker updates needed (${reminders.length})`));
+    const list = makeNode('ul', 'workflow-reminders-list');
+    reminders.forEach(reminder => {
+      const item = makeNode('li', 'workflow-reminder-banner-item');
+      item.dataset.trackerReminderRequest = reminder.requestId || '';
+      const copy = makeNode('div', 'workflow-reminder-copy');
+      copy.append(makeNode('strong', '', reminder.appName || 'Project'));
+      copy.append(makeNode('span', '', reminder.message || 'Add today\'s progress to the tracker.'));
+      item.append(copy, reminderButton(reminder));
+      list.append(item);
+    });
+    els.reminders.append(list);
   }
 
   function summaryText(counts, workflows) {
@@ -111,11 +154,14 @@
     const state = payload && payload.workflows;
     if (!state || typeof state !== 'object') return;
     const workflows = Array.isArray(state.workflows) ? state.workflows : [];
+    const reminderList = Array.isArray(state.trackerReminders?.reminders) ? state.trackerReminders.reminders : [];
     const signature = JSON.stringify({
       counts: state.counts || null,
+      reminders: reminderList.map(item => [item.requestId, item.appId, item.dateKey, item.reason, item.message]),
       workflows: workflows.map(item => [
         item.id, item.requestId, item.title, item.severity, item.app, item.status, item.owner,
         item.updatedAt, item.completedAt, item.progress, item.latestEvent,
+        item.trackerReminder ? [item.trackerReminder.appId, item.trackerReminder.reason, item.trackerReminder.message] : null,
         (item.stages || []).map(stage => [stage.id, stage.status, stage.owner, stage.note, stage.completedAt])
       ])
     });
@@ -123,12 +169,22 @@
     renderSignature = signature;
     setText(els.summary, summaryText(state.counts, workflows));
     setText(els.count, `${workflows.length} workflow${workflows.length === 1 ? '' : 's'}`);
+    renderReminders(state);
     if (!els.list) return;
     els.list.replaceChildren();
     const hasWorkflows = workflows.length > 0;
     if (els.wrap) els.wrap.hidden = !hasWorkflows;
     if (els.empty) els.empty.hidden = hasWorkflows;
     workflows.forEach(workflow => els.list.append(renderWorkflow(workflow)));
+  }
+
+  function handleReminderClick(event) {
+    const button = event.target?.closest?.('button[data-tracker-reminder-action]');
+    if (!button) return;
+    const dateKey = button.dataset.trackerReminderDate || (typeof RT.dateKeyLocal === 'function' ? RT.dateKeyLocal() : '');
+    const appId = button.dataset.trackerReminderApp || null;
+    if (typeof RT.openTrackerReminder === 'function') RT.openTrackerReminder(dateKey, appId);
+    else if (typeof RT.openDayDialog === 'function') RT.openDayDialog(dateKey, appId);
   }
 
   function initWorkflows() {
@@ -140,8 +196,11 @@
       count: document.getElementById('workflows-count'),
       wrap: document.getElementById('workflows-wrap'),
       list: document.getElementById('workflows-list'),
-      empty: document.getElementById('workflows-empty')
+      empty: document.getElementById('workflows-empty'),
+      reminders: document.getElementById('workflow-tracker-reminders')
     };
+    els.reminders?.addEventListener('click', handleReminderClick);
+    els.list?.addEventListener('click', handleReminderClick);
   }
 
   Object.assign(RT, { initWorkflows, updateWorkflows });
