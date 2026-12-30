@@ -10,6 +10,7 @@
   let renderSignature = '';
   let submitting = false;
   let actingId = '';
+  let dialogOpener = null;
   let els = {};
 
   function makeNode(tag, className, text) {
@@ -218,7 +219,8 @@
       if (els.title) els.title.value = '';
       if (els.details) els.details.value = '';
       if (els.app) els.app.value = '';
-      if (els.title) els.title.focus();
+      showError('');
+      closeDialog();
     } catch (error) {
       showError(`Could not add the fix request: ${error?.message || 'server unavailable'}. Try again when the local server is running.`);
     } finally {
@@ -256,6 +258,24 @@
     }
   }
 
+  function openDialog(opener) {
+    if (!els.dialog) return;
+    dialogOpener = opener || document.activeElement;
+    showError('');
+    if (typeof els.dialog.showModal === 'function') {
+      if (!els.dialog.open) els.dialog.showModal();
+    } else {
+      els.dialog.setAttribute('open', '');
+    }
+    if (els.title) els.title.focus();
+  }
+
+  function closeDialog() {
+    if (!els.dialog) return;
+    if (typeof els.dialog.close === 'function' && els.dialog.open) els.dialog.close();
+    else els.dialog.removeAttribute('open');
+  }
+
   function initFixRequests() {
     if (initialized) return;
     initialized = true;
@@ -266,6 +286,7 @@
       wrap: document.getElementById('fix-requests-wrap'),
       list: document.getElementById('fix-requests-list'),
       empty: document.getElementById('fix-requests-empty'),
+      dialog: document.getElementById('fix-request-dialog'),
       form: document.getElementById('fix-request-form'),
       severity: document.getElementById('fix-request-severity'),
       app: document.getElementById('fix-request-app'),
@@ -273,11 +294,24 @@
       details: document.getElementById('fix-request-details'),
       from: document.getElementById('fix-request-from'),
       add: document.getElementById('fix-request-add'),
+      cancel: document.getElementById('fix-request-cancel'),
       error: document.getElementById('fix-requests-error')
     };
     if (!els.root) return;
     els.form?.addEventListener('submit', submitRequest);
     els.list?.addEventListener('click', handleListClick);
+    els.cancel?.addEventListener('click', closeDialog);
+    els.dialog?.addEventListener('close', () => {
+      showError('');
+      if (dialogOpener && dialogOpener.isConnected) dialogOpener.focus({ preventScroll: true });
+      dialogOpener = null;
+    });
+    els.dialog?.addEventListener('click', event => {
+      if (event.target === els.dialog) closeDialog();
+    });
+    document.querySelectorAll('[data-fix-open]').forEach(button => {
+      button.addEventListener('click', () => openDialog(button));
+    });
   }
 
   Object.assign(RT, { initFixRequests, updateFixRequests, refreshFixRequests });

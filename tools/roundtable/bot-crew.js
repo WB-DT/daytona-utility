@@ -32,6 +32,10 @@
     return age <= 24 * 60 * 60 * 1000 ? 'recent' : 'idle';
   }
 
+  function isActiveStatus(status) {
+    return status === 'live' || status === 'recent';
+  }
+
   function normalizeResponses(list) {
     const seen = new Set();
     const out = [];
@@ -92,7 +96,8 @@
         responses: bot.responses || (bot.latestResponse ? [bot.latestResponse] : []),
         source: 'project'
       }));
-      if (bots.length) groups.push({ id: app.id, title: app.name, kind: 'project', bots });
+      const activeBots = bots.filter(bot => isActiveStatus(bot.status));
+      if (activeBots.length) groups.push({ id: app.id, title: app.name, kind: 'project', bots: activeBots });
     });
 
     const hubNotes = Array.isArray(hub.notes) ? [...hub.notes] : [];
@@ -148,8 +153,9 @@
       }));
     });
 
-    if (hubEntries.length) {
-      groups.push({ id: 'team-hub', title: 'Shared Team Hub chats and bots', kind: 'team-hub', bots: hubEntries });
+    const activeHubEntries = hubEntries.filter(entry => isActiveStatus(entry.status));
+    if (activeHubEntries.length) {
+      groups.push({ id: 'team-hub', title: 'Shared Team Hub chats and bots', kind: 'team-hub', bots: activeHubEntries });
     }
     return groups;
   }
@@ -341,12 +347,14 @@
     const bots = groups.reduce((sum, group) => sum + group.bots.length, 0);
     const responses = groups.reduce((sum, group) => sum + group.bots.reduce((part, bot) => part + bot.responseCount, 0), 0);
     const active = groups.reduce((sum, group) => sum + group.bots.filter(bot => bot.status === 'live').length, 0);
-    els.root.hidden = groups.length === 0;
-    setText(els.count, groups.length ? `${bots} bot${bots === 1 ? '' : 's'} · ${responses} response${responses === 1 ? '' : 's'}${active ? ` · ${active} live` : ''}` : 'No bots');
+    const projectGroups = groups.filter(group => group.kind === 'project').length;
+    setText(els.count, groups.length
+      ? `${projectGroups} active project${projectGroups === 1 ? '' : 's'} · ${bots} bot${bots === 1 ? '' : 's'} · ${responses} response${responses === 1 ? '' : 's'}${active ? ` · ${active} live` : ''}`
+      : 'No active projects');
     if (els.sub) {
       setText(els.sub, groups.length
-        ? 'Project bots above the reviewer seats and shared Team Hub chats post here. Open any bot to read every response in one place.'
-        : 'Bots declared in a project roundtable/bots.json and shared Team Hub chats appear here with their responses.');
+        ? 'Only active projects are shown: a project appears when one of its bots posted in the last 24 hours. Open any bot to read every response in one place.'
+        : 'Only active projects are shown: a project appears when one of its bots posted in the last 24 hours. Expand the section to check again.');
     }
     const focused = document.activeElement;
     const focusedKey = focused && focused.closest ? focused.closest('.bot-card')?.dataset.botKey || '' : '';
@@ -389,6 +397,15 @@
     }
   }
 
+  function setBotCrewOpen(open) {
+    const expanded = Boolean(open);
+    if (els.body) els.body.hidden = !expanded;
+    if (els.toggle) {
+      els.toggle.setAttribute('aria-expanded', String(expanded));
+      setText(els.toggle, expanded ? 'Hide active bots' : 'Show active bots');
+    }
+  }
+
   function initBotCrew() {
     if (initialized) return;
     initialized = true;
@@ -396,9 +413,14 @@
       root: document.getElementById('bot-crew'),
       sub: document.getElementById('bot-crew-sub'),
       count: document.getElementById('bot-crew-count'),
+      toggle: document.getElementById('bot-crew-toggle'),
+      body: document.getElementById('bot-crew-body'),
       groups: document.getElementById('bot-crew-groups'),
       empty: document.getElementById('bot-crew-empty')
     };
+    if (els.toggle) {
+      els.toggle.addEventListener('click', () => setBotCrewOpen(els.body ? els.body.hidden : false));
+    }
   }
 
   Object.assign(RT, { initBotCrew, updateBotCrew });

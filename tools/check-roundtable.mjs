@@ -96,7 +96,7 @@ async function fetchAllHubNotes(base, filterQuery = '') {
 }
 
 // Browser modules parse and have no duplicate top-level function declarations.
-const modulePaths = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
+const modulePaths = ['tracker-rules.js', 'xlsx-builder.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js'];
 for (const name of modulePaths) {
   const source = readFileSync(join(ROOT, 'tools', 'roundtable', name), 'utf8');
   let parses = true;
@@ -262,7 +262,7 @@ try {
   const allTotals = sumTrackerDays(state.tracker);
   const allTracker = await getJson(`${base}/api/tracker?app=all`);
   check('tracker API returns combined tracker and history', JSON.stringify(allTracker.body.tracker) === JSON.stringify(expectedCombined) && allTracker.body.history.length === 3);
-  const assets = ['tracker-rules.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
+  const assets = ['tracker-rules.js', 'xlsx-builder.js', 'talk-filter-rules.js', 'core.js', 'avatars.js', 'talk.js', 'charts.js', 'tracker.js', 'tracker-dialog.js', 'horde.js', 'team-hub.js', 'bot-crew.js', 'fix-requests.js', 'workflows.js', 'watcher-inbox.js', 'room.js', 'boot.js', 'roundtable.css'];
   for (const asset of assets) {
     const response = await fetch(`${base}/tools/roundtable/${asset}`);
     check(`asset ${asset} serves with nosniff`, response.status === 200 && response.headers.get('x-content-type-options') === 'nosniff' && (response.headers.get('content-type') || '').startsWith(asset.endsWith('.css') ? 'text/css' : 'text/javascript'));
@@ -763,6 +763,32 @@ try {
     check('Stats by app total row exact', footRow.length === 1 && footRow[0][0].includes(`${projectDays} project-days`) && footRow[0].slice(1).join('|') === expectedFoot, JSON.stringify({ footRow, expectedFoot, projectDays }));
     check('month KPIs and charts exact', await page.locator('.kpi-card[data-metric="work"] .kpi-value').textContent() === fmtCount(monthTotals.work) && await page.locator('.kpi-card[data-metric="checks"] .kpi-value').textContent() === fmtCount(monthTotals.checks) && await page.locator('.kpi-card[data-metric="costSavings"] .kpi-value').textContent() === fmtMoney(monthTotals.costSavings) && await page.locator('#chart-savings svg').count() === 1 && await page.locator('#chart-activity svg').count() === 1 && await page.locator('#chart-mix svg').count() === 1);
 
+    // Export XLSX builds the workbook in the browser so it also works on GitHub Pages.
+    const exportBuilder = await page.evaluate(() => ({ api: Boolean(window.RoundTableXlsx && typeof window.RoundTableXlsx.buildAllProjectsWorkbook === 'function' && typeof window.RoundTableXlsx.buildTrackerWorkbook === 'function'), fn: typeof window.RoundTable.exportTrackerWorkbook === 'function' }));
+    const uiToday = new Date();
+    const uiMonth = `${uiToday.getFullYear()}-${String(uiToday.getMonth() + 1).padStart(2, '0')}`;
+    const [monthDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 8000 }),
+      page.locator('#tracker-export').click()
+    ]);
+    const monthBytes = readFileSync(await monthDownload.path());
+    check('Export XLSX button downloads the monthly report built in the browser', exportBuilder.api && exportBuilder.fn && monthDownload.suggestedFilename() === `All-Projects-Tracker-${uiMonth}.xlsx` && monthBytes.length > 20000 && monthBytes[0] === 0x50 && monthBytes[1] === 0x4b && monthBytes.includes(Buffer.from('Project Progress Report')) && monthBytes.includes(Buffer.from('xl/worksheets/sheet1.xml')), JSON.stringify({ exportBuilder, name: monthDownload.suggestedFilename(), bytes: monthBytes.length }));
+    const [allDownload] = await Promise.all([
+      page.waitForEvent('download', { timeout: 8000 }),
+      page.locator('#tracker-export-all').click()
+    ]);
+    const allBytes = readFileSync(await allDownload.path());
+    check('All months button downloads every logged month', allDownload.suggestedFilename() === 'All-Projects-Tracker-all-months.xlsx' && allBytes.length > 20000 && allBytes[0] === 0x50 && allBytes[1] === 0x4b && allBytes.includes(Buffer.from('All logged months')), JSON.stringify({ name: allDownload.suggestedFilename(), bytes: allBytes.length }));
+    const crewMain = await page.evaluate(() => ({
+      rootHidden: document.getElementById('bot-crew')?.hidden === true,
+      bodyHidden: document.getElementById('bot-crew-body')?.hidden === true,
+      expanded: document.getElementById('bot-crew-toggle')?.getAttribute('aria-expanded') || '',
+      toggle: document.getElementById('bot-crew-toggle')?.textContent || '',
+      idleCards: document.querySelectorAll('#bot-crew-groups .bot-group--project .bot-card[data-bot-status="idle"], #bot-crew-groups .bot-group--project .bot-card[data-bot-status="waiting"]').length,
+      count: document.getElementById('bot-crew-count')?.textContent || ''
+    }));
+    check('bot crew section is visible, collapsed and hides idle projects by default', crewMain.rootHidden === false && crewMain.bodyHidden === true && crewMain.expanded === 'false' && crewMain.toggle === 'Show active bots' && crewMain.idleCards === 0 && (crewMain.count === 'No active projects' || crewMain.count.includes('active project')), JSON.stringify(crewMain));
+
     // Idle polls must not rebuild key DOM nodes.
     await page.evaluate(() => {
       window.__rtMutations = [];
@@ -996,7 +1022,7 @@ try {
     await waitReady(page);
     await page.waitForFunction(() => document.querySelectorAll('#team-hub-notes .team-hub-note').length >= 3 && document.getElementById('team-hub-status')?.classList.contains('is-live'), null, { timeout: 8000 });
     const waitUiPresence = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait', label: 'Waiting chat', role: 'QA', status: 'waiting', summary: 'Waiting on input' }) });
-    await page.waitForFunction(() => document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="chat-wait"]')?.querySelector('.team-hub-session-state')?.textContent === 'Waiting' && document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-wait"]') && document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-check"]'), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="chat-wait"]')?.querySelector('.team-hub-session-state')?.textContent === 'Waiting' && document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-check"]') && !document.querySelector('.bot-card[data-bot-source="team-hub"][data-bot-id="chat-wait"]'), null, { timeout: 8000 });
     const hubStateNow = (await getJson(`${base}/api/team-hub`)).body;
     const sectionOrder = await page.evaluate(() => {
       const hub = document.getElementById('team-hub');
@@ -1025,7 +1051,7 @@ try {
     const hubWaitSession = hubView.sessions.find(item => item.id === 'chat-wait');
     const hubChatCard = hubView.botCards.find(item => item.source === 'team-hub' && item.id === 'chat-check');
     const hubWaitCard = hubView.botCards.find(item => item.source === 'team-hub' && item.id === 'chat-wait');
-    check('team hub marks working sessions, labels waiting sessions and shows per-chat savings', waitUiPresence.status === 200 && waitUiPresence.body.session?.active === false && hubCheckSession?.state === 'Active' && hubCheckSession?.className.includes('is-active') && hubCheckSession?.savings.startsWith('Saved 0.08 h') && hubCheckSession?.savings.includes('$4') && hubWaitSession?.state === 'Waiting' && hubWaitSession?.className.includes('is-waiting') && !hubWaitSession?.className.includes('is-active') && hubWaitSession?.savings === '' && hubChatCard?.status === 'live' && hubChatCard?.state === 'Reporting now' && hubChatCard?.borderLeft === 'rgb(46, 155, 103)' && hubWaitCard?.status === 'waiting' && hubWaitCard?.state === 'Waiting' && hubWaitCard?.borderLeft === 'rgb(138, 156, 153)', JSON.stringify({ hubCheckSession, hubWaitSession, hubChatCard, hubWaitCard }));
+    check('team hub marks working sessions, labels waiting sessions, shows per-chat savings and hides inactive chats in Bot Crew', waitUiPresence.status === 200 && waitUiPresence.body.session?.active === false && hubCheckSession?.state === 'Active' && hubCheckSession?.className.includes('is-active') && hubCheckSession?.savings.startsWith('Saved 0.08 h') && hubCheckSession?.savings.includes('$4') && hubWaitSession?.state === 'Waiting' && hubWaitSession?.className.includes('is-waiting') && !hubWaitSession?.className.includes('is-active') && hubWaitSession?.savings === '' && hubChatCard?.status === 'live' && hubChatCard?.state === 'Reporting now' && hubChatCard?.borderLeft === 'rgb(46, 155, 103)' && !hubWaitCard && hubView.botCards.every(card => card.status === 'live' || card.status === 'recent'), JSON.stringify({ hubCheckSession, hubWaitSession, hubChatCard, botStatuses: hubView.botCards.map(card => `${card.source}:${card.id}:${card.status}`) }));
     const waitUiLeave = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'presence', id: 'chat-wait', status: 'left' }) });
     await page.waitForFunction(() => !document.querySelector('#team-hub-sessions .team-hub-session[data-session-id="chat-wait"]'), null, { timeout: 8000 });
 
@@ -1130,11 +1156,16 @@ try {
     }));
     check('fix requests section shows the severity-sorted queue from the server', fixView.ids.join(',') === fixServerBeforeUi.requests.map(item => item.id).join(',') && fixView.ids[0] === 'fix-high-old' && fixView.ids.at(-1) === fixServerBeforeUi.requests.at(-1)?.id && fixView.ids.length === fixServerBeforeUi.requests.length && fixView.severities.every(item => item === 'high') && fixView.firstTitle === 'High older' && fixView.summary.includes('5 active') && fixView.summary.includes('3 high') && fixView.summary.includes('1 done') && fixView.count === '6 requests' && fixView.emptyHidden === true, JSON.stringify({ fixView, expected: fixServerBeforeUi.requests.map(item => item.id) }));
 
-    await page.locator('#fix-request-title').focus();
+    const fixDialogBefore = await page.evaluate(() => ({ open: document.getElementById('fix-request-dialog')?.open === true, inlineForm: Boolean(document.querySelector('#fix-requests #fix-request-form')) }));
+    await page.locator('#fix-request-open').click();
+    await page.waitForFunction(() => document.getElementById('fix-request-dialog')?.open === true, null, { timeout: 5000 });
+    const fixDialogOpen = await page.evaluate(() => ({ open: document.getElementById('fix-request-dialog')?.open === true, modal: document.getElementById('fix-request-dialog')?.matches(':modal') === true, focus: document.activeElement?.id || '', formInside: Boolean(document.querySelector('#fix-request-dialog #fix-request-form')) }));
+    check('fix request button opens the new-request modal with the title focused', fixDialogBefore.open === false && fixDialogBefore.inlineForm === false && fixDialogOpen.open && fixDialogOpen.modal && fixDialogOpen.focus === 'fix-request-title' && fixDialogOpen.formInside, JSON.stringify({ fixDialogBefore, fixDialogOpen }));
+
     await page.locator('#fix-request-add').click();
     await page.waitForFunction(() => document.getElementById('fix-requests-error')?.hidden === false, null, { timeout: 5000 });
-    const fixValidation = await page.evaluate(() => ({ error: document.getElementById('fix-requests-error')?.textContent || '', errorHidden: document.getElementById('fix-requests-error')?.hidden, focus: document.activeElement?.id || '', count: document.querySelectorAll('#fix-requests-list .fix-request').length }));
-    check('fix request form validates an empty title inline and keeps focus', fixValidation.errorHidden === false && fixValidation.error.includes('Add a short title') && fixValidation.focus === 'fix-request-title' && fixValidation.count === fixServerBeforeUi.requests.length, JSON.stringify(fixValidation));
+    const fixValidation = await page.evaluate(() => ({ error: document.getElementById('fix-requests-error')?.textContent || '', errorHidden: document.getElementById('fix-requests-error')?.hidden, focus: document.activeElement?.id || '', count: document.querySelectorAll('#fix-requests-list .fix-request').length, dialogOpen: document.getElementById('fix-request-dialog')?.open === true }));
+    check('fix request form validates an empty title inline and keeps focus', fixValidation.errorHidden === false && fixValidation.error.includes('Add a short title') && fixValidation.focus === 'fix-request-title' && fixValidation.count === fixServerBeforeUi.requests.length && fixValidation.dialogOpen, JSON.stringify(fixValidation));
 
     await page.locator('#fix-request-severity').selectOption('high');
     await page.locator('#fix-request-app').fill('ACT');
@@ -1142,7 +1173,7 @@ try {
     await page.locator('#fix-request-details').fill('Details from UI');
     await page.locator('#fix-request-from').fill('UI Tester');
     await page.locator('#fix-request-add').click();
-    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].some(node => (node.textContent || '').startsWith('New fix request [HIGH] UI high fix')), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && document.getElementById('fix-request-dialog')?.open === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].some(node => (node.textContent || '').startsWith('New fix request [HIGH] UI high fix')), null, { timeout: 8000 });
     const fixServerAfterUi = (await getJson(`${base}/api/fix-requests`)).body;
     const uiFix = fixServerAfterUi.requests.find(item => item.title === 'UI high fix');
     const uiFixId = uiFix?.id || '';
@@ -1154,11 +1185,13 @@ try {
       appValue: document.getElementById('fix-request-app')?.value || '',
       button: document.getElementById('fix-request-add')?.textContent || '',
       errorHidden: document.getElementById('fix-requests-error')?.hidden,
+      dialogOpen: document.getElementById('fix-request-dialog')?.open === true,
+      focus: document.activeElement?.id || '',
       hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-text')?.textContent || '',
       hubFrom: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-from')?.textContent || '',
       xss: window.__fixUiXss
     }));
-    check('fix request composer adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.appValue === '' && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
+    check('fix request composer adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.appValue === '' && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.dialogOpen === false && fixAdded.focus === 'fix-request-open' && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
 
     await page.locator(`#fix-requests-list .fix-request[data-request-id="${uiFixId}"] button[data-fix-action="done"]`).click();
     await page.waitForFunction(id => document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`)?.classList.contains('is-done'), uiFixId, { timeout: 8000 });
@@ -1175,9 +1208,17 @@ try {
     const fixReopenState = (await getJson(`${base}/api/fix-requests`)).body;
     check('fix request card reopens and returns to severity order', fixReopenState.requests.find(item => item.id === uiFixId)?.status === 'open' && fixReopenState.counts.done === 1 && fixReopenState.counts.active === 6 && fixReopenState.requests[3]?.id === uiFixId, JSON.stringify({ counts: fixReopenState.counts, order: fixReopenState.requests.map(item => item.id) }));
 
+    await page.locator('#fix-request-quick').click();
+    await page.waitForFunction(() => document.getElementById('fix-request-dialog')?.open === true, null, { timeout: 5000 });
+    await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
+    const axeFixDialog = await page.evaluate(async () => (await window.axe.run(document.getElementById('fix-request-dialog'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(violation => violation.id));
+    check('fix request modal has 0 axe violations', axeFixDialog.length === 0, JSON.stringify(axeFixDialog));
+    await page.locator('#fix-request-cancel').click();
+    await page.waitForFunction(() => document.getElementById('fix-request-dialog')?.open === false && document.activeElement?.id === 'fix-request-quick', null, { timeout: 5000 });
+    const fixDialogClosed = await page.evaluate(() => ({ focus: document.activeElement?.id || '', errorHidden: document.getElementById('fix-requests-error')?.hidden }));
     await page.addScriptTag({ content: readFileSync(join(ROOT, 'node_modules/axe-core/axe.min.js'), 'utf8') });
     const axeFix = await page.evaluate(async () => (await window.axe.run(document.getElementById('fix-requests'), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })).violations.map(violation => violation.id));
-    check('fix requests section has 0 axe violations', axeFix.length === 0, JSON.stringify(axeFix));
+    check('fix requests section has 0 axe violations', axeFix.length === 0 && fixDialogClosed.focus === 'fix-request-quick' && fixDialogClosed.errorHidden === true, JSON.stringify({ axeFix, fixDialogClosed }));
     check('team hub browser checks have no errors', errors.length === 0, JSON.stringify(errors));
     await context.close();
   }
@@ -1189,6 +1230,7 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item').length > 0, null, { timeout: 8000 });
     const initialInbox = await page.evaluate(() => ({
       heading: document.getElementById('watcher-inbox-title')?.textContent || '',
+      insideWorkflow: Boolean(document.querySelector('#workflows #watcher-inbox')),
       status: document.getElementById('watcher-inbox-status')?.textContent || '',
       items: [...document.querySelectorAll('#watcher-inbox-list .watcher-inbox-item')].map(item => ({
         id: item.dataset.requestId || '',
@@ -1201,7 +1243,7 @@ try {
       emptyHidden: document.getElementById('watcher-inbox-empty')?.hidden
     }));
     const inboxServer = (await getJson(`${base}/api/fix-request-inbox`)).body;
-    check('watcher inbox card shows unread watcher events from the server', initialInbox.heading === 'Watcher inbox' && initialInbox.items.length > 0 && initialInbox.status.includes('new event') && initialInbox.markHidden === false && initialInbox.emptyHidden === true && initialInbox.items.some(item => inboxServer.unreadEvents?.some(entry => entry.request?.id === item.id)), JSON.stringify({ initialInbox, serverUnread: inboxServer.unread }));
+    check('watcher inbox lives inside Automated workflow and shows unread watcher events', initialInbox.insideWorkflow && initialInbox.heading === 'Watcher inbox' && initialInbox.items.length > 0 && initialInbox.status.includes('new event') && initialInbox.markHidden === false && initialInbox.emptyHidden === true && initialInbox.items.some(item => inboxServer.unreadEvents?.some(entry => entry.request?.id === item.id)), JSON.stringify({ initialInbox, serverUnread: inboxServer.unread }));
 
     const liveFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'medium', title: 'Watcher inbox live check', details: 'Shows on the card without the CLI.', app: 'ACT', from: 'QA' }) });
     const liveFixId = liveFix.body.request?.id || '';
@@ -2929,8 +2971,23 @@ try {
     check('state exposes declared bots and their latest response', qaBot?.name === 'QA Bot' && qaBot?.responseCount === 3 && qaBot?.latestResponse?.text?.includes('bot crew panel') && qaBot?.responses?.filter(item => item.text === 'QA Bot repeat check-in for counts.').length === 2, JSON.stringify(qaBot));
     const { context, page, errors } = await openPage();
     await page.goto(`${base}/agent-roundtable.html?app=workforce`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.bot-card[data-bot-id="qa-bot"]', { timeout: 8000 });
+    await page.waitForFunction(() => (document.getElementById('bot-crew-count')?.textContent || '').includes('active project') && [...document.querySelectorAll('#bot-crew-groups .bot-group--project .bot-card')].some(card => card.dataset.botId === 'qa-bot'), null, { timeout: 8000 });
     await page.waitForFunction(() => document.querySelectorAll('#talk-list .talk-item').length >= 4 && document.querySelector('.talk-item[data-agent="team-hub"]'), null, { timeout: 8000 });
+    const crewCollapsed = await page.evaluate(() => ({
+      rootHidden: document.getElementById('bot-crew')?.hidden === true,
+      bodyHidden: document.getElementById('bot-crew-body')?.hidden === true,
+      expanded: document.getElementById('bot-crew-toggle')?.getAttribute('aria-expanded') || '',
+      toggle: document.getElementById('bot-crew-toggle')?.textContent || '',
+      projectGroups: [...document.querySelectorAll('#bot-crew-groups .bot-group--project')].map(node => node.dataset.botGroup || ''),
+      projectCards: [...document.querySelectorAll('#bot-crew-groups .bot-group--project .bot-card')].map(card => card.dataset.botId || ''),
+      idleCards: document.querySelectorAll('#bot-crew-groups .bot-group--project .bot-card[data-bot-status="idle"], #bot-crew-groups .bot-group--project .bot-card[data-bot-status="waiting"]').length,
+      count: document.getElementById('bot-crew-count')?.textContent || ''
+    }));
+    check('bot crew starts collapsed and lists only active projects and bots', crewCollapsed.rootHidden === false && crewCollapsed.bodyHidden === true && crewCollapsed.expanded === 'false' && crewCollapsed.toggle === 'Show active bots' && crewCollapsed.projectGroups.join(',') === 'workforce' && crewCollapsed.projectCards.join(',') === 'qa-bot' && crewCollapsed.idleCards === 0 && crewCollapsed.count.includes('1 active project'), JSON.stringify(crewCollapsed));
+    await page.locator('#bot-crew-toggle').click();
+    await page.waitForSelector('.bot-card[data-bot-id="qa-bot"]', { timeout: 8000 });
+    const crewExpanded = await page.evaluate(() => ({ bodyHidden: document.getElementById('bot-crew-body')?.hidden === true, expanded: document.getElementById('bot-crew-toggle')?.getAttribute('aria-expanded') || '', toggle: document.getElementById('bot-crew-toggle')?.textContent || '' }));
+    check('bot crew toggle expands the active project list', crewExpanded.bodyHidden === false && crewExpanded.expanded === 'true' && crewExpanded.toggle === 'Hide active bots', JSON.stringify(crewExpanded));
     const scopedTalk = await page.evaluate(() => ({
       total: document.querySelectorAll('#talk-list .talk-item').length,
       hub: document.querySelectorAll('.talk-item[data-agent="team-hub"]').length,

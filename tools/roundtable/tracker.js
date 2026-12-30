@@ -404,6 +404,86 @@
     }
   }
 
+  function exportFileName(scope, all, monthKey) {
+    return scope === 'all'
+      ? `All-Projects-Tracker-${all ? 'all-months' : monthKey}.xlsx`
+      : `Project-Tracker-${scope}-${all ? 'all-months' : monthKey}.xlsx`;
+  }
+
+  function announceWorkbook(message) {
+    if (el.trackerStatus) el.trackerStatus.textContent = message;
+  }
+
+  // Builds the same workbook as /api/export.xlsx from the current page state,
+  // so Export XLSX also works in the published GitHub Pages copy.
+  function exportTrackerWorkbook(all = false) {
+    const builder = window.RoundTableXlsx;
+    if (!builder || typeof builder.buildAllProjectsWorkbook !== 'function' || typeof builder.buildTrackerWorkbook !== 'function') {
+      announceWorkbook('The Excel workbook builder did not load. Reload the page and try again.');
+      return '';
+    }
+    try {
+      const apps = Array.isArray(state.apps) ? state.apps : [];
+      const allScope = !state.appId || state.appId === 'all';
+      const monthKey = state.trackerMonth;
+      const generatedAt = new Date();
+      let bytes;
+      let scope;
+      if (allScope) {
+        scope = 'all';
+        const projects = apps.map(app => ({
+          id: app.id,
+          name: app.name || app.id,
+          tracker: app.tracker || { days: {} }
+        }));
+        const messages = apps.flatMap(app => (Array.isArray(app.feed) ? app.feed : []).map(message => ({
+          ...message,
+          id: `${app.id}:${message.id}`,
+          app: app.id,
+          projectName: app.name || app.id
+        })));
+        bytes = builder.buildAllProjectsWorkbook({
+          projects,
+          month: all ? null : monthKey,
+          all,
+          messages,
+          generatedAt
+        });
+      } else {
+        const app = apps.find(item => item.id === state.appId);
+        if (!app) {
+          announceWorkbook('Pick a project before exporting the workbook.');
+          return '';
+        }
+        scope = app.id;
+        bytes = builder.buildTrackerWorkbook({
+          app: { id: app.id, name: app.name || app.id },
+          tracker: app.tracker || { days: {} },
+          month: all ? null : monthKey,
+          all,
+          messages: Array.isArray(app.feed) ? app.feed : [],
+          generatedAt
+        });
+      }
+      const filename = exportFileName(scope, all, monthKey);
+      const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      announceWorkbook(`Workbook downloaded: ${filename}.`);
+      return filename;
+    } catch (error) {
+      announceWorkbook(`Could not build the Excel workbook: ${error?.message || 'unknown error'}.`);
+      return '';
+    }
+  }
+
   function initTrackerControls() {
     el.trackerPrev.addEventListener('click', () => {
       state.trackerMonth = shiftMonth(state.trackerMonth, -1);
@@ -436,14 +516,18 @@
       renderTracker();
     });
     el.trackerExport.addEventListener('click', event => {
-      if (el.trackerExport.getAttribute('aria-disabled') === 'true') event.preventDefault();
+      event.preventDefault();
+      if (el.trackerExport.getAttribute('aria-disabled') === 'true') return;
+      exportTrackerWorkbook(false);
     });
     el.trackerExportAll.addEventListener('click', event => {
-      if (el.trackerExportAll.getAttribute('aria-disabled') === 'true') event.preventDefault();
+      event.preventDefault();
+      if (el.trackerExportAll.getAttribute('aria-disabled') === 'true') return;
+      exportTrackerWorkbook(true);
     });
   }
 
   Object.assign(RT, {
-    initTrackerControls, renderTracker, renderAppStats, trackerForApp, trackerDay
+    initTrackerControls, renderTracker, renderAppStats, trackerForApp, trackerDay, exportTrackerWorkbook
   });
 })(window.RoundTable);
