@@ -928,4 +928,88 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("DOCX rating pills match the Page 3 preview pills", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await openPanel2(page);
+    await revealAll(page);
+    await s.activatePanel2(page);
+
+    // Set scorecard ratings for all three codes, plus Overall and Attendance ratings.
+    await page.locator('tr[data-column-key="outbound calls"] .sbs-parsed-rating').first().selectOption("EE");
+    await page.locator('tr[data-column-key="outbound calls"] .sbs-current-rating').first().selectOption("BE");
+    await page.locator('tr[data-column-key="average talk time"] .sbs-parsed-rating').first().selectOption("ME");
+    await page.locator('tr[data-column-key="average talk time"] .sbs-current-rating').first().selectOption("EE");
+    await page.locator("#eom-overall-rating").selectOption("meets");
+    await page.locator("#eom-attendance-rating").selectOption("below");
+    await page.waitForTimeout(400);
+
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return doc ? doc.querySelectorAll(".prd-sheet").length : 0;
+    }), { timeout: 15000 }).toBe(1);
+    await expect.poll(() => page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return doc ? doc.querySelectorAll(".prd-rating").length : 0;
+    }), { timeout: 8000 }).toBe(9);
+
+    const toHex = (rgb) => {
+      const match = String(rgb).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (!match) return "";
+      return [match[1], match[2], match[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase();
+    };
+    const previewRaw = await page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return [...doc.querySelectorAll(".prd-rating")].map((el) => {
+        const st = getComputedStyle(el);
+        return { text: el.textContent.trim(), bg: st.backgroundColor, color: st.color };
+      });
+    });
+    const previewPills = previewRaw.map((pill) => ({ text: pill.text, bg: toHex(pill.bg), fg: toHex(pill.color) }));
+
+    const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
+    await clickControl(page, "#btn-export-review-docx");
+    await downloadPromise;
+    await expect.poll(() => page.evaluate(() => window.__reviewDocxBlob instanceof Blob && window.__reviewDocxBlob.size > 0), { timeout: 30000 }).toBe(true);
+
+    const docx = await page.evaluate(async () => {
+      const blob = window.__reviewDocxBlob;
+      const zip = await window.JSZip.loadAsync(blob);
+      const file = zip.file("word/document.xml");
+      const xml = file ? await file.async("string") : "";
+      const runs = xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) || [];
+      const pills = [];
+      for (const run of runs) {
+        const text = [...run.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join("").trim();
+        if (!/^(EE|ME|BE)$/.test(text)) continue;
+        const shd = run.match(/<w:shd[^>]*w:fill="([0-9A-Fa-f]{6})"[^>]*\/>/);
+        const color = run.match(/<w:color[^>]*w:val="([0-9A-Fa-f]{6})"/);
+        pills.push({ text, bg: shd ? shd[1].toUpperCase() : "", fg: color ? color[1].toUpperCase() : "" });
+      }
+      return pills;
+    });
+
+    const expected = {
+      EE: { bg: "176B3A", fg: "E8F7EE" },
+      ME: { bg: "F2C96B", fg: "4A3500" },
+      BE: { bg: "A83232", fg: "FFFFFF" },
+    };
+    expect(previewPills.length).toBe(9);
+    for (const pill of previewPills) {
+      expect(pill.bg, `${pill.text} preview background`).toBe(expected[pill.text].bg);
+      expect(pill.fg, `${pill.text} preview text color`).toBe(expected[pill.text].fg);
+    }
+    // Every DOCX rating run is a shaded pill, and the list matches the preview in order and color.
+    expect(docx.length).toBe(previewPills.length);
+    for (const pill of docx) {
+      expect(pill.bg, `${pill.text} DOCX fill`).toBe(expected[pill.text].bg);
+      expect(pill.fg, `${pill.text} DOCX text color`).toBe(expected[pill.text].fg);
+    }
+    expect(docx).toEqual(previewPills);
+    expect(errors).toEqual([]);
+  });
+
 });

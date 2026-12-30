@@ -12048,10 +12048,10 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function legend(x) {
     return p(x, [
-      t(x, 'EE', { bold: true, size: 13, color: C.green }), t(x, ' Exceeds expectations', { size: 13, color: C.muted }),
-      t(x, '     ME', { bold: true, size: 13, color: C.amber }), t(x, ' Meets expectations', { size: 13, color: C.muted }),
-      t(x, '     BE', { bold: true, size: 13, color: C.red }), t(x, ' Below expectations', { size: 13, color: C.muted }),
-      t(x, '     Trend: ↑ improving · → steady · ↓ needs attention', { size: 13, color: C.muted })
+      ratingRun(x, 'EE', 13), t(x, ' Exceeds expectations', { size: 13, color: C.muted }),
+      t(x, '   ', { size: 13, color: C.muted }), ratingRun(x, 'ME', 13), t(x, ' Meets expectations', { size: 13, color: C.muted }),
+      t(x, '   ', { size: 13, color: C.muted }), ratingRun(x, 'BE', 13), t(x, ' Below expectations', { size: 13, color: C.muted }),
+      t(x, '   Trend: ↑ improving · → steady · ↓ needs attention', { size: 13, color: C.muted })
     ], { before: 50, after: 15 });
   }
   function summaryStrip(x, counts, width) {
@@ -12089,7 +12089,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function ratingBoxCell(x, label, code, width) {
     var runs = [];
-    if (code) runs.push(t(x, code, { bold: true, size: 18, color: code === 'EE' ? C.green : code === 'BE' ? C.red : C.amber }));
+    if (code) runs.push(ratingRun(x, code, 18));
     else runs.push(t(x, '—', { bold: true, size: 18, color: C.foot }));
     runs.push(t(x, '  ' + (code ? RATING_SENTENCE[code] : 'Not rated'), { bold: true, size: 18, color: C.navy, font: 'Georgia' }));
     return cell(x, [
