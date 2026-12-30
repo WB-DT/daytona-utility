@@ -1202,4 +1202,151 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Help control explains portal terms and header wording avoids Flow jargon", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+
+    const headerText = await page.evaluate(() => document.querySelector("header.flat-header-v5")?.innerText.replace(/\s+/g, " ") || "");
+    expect(headerText).not.toMatch(/\bFlow\b/);
+    expect(headerText).toContain("Metrics: Waiting for sign-in");
+
+    const helpButton = page.locator("#btn-portal-help");
+    await expect(helpButton).toBeVisible();
+    await helpButton.click();
+    await expect.poll(() => page.evaluate(() => document.getElementById("portal-help-dialog")?.open)).toBe(true);
+    const helpText = await page.evaluate(() => document.getElementById("portal-help-dialog")?.innerText.replace(/\s+/g, " ") || "");
+    expect(helpText).toContain("Help");
+    for (const term of ["Auth", "Metrics", "Archive", "Saved in this browser", "Dataverse", "EE / ME / BE"]) {
+      expect(helpText, `help should explain ${term}`).toContain(term);
+    }
+    expect(helpText).not.toMatch(/\bFlow\b/);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => document.getElementById("portal-help-dialog")?.open)).toBe(false);
+    expect(await page.evaluate(() => document.activeElement?.id || "")).toBe("btn-portal-help");
+
+    // Step 2 uses plain wording instead of "Flow".
+    await page.evaluate(() => window.goToPanel2());
+    await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
+    await revealPanel2(page);
+    await page.waitForTimeout(1600);
+    const source = await page.evaluate(() => document.getElementById("page2-sbs-source")?.textContent || "");
+    expect(source).not.toMatch(/\bFlow\b/);
+    expect(errors).toEqual([]);
+  });
+
+  test("Empty KPI table shows a message and recovery actions", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    for (let i = 0; i < 25; i += 1) {
+      const removed = await page.evaluate(() => {
+        const buttons = [...document.querySelectorAll("#panel-2 #page2-sbs-grid .sbs-remove-row")].filter((b) => b.getClientRects().length);
+        if (!buttons.length) return false;
+        buttons[0].click();
+        return true;
+      });
+      if (!removed) break;
+      await page.waitForTimeout(60);
+    }
+    await expect.poll(() => page.evaluate(() => {
+      const empty = document.querySelector("#panel-2 #page2-sbs-grid .ultra-empty-v526");
+      return empty && empty.getClientRects().length ? empty.innerText.replace(/\s+/g, " ").trim() : "";
+    }), { timeout: 6000 }).toContain("No KPI rows are shown");
+    const emptyInfo = await page.evaluate(() => {
+      const empty = document.querySelector("#panel-2 #page2-sbs-grid .ultra-empty-v526");
+      const status = empty?.querySelector(".kpi-empty-state-v533");
+      return {
+        text: empty?.innerText.replace(/\s+/g, " ").trim() || "",
+        role: status?.getAttribute("role") || "",
+        rows: [...document.querySelectorAll("#panel-2 #page2-sbs-grid tbody tr[data-column-key], #panel-2 #page2-sbs-grid tbody tr[data-manual-kpi='true']")].filter((r) => r.getClientRects().length).length,
+      };
+    });
+    expect(emptyInfo.text).toContain("No KPI rows are shown");
+    expect(emptyInfo.text).toContain("Reset KPI rows");
+    expect(emptyInfo.text).toContain("Add KPI Manually");
+    expect(emptyInfo.role).toBe("status");
+    expect(emptyInfo.rows).toBe(0);
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await clickControl(page, "#sbs-restore-rows");
+    await expect.poll(() => page.evaluate(() => [...document.querySelectorAll("#panel-2 #page2-sbs-grid tbody tr[data-column-key], #panel-2 #page2-sbs-grid tbody tr[data-manual-kpi='true']")].filter((r) => r.getClientRects().length).length), { timeout: 15000 }).toBeGreaterThanOrEqual(5);
+    expect(await page.evaluate(() => Boolean(document.querySelector("#panel-2 #page2-sbs-grid .ultra-empty-v526")))).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  test("KPI field names match the Last Month and This Month headers", async ({ page }) => {
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+    await expect.poll(() => page.evaluate(() => {
+      const row = [...document.querySelectorAll("#panel-2 #page2-sbs-grid tbody tr[data-column-key]")].find((tr) => tr.getClientRects().length);
+      const label = row?.querySelector(".sbs-kpi-label-input")?.value || "";
+      const name = (sel) => row?.querySelector(sel)?.getAttribute("aria-label") || "";
+      return Boolean(label)
+        && name(".sbs-parsed-value-input") === `Last Month value for ${label}`
+        && name(".sbs-current-value") === `This Month value for ${label}`
+        && name(".sbs-parsed-rating") === `Last Month rating for ${label}`
+        && name(".sbs-current-rating") === `This Month rating for ${label}`;
+    }), { timeout: 8000 }).toBe(true);
+    const info = await page.evaluate(() => {
+      const grid = document.querySelector("#panel-2 #page2-sbs-grid");
+      const headers = [...grid.querySelectorAll("thead th")].map((th) => th.textContent.replace(/\s+/g, " ").trim());
+      const row = [...grid.querySelectorAll("tbody tr[data-column-key]")].find((tr) => tr.getClientRects().length);
+      const label = row?.querySelector(".sbs-kpi-label-input")?.value || "";
+      const name = (sel) => row?.querySelector(sel)?.getAttribute("aria-label") || "";
+      return {
+        headers,
+        label,
+        lastMonthValue: name(".sbs-parsed-value-input"),
+        thisMonthValue: name(".sbs-current-value"),
+        lastMonthRating: name(".sbs-parsed-rating"),
+        thisMonthRating: name(".sbs-current-rating"),
+        placeholders: ["Last Month value", "This Month value"],
+      };
+    });
+    expect(info.headers).toEqual(["KPI / Measure", "Last Month", "Last Month's Rating", "This Month", "This Month's Rating", "Remove"]);
+    expect(info.label).not.toBe("");
+    expect(info.lastMonthValue).toBe(`Last Month value for ${info.label}`);
+    expect(info.thisMonthValue).toBe(`This Month value for ${info.label}`);
+    expect(info.lastMonthRating).toBe(`Last Month rating for ${info.label}`);
+    expect(info.thisMonthRating).toBe(`This Month rating for ${info.label}`);
+    expect(await page.locator("#panel-2 #page2-sbs-grid tbody tr[data-column-key] .sbs-parsed-value-input").first().getAttribute("placeholder")).toBe(info.placeholders[0]);
+    expect(await page.locator("#panel-2 #page2-sbs-grid tbody tr[data-column-key] .sbs-current-value").first().getAttribute("placeholder")).toBe(info.placeholders[1]);
+  });
+
+  test("Reduced motion removes transitions and animations", async ({ page }) => {
+    await stubNetwork(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openPanel2(page);
+    await revealAll(page);
+    await page.waitForTimeout(500);
+    const offenders = await page.evaluate(() => {
+      const seconds = (value) => Math.max(...String(value || "0s").split(",").map((part) => {
+        const text = part.trim();
+        const number = parseFloat(text) || 0;
+        return text.includes("ms") ? number / 1000 : number;
+      }));
+      const out = [];
+      for (const el of document.body.querySelectorAll("*")) {
+        const st = getComputedStyle(el);
+        const td = seconds(st.transitionDuration);
+        const ad = seconds(st.animationDuration);
+        if (td > 0.005 || (st.animationName !== "none" && ad > 0.005)) {
+          out.push({ tag: el.tagName, id: el.id || "", cls: String(el.className || "").slice(0, 45), transition: st.transitionDuration, animation: st.animationDuration, name: st.animationName });
+        }
+      }
+      return out.slice(0, 10);
+    });
+    expect(offenders).toEqual([]);
+  });
+
 });

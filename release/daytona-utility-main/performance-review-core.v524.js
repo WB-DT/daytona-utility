@@ -977,7 +977,7 @@ if(!window.KPIObserverHub){
     const accounts = startupAccount ? [startupAccount] : [];
     const overlay = document.getElementById('login-overlay');
     const app = document.getElementById('main-app');
-    const showLogin=(message)=>{window.setAuthGateActive?.(true);if(app)app.style.display='none';if(overlay)overlay.style.display='flex';window.setConnectionStatus('auth','pending','Auth: Sign-in required',message||'Sign in with your current Microsoft account.');window.setConnectionStatus('pbi','idle','Metrics: Flow waiting','Power Automate metrics will load after sign-in.');window.setConnectionStatus('archive','idle','Archive: Waiting for sign-in','Archive access will use the signed-in manager.');};
+    const showLogin=(message)=>{window.setAuthGateActive?.(true);if(app)app.style.display='none';if(overlay)overlay.style.display='flex';window.setConnectionStatus('auth','pending','Auth: Sign-in required',message||'Sign in with your current Microsoft account.');window.setConnectionStatus('pbi','idle','Metrics: Waiting for sign-in','Metrics will load after you sign in.');window.setConnectionStatus('archive','idle','Archive: Waiting for sign-in','Archive access will use the signed-in manager.');};
     if (accounts.length > 0) {
       setCurrentMsalAccount(accounts[0]);
       const fallback=readVerifiedLoginIdentity(msalAccount);
@@ -4916,7 +4916,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     return list.map(x=>({ ...x, prior:priorForLabel(x.label), current:fieldValue(x.id) }));
   }
   function editableInput(role,row,value){
-    return `<input class="comparison-editable-input" type="text" value="${attr(value)}" data-comparison-role="${role}" data-metric-label="${attr(row.label)}" data-field-id="${attr(row.id||'')}" aria-label="${attr((role==='prior'?'Last month ':'Current ')+row.label)}">`;
+    return `<input class="comparison-editable-input" type="text" value="${attr(value)}" data-comparison-role="${role}" data-metric-label="${attr(row.label)}" data-field-id="${attr(row.id||'')}" aria-label="${attr((role==='prior'?'Last Month ':'This Month ')+row.label)}">`;
   }
   function buildEditableComparison(){
     const list=rows(); if(!list.length)return'';
@@ -4924,7 +4924,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const period=typeof selectedReviewPeriodText==='function'?selectedReviewPeriodText():fieldValue('review-period');
     return `<section class="current-month-comparison review-print-section">
       <div class="current-month-comparison-title">Current Review Compared with Last Month</div>
-      <div class="current-month-comparison-subtitle">Previous values were parsed from ${html(snap.fileName||'the Previous Review Document supplied by Power Automate Flow')}. Both rows can be corrected before submission.</div>
+      <div class="current-month-comparison-subtitle">Previous values were parsed from ${html(snap.fileName||'the previous review document')}. Both rows can be corrected before submission.</div>
       <table><thead><tr><th>Period</th>${list.map(x=>`<th>${html(x.label)}</th>`).join('')}</tr></thead><tbody>
         <tr><td class="period-cell prior-period">${html(snap.previousPeriod||'Last Month')}</td>${list.map(x=>`<td class="${status(x.prior,x.id,false)}">${editableInput('prior',x,x.prior)}</td>`).join('')}</tr>
         <tr><td class="period-cell current-period">${html(period||'Current Review')}</td>${list.map(x=>`<td class="${status(x.current,x.id,true)}">${editableInput('current',x,x.current)}</td>`).join('')}</tr>
@@ -4992,11 +4992,11 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
  function fieldDisplay(target){return target?`${target.label} (${target.id})`:'No matching Screen 2 field detected';}
  function render(){
    const snap=window.previousReviewSnapshot||{},items=rows(),grid=document.getElementById('kpi-helper-grid'),source=document.getElementById('kpi-helper-source'),status=document.getElementById('kpi-helper-status');
-   if(source)source.textContent=snap.fileName?`Flow source: ${snap.fileName}`:'No Previous Review Document has been parsed yet';
+   if(source)source.textContent=snap.fileName?`Previous review file: ${snap.fileName}`:'No previous review document has been parsed yet';
    if(!grid)return;
-   if(!items.length){grid.innerHTML='<div class="report-data-note">The Flow returned no parsed KPI fields yet. Close this window, wait for the prior-review connection to finish, then reopen or select Refresh.</div>';if(status)status.textContent='0 fields available.';return;}
+   if(!items.length){grid.innerHTML='<div class="report-data-note">The previous review returned no KPI values yet. Close this window, wait for the prior-review connection to finish, then reopen or select Refresh.</div>';if(status)status.textContent='0 fields available.';return;}
    grid.innerHTML=items.map((x,i)=>`<article class="kpi-helper-card ${x.target?'matched':'unmatched'}"><div class="kpi-helper-label">${esc(x.label)}</div><div class="kpi-helper-value-row"><div class="kpi-helper-value" id="kpi-helper-value-${i}" tabindex="0">${esc(x.value||'—')}</div><button type="button" title="Copy value" onclick="copyKpiFlowValue(${i})"><i class="fas fa-copy"></i></button></div><div class="kpi-helper-target">${esc(fieldDisplay(x.target))}</div><div class="kpi-helper-actions"><button type="button" onclick="copyKpiFlowValue(${i})">Copy</button>${x.target?`<button class="primary" type="button" onclick="fillKpiFlowField(${i})">Put in KPI Box</button>`:''}</div></article>`).join('');
-   window.__kpiFlowHelperRows=items;if(status)status.textContent=`${items.length} Flow field${items.length===1?'':'s'} formatted. ${items.filter(x=>x.target).length} matched to Screen 2.`;
+   window.__kpiFlowHelperRows=items;if(status)status.textContent=`${items.length} previous-review field${items.length===1?'':'s'} formatted. ${items.filter(x=>x.target).length} matched to Step 2.`;
  }
  async function copyText(text){
    try{await navigator.clipboard.writeText(text);return true;}catch(_){const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');ta.remove();return ok;}
@@ -5012,7 +5012,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
  window.closeKpiFlowHelper=function(){const modal=document.getElementById('kpi-flow-helper-modal');modal.classList.remove('open');modal.setAttribute('aria-hidden','true');document.body.style.overflow='';lastFocus?.focus?.();};
  window.refreshKpiFlowHelper=render;
  window.copyKpiFlowValue=async function(i){const x=(window.__kpiFlowHelperRows||rows())[i];if(!x)return;notify(await copyText(x.value)?`Copied ${x.label}.`:'Copy was blocked by the browser.',true);};
- window.copyAllKpiFlowValues=async function(){const text=rows().map(x=>`${x.label}: ${x.value}`).join('\n');notify(text&&await copyText(text)?'Copied all Flow KPI values.':'No KPI values were available.',!!text);};
+ window.copyAllKpiFlowValues=async function(){const text=rows().map(x=>`${x.label}: ${x.value}`).join('\n');notify(text&&await copyText(text)?'Copied all previous-review KPI values.':'No KPI values were available.',!!text);};
  window.fillKpiFlowField=function(i){const x=(window.__kpiFlowHelperRows||rows())[i];if(!x?.target)return;const ok=assign(x.target,x.value,false);notify(ok?`Placed ${x.label} into ${x.target.label}.`:`Could not place ${x.label}; copy it instead.`,ok);};
  window.fillAllMatchedKpiFields=function(){let count=0;rows().forEach(x=>{if(x.target&&assign(x.target,x.value,true))count++;});notify(count?`Filled ${count} empty matched KPI box${count===1?'':'es'}.`:'No empty matched KPI boxes were available.',count>0);};
  function helperKey(){const s=window.previousReviewSnapshot||{};return [s.fileName||'',document.getElementById('employee-name')?.value||'',document.getElementById('review-period')?.value||''].join('|');}
@@ -5070,7 +5070,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       const file=window.__currentComparisonFileName||document.getElementById('parsed-file-name')?.textContent||'';
       const note=document.createElement('div');note.className='kpi-helper-debug';
       note.textContent=file
-        ? `File received: ${file}\nThe file is being decoded and parsed now. Use Refresh in a moment. If this remains blank, verify that the Flow returns fileContentBase64 and the file is PDF or DOCX.`
+        ? `File received: ${file}\nThe file is being decoded and parsed now. Use Refresh in a moment. If this remains blank, verify that the previous review service returns fileContentBase64 and the file is PDF or DOCX.`
         : 'No selected file metadata or parsed KPI values are available yet.';
       grid.appendChild(note);
       if(typeof window.__binaryComparisonRender==='function'){
@@ -6951,10 +6951,10 @@ function render(force=false,reason='auto'){
   const currentRating=ratingEdits.has('current:'+key)?ratingEdits.get('current:'+key):(comparisonRating(label,parsed.value,currentValue)||currentRatingFor(label)||currentRaw.rating);
   return {key,html:'<tr data-column-key="'+esc(key)+'">'+
    '<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(label)+'" placeholder="'+esc(r.placeholder||'KPI / Measure')+'" aria-label="Editable KPI or measure" data-label-key="'+esc(key)+'"></td>'+
-   '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Previous value" aria-label="Editable last month value" data-previous-key="'+esc(key)+'"></td>'+
-   '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'">'+options(parsedRating)+'</select></td>'+
-   '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="enter value..." data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
-   '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'">'+options(currentRating)+'</select></td>'+
+   '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Last Month value" aria-label="Last Month value for '+esc(label)+'" data-previous-key="'+esc(key)+'"></td>'+
+   '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'" aria-label="Last Month rating for '+esc(label)+'">'+options(parsedRating)+'</select></td>'+
+   '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="This Month value" aria-label="This Month value for '+esc(label)+'" data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
+   '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'" aria-label="This Month rating for '+esc(label)+'">'+options(currentRating)+'</select></td>'+
    '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>'};
  });
  const existing=new Map([...body.children].map(row=>[row.dataset.columnKey,row]).filter(item=>item[0]));
@@ -6993,7 +6993,7 @@ function render(force=false,reason='auto'){
  body.querySelectorAll('[data-remove-key]:not([data-remove-wired])').forEach(btn=>{btn.dataset.removeWired='true';btn.addEventListener('click',()=>{window.__sbsUserEditingV99=true;window.__removedSideBySideKeys.add(btn.dataset.removeKey);btn.closest('tr')?.remove();if(!body.querySelector('tr[data-column-key]'))window.__sbsUserRemovedAllRowsV529=true;validate()})});
  appendManualKpiRowsV52499(body);
  restoreKpiFocusV524101(body,focusSnapshot);
- if(source)source.textContent=selected?'Loaded automatically from "'+clean(selected.heading||'This month')+'" on PDF page '+(selected.page||'—')+'. '+rows.length+' KPI rows.':'Showing '+rows.length+' KPI rows from parsed Flow data. The PDF viewer is optional.';
+ if(source)source.textContent=selected?'Loaded automatically from "'+clean(selected.heading||'This month')+'" on PDF page '+(selected.page||'—')+'. '+rows.length+' KPI rows.':'Showing '+rows.length+' KPI rows from the previous review. The PDF viewer is optional.';
 }
 // v524.91: complete two-page rating controller. Replaces all prior rating change/paint logic.
 const SBSRatingController=(()=>{
@@ -7138,11 +7138,12 @@ function createManualKpiRowV52499(state){
  const rating=value=>['EE','ME','BE'].map(code=>'<option value="'+code+'"'+(clean(value).toUpperCase()===code?' selected':'')+'>'+code+'</option>').join('');
  row.dataset.columnKey=key;
  row.dataset.manualKpi='true';
+ const rowName=clean(state.label)||'Manual KPI';
  row.innerHTML='<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(state.label)+'" placeholder="KPI / Measure" aria-label="KPI or measure"></td>'+
-  '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(state.previous)+'" placeholder="Previous value" aria-label="Previous value"></td>'+
-  '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'"><option value="">-</option>'+rating(state.previousRating)+'</select></td>'+
-  '<td><input class="sbs-current-value" type="text" value="'+esc(state.current)+'" placeholder="enter value..." data-value-key="'+key+'" autocomplete="off"></td>'+
-  '<td><select class="sbs-current-rating" data-rating-key="current:'+key+'"><option value="">-</option>'+rating(state.currentRating)+'</select></td>'+
+  '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(state.previous)+'" placeholder="Last Month value" aria-label="Last Month value for '+esc(rowName)+'"></td>'+
+  '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+key+'" aria-label="Last Month rating for '+esc(rowName)+'"><option value="">-</option>'+rating(state.previousRating)+'</select></td>'+
+  '<td><input class="sbs-current-value" type="text" value="'+esc(state.current)+'" placeholder="This Month value" aria-label="This Month value for '+esc(rowName)+'" data-value-key="'+key+'" autocomplete="off"></td>'+
+  '<td><select class="sbs-current-rating" data-rating-key="current:'+key+'" aria-label="This Month rating for '+esc(rowName)+'"><option value="">-</option>'+rating(state.currentRating)+'</select></td>'+
   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+key+'" aria-label="Remove manual KPI row" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">Remove</span></button></td>';
  const label=row.querySelector('.sbs-kpi-label-input');
  const previous=row.querySelector('.sbs-parsed-value-input');
@@ -8823,7 +8824,7 @@ function key(el){var row=el.closest('tr,.exact-kpi-row'),id=el.getAttribute('dat
 function load(){try{var x=JSON.parse(sessionStorage.getItem(STORE)||'{}');if(x&&typeof x==='object')Object.keys(x).forEach(function(k){values[k]=clean(x[k]);});}catch(_){}}
 function save(){try{sessionStorage.setItem(STORE,JSON.stringify(values));}catch(_){} }
 function ensureBlankOption(el){var first=Array.prototype.find.call(el.options,function(o){return !clean(o.value);});if(!first){first=document.createElement('option');first.value='';first.textContent='Select rating';el.insertBefore(first,el.firstChild);}else if(/^[—-]$/.test(first.textContent.trim()))first.textContent='Select rating';}
-function applyOne(el){if(!el||!el.matches(SELECTOR))return;ensureBlankOption(el);var v=values[key(el)]||'';if(clean(el.value)!==v){el.value=v;}var row=el.closest('tr,.exact-kpi-row'),rl='';try{rl=(row&&(row.querySelector('.sbs-kpi-label-input')?.value||row.cells?.[0]?.textContent||row.querySelector('.current-kpi-title-editor')?.value))||'';}catch(_){}rl=String(rl||'').replace(/\s+/g,' ').trim().slice(0,60);el.dataset.manualRatingOnly='true';el.setAttribute('aria-label',(role(el)==='previousRating'?'Previous':'Current')+' rating'+(rl?' for '+rl:''));}
+function applyOne(el){if(!el||!el.matches(SELECTOR))return;ensureBlankOption(el);var v=values[key(el)]||'';if(clean(el.value)!==v){el.value=v;}var row=el.closest('tr,.exact-kpi-row'),rl='';try{rl=(row&&(row.querySelector('.sbs-kpi-label-input')?.value||row.cells?.[0]?.textContent||row.querySelector('.current-kpi-title-editor')?.value))||'';}catch(_){}rl=String(rl||'').replace(/\s+/g,' ').trim().slice(0,60);el.dataset.manualRatingOnly='true';var parsedRatingField=/parsed|previous/i.test(String(el.className||''))||role(el)==='previousRating';el.setAttribute('aria-label',(parsedRatingField?'Last Month rating':'This Month rating')+(rl?' for '+rl:''));}
 function apply(root){if(applying)return;applying=true;try{var scope=root&&root.querySelectorAll?root:document,items=[];if(scope.matches&&scope.matches(SELECTOR))items.push(scope);Array.prototype.push.apply(items,scope.querySelectorAll?scope.querySelectorAll(SELECTOR):[]);items.forEach(applyOne);}finally{applying=false;}}
 function schedule(root){if(pending)return;pending=true;requestAnimationFrame(function(){pending=false;apply(root||document);});}
 load();
@@ -11205,11 +11206,11 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   function fixRowLabels() {
     $$('#page2-sbs-grid tbody tr[data-column-key], #page2-sbs-grid tbody tr[data-manual-kpi="true"]').forEach((row, i) => {
       const name = clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent || ('KPI row ' + (i + 1))).slice(0, 60);
-      const fields = [['.sbs-parsed-value', 'Previous value'], ['.sbs-current-value', 'Current value'], ['.sbs-parsed-rating', 'Previous rating'], ['.sbs-current-rating', 'Current rating'], ['.sbs-remove-row', 'Remove KPI row']];
+      const fields = [['.sbs-parsed-value', 'Last Month value'], ['.sbs-current-value', 'This Month value'], ['.sbs-parsed-rating', 'Last Month rating'], ['.sbs-current-rating', 'This Month rating'], ['.sbs-remove-row', 'Remove KPI row']];
       fields.forEach(([sel, prefix]) => {
         const el = row.querySelector(sel);
         if (!el) return;
-        const label = sel === '.sbs-remove-row' ? 'Remove ' + name : prefix + ' for ' + name;
+        const label = sel === '.sbs-remove-row' ? 'Remove ' + name + ' row' : prefix + ' for ' + name;
         if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
       });
     });
