@@ -1012,6 +1012,24 @@ test.describe("Performance Review Portal", () => {
     });
     const previewPills = previewRaw.map((pill) => ({ text: pill.text, bg: toHex(pill.bg), fg: toHex(pill.color) }));
 
+    // Put one small Dataverse table in each report card so the DOCX includes both reports.
+    await page.evaluate(() => {
+      const fill = (id, headers, rows) => {
+        const table = document.querySelector(`#${id} table.report-table`);
+        if (!table) throw new Error(`Missing report table: ${id}`);
+        table.querySelector("thead").innerHTML = `<tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr>`;
+        table.querySelector("tbody").innerHTML = rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
+      };
+      fill("page3-login-report-v224", ["Date", "Scheduled Shift", "Login", "Logout", "Worked", "Target", "Variance"], [
+        ["11/02/2026", "8:00 AM - 4:30 PM", "8:01 AM", "4:31 PM", "8:00", "8:00", "0:00"],
+        ["11/03/2026", "8:00 AM - 4:30 PM", "8:00 AM", "4:30 PM", "8:00", "8:00", "0:00"],
+      ]);
+      fill("page3-avaya-report-v224", ["Date", "Agent", "Staffed", "Available", "Aux", "ACD Calls", "Talk Time"], [
+        ["11/02/2026", "Avery Abbott", "8:00", "0:45", "0:30", "42", "2:10"],
+        ["11/03/2026", "Avery Abbott", "8:00", "0:40", "0:25", "44", "2:05"],
+      ]);
+    });
+
     const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
     await clickControl(page, "#btn-export-review-docx");
     await downloadPromise;
@@ -1071,6 +1089,7 @@ test.describe("Performance Review Portal", () => {
       const coachingSection = sections.findIndex((s) => s.tables.some((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text) && /SMART ACTION PLAN/i.test(t.text)));
       const scorecardTable = sections[scorecardSection]?.tables.find((t) => /PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text));
       const coachingTable = sections[coachingSection]?.tables.find((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text));
+      const reportSection = (needle) => sections.findIndex((s) => s.tables.some((t) => t.text.toUpperCase().includes(needle)));
       return {
         pills,
         pillMinSize,
@@ -1078,6 +1097,9 @@ test.describe("Performance Review Portal", () => {
         sectionTableCounts: sections.map((s) => s.tables.length),
         scorecardSection,
         coachingSection,
+        loginReportSection: reportSection("SCHEDULED SHIFT"),
+        avayaReportSection: reportSection("ACD CALLS"),
+        reportTableCounts: sections.map((s) => s.tables.filter((t) => /SCHEDULED SHIFT|ACD CALLS/.test(t.text.toUpperCase())).length),
         scorecardMinFont: scorecardTable ? scorecardTable.minFont : 0,
         coachingMinFont: coachingTable ? coachingTable.minFont : 0,
       };
@@ -1100,10 +1122,13 @@ test.describe("Performance Review Portal", () => {
       expect(pill.fg, `${pill.text} DOCX text color`).toBe(expected[pill.text].fg);
     }
     expect(docx.pills).toEqual(previewPills);
-    // Each KPI table starts on its own page: overview, scorecard page, then coaching page.
-    expect(docx.sectionOrients).toEqual(["portrait", "landscape", "portrait"]);
-    expect(docx.scorecardSection).toBe(1);
-    expect(docx.coachingSection).toBe(2);
+    // The review stays together in one portrait flow; each Dataverse report starts on its own landscape page.
+    expect(docx.sectionOrients).toEqual(["portrait", "landscape", "landscape"]);
+    expect(docx.scorecardSection).toBe(0);
+    expect(docx.coachingSection).toBe(0);
+    expect(docx.loginReportSection).toBe(1);
+    expect(docx.avayaReportSection).toBe(2);
+    expect(docx.reportTableCounts).toEqual([0, 1, 1]);
     expect(docx.scorecardMinFont).toBeGreaterThanOrEqual(13);
     expect(docx.coachingMinFont).toBeGreaterThanOrEqual(16);
     expect(docx.pillMinSize).toBeGreaterThanOrEqual(16);

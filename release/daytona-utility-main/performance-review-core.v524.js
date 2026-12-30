@@ -12035,22 +12035,35 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     });
     return table(x, rows, widths);
   }
+  function scorecardColumnWidths(total, rows) {
+    if (!rows.length) return [];
+    var weights = rows.map(function (item) {
+      var label = upper(item.label);
+      var longest = label.split(/\s+/).reduce(function (max, word) { return Math.max(max, word.length); }, 0);
+      return Math.max(longest + 3, label.length * 0.55, 6);
+    });
+    var sum = weights.reduce(function (a, b) { return a + b; }, 0);
+    var widths = weights.map(function (w) { return Math.round(total * w / sum); });
+    var used = widths.reduce(function (a, b) { return a + b; }, 0);
+    widths[widths.length - 1] += total - used;
+    return widths;
+  }
   function scorecardTable(x, period, rows, width) {
     var lastMonth = previousPeriod(period);
     if (!rows.length) {
       return table(x, [row(x, [cell(x, [p(x, [t(x, 'No KPI rows yet.', { size: 16, color: C.foot })])], { width: width, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 110 } })])], [width]);
     }
     var labelW = Math.round(width * 0.12);
-    var kpiW = splitWidths(width - labelW, rows.length);
+    var kpiW = scorecardColumnWidths(width - labelW, rows);
     var widths = [labelW].concat(kpiW);
     var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 15, color: C.white })], { line: 230 })], {
       width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
       margins: { top: 55, bottom: 55, left: 70, right: 70 }
     })];
     rows.forEach(function (item, i) {
-      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 14, color: C.white })], { line: 220 })], {
+      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 13, color: C.white })], { line: 220 })], {
         width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-        margins: { top: 55, bottom: 55, left: 55, right: 55 }
+        margins: { top: 55, bottom: 55, left: 45, right: 45 }
       }));
     });
     function periodRow(title, label, which) {
@@ -12149,26 +12162,21 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     });
     return table(x, rows, widths);
   }
-  function reportHeading(x, title) {
-    return p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })], {
-      before: 140, after: 50, keepNext: true, border: { bottom: border(C.navy, 10) }
-    });
-  }
   function reportTable(x, report, width) {
     var cols = report.headers.length;
     var widths = splitWidths(width, cols);
     var headerCells = report.headers.map(function (label, i) {
-      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 10, color: C.white, spacing: 4 })], { line: 180 })], {
-        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 30, bottom: 30, left: 45, right: 45 }
+      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 14, color: C.white, spacing: 4 })], { line: 190 })], {
+        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 34, bottom: 34, left: 45, right: 45 }
       });
     });
     var rows = [row(x, headerCells, { header: true })];
     report.rows.forEach(function (values, rIndex) {
       var cells = [];
       for (var i = 0; i < cols; i++) {
-        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 11, color: C.slate })], { line: 180 })], {
+        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 15, color: C.slate })], { line: 200 })], {
           width: widths[i], fill: rIndex % 2 === 1 ? C.pale : C.white, borders: box(C.line, 4),
-          margins: { top: 18, bottom: 18, left: 45, right: 45 }
+          margins: { top: 26, bottom: 26, left: 45, right: 45 }
         }));
       }
       rows.push(row(x, cells));
@@ -12202,29 +12210,18 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     children.push(gap(x, 1));
     children.push(band(x, width));
     children.push(expectBox(x, width));
-    return children;
-  }
-  function scorecardPage(x, data, width) {
-    var children = [];
-    children.push(brandline(x, 'PERFORMANCE REVIEW', 'Performance scorecard', data.typeLabel, data.name + ' · ' + data.period, width));
     children.push(gap(x, 2));
     children.push(sectionHead(x, 'Performance scorecard', 'Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.', width));
     children.push(gap(x, 1));
     children.push(scorecardTable(x, data.period, data.rows, width));
     children.push(legend(x));
-    children.push(gap(x, 1));
     children.push(summaryStrip(x, data.counts || {}, width));
-    return children;
-  }
-  function coachingPage(x, data, width) {
-    var children = [];
-    children.push(brandline(x, 'PERFORMANCE REVIEW', 'Coaching, commitments and sign-off', data.typeLabel, data.name + ' · ' + data.period, width));
-    children.push(gap(x, 2));
+    children.push(gap(x, 4));
     children.push(sectionHead(x, 'Coaching, commitments and sign-off', 'Observed opportunities and the agreed action plan.', width));
     children.push(gap(x, 1));
     var grid = qualGrid(x, data.qualitative || [], width);
     if (grid) children.push(grid);
-    children.push(gap(x, 2));
+    children.push(gap(x, 1));
     var widths = splitWidths(width, 2);
     children.push(table(x, [row(x, [
       ratingBoxCell(x, 'Overall rating', data.overallRating, widths[0]),
@@ -12236,17 +12233,13 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     children.push(signatureTable(x, width));
     return children;
   }
-  function reportsPage(x, data, reports, width) {
+  function reportPage(x, data, report, width) {
     var children = [];
     children.push(brandline(x, 'PERFORMANCE REVIEW', 'Supporting reports', 'Reporting data', data.name + ' · ' + data.period, width));
     children.push(gap(x));
-    children.push(sheetTitle(x, 'Supporting reports'));
+    children.push(sheetTitle(x, report.title));
     children.push(p(x, [t(x, 'Reporting data for the selected employee and review period.', { size: 17, color: C.muted })], { after: 160 }));
-    reports.forEach(function (report, i) {
-      if (i > 0) children.push(gap(x, 2));
-      children.push(reportHeading(x, report.title));
-      children.push(reportTable(x, report, width));
-    });
+    children.push(reportTable(x, report, width));
     return children;
   }
 
@@ -12293,30 +12286,18 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         margin: { top: LAND_MARGIN_Y, right: LAND_MARGIN_X, bottom: LAND_MARGIN_Y, left: LAND_MARGIN_X }
       }
     };
-    var sections = [
-      {
-        properties: portraitProps,
-        footers: { default: makeFooter(x, data, PORTRAIT_W) },
-        children: pageOne(x, data, PORTRAIT_W)
-      },
-      {
-        properties: landscapeProps,
-        footers: { default: makeFooter(x, data, LANDSCAPE_W) },
-        children: scorecardPage(x, data, LANDSCAPE_W)
-      },
-      {
-        properties: portraitProps,
-        footers: { default: makeFooter(x, data, PORTRAIT_W) },
-        children: coachingPage(x, data, PORTRAIT_W)
-      }
-    ];
-    if (reports.length) {
+    var sections = [{
+      properties: portraitProps,
+      footers: { default: makeFooter(x, data, PORTRAIT_W) },
+      children: pageOne(x, data, PORTRAIT_W)
+    }];
+    reports.forEach(function (report) {
       sections.push({
         properties: landscapeProps,
         footers: { default: makeFooter(x, data, LANDSCAPE_W) },
-        children: reportsPage(x, data, reports, LANDSCAPE_W)
+        children: reportPage(x, data, report, LANDSCAPE_W)
       });
-    }
+    });
     return new x.Document({
       creator: 'Performance Review Submission Portal',
       title: data.title || 'Completed Performance Review',
