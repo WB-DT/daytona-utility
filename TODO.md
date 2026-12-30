@@ -110,3 +110,4 @@
 - [x] Tests: add select value and dialog assertions to the rep filter and manager tests; full suite 37 passed. Local build 196,954 bytes, sha256 e26a8677...; not published.
 - [ ] Decide whether the temporary Test rep filter should stay visible to Rep accounts (it lets any signed-in user browse all reps' rows client-side).
 - [x] Final accessibility pass: labelled main landmark ("Performance review workspace"); Playwright confirms labelled main landmark and Step 3 heading order; suite 16 passed; test report updated and published.
+- [x] Re-ran five horde passes on production; updated reports (7 fixed, NB-02 not reproduced, open Low NB-01/AY-03/AY-04/MB-04); production Playwright 16 passed; published.

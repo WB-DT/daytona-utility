@@ -4,6 +4,7 @@
 - Build: `v525.42-completed-review-id` · core `?v=525.46`
 - Date: 2026-12-30
 - Data: built-in sample employees and demo prior review; Microsoft sign-in and PDF parsing stubbed. Read-only pass.
+- Production re-run: 2026-12-30 · `https://wb-dt.github.io/daytona-utility/PerformanceReviewPortal.html` · build `v525.42-completed-review-id` · core `?v=525.48` · CSS `?v=525.38` · v525 JS `?v=525.37`. Read-only pass; MSAL/PDF stubbed.
 
 ## Findings
 
@@ -38,3 +39,38 @@
 1. Load the latest draft into the form on page load, or show a clear "Resume saved review" prompt (PW-01).
 2. Keep **Start Over** reachable on the phone header, where it is currently hidden (see mobile MB-02).
 3. Keep the invalid-KPI message near the edited cell instead of stacked toasts over the page (see chaos CH-01).
+
+## Production re-run after fixes (2026-12-30)
+
+### Fix status
+
+| ID | Status | Evidence from the production re-run |
+|---|---|---|
+| PW-01 | **Fixed** | After **Save review** (`AUTOSAVE-88`) and after autosave alone (`AUTOSAVE-99`), a reload restores the form and shows the toast "Resumed Avery Abbott — November 2026." With two drafts, the Saved reviews dialog opens (title "Start next month or pick up where you left off", 2 draft rows) so the user can pick one. |
+| MB-02 (mobile) | Fixed | **Start Over** is reachable in the phone Tools menu. |
+| CH-01 (chaos) | Fixed | Invalid KPI values show one inline error below the edited field; no error toasts stack. |
+
+### Remaining findings (open)
+
+None in the power-user pass.
+
+### Re-run coverage
+
+| Area / control | Tried | Result |
+|---|---|---|
+| Keyboard Tab order on Step 1 | Yes | Pass — 12 stops; every stop shows a `solid 3px rgb(125, 187, 255)` focus ring; header actions then Step 1 fields in visual order |
+| Tools menu keyboard | Yes | Pass — ArrowDown moves from `A−` to `A+`; Escape closes the menu and returns focus to the Tools button |
+| Save review, then reload | Yes | Pass — draft restored automatically (PW-01 fixed) |
+| Autosave without Save, then reload | Yes | Pass — draft restored automatically (PW-01 fixed) |
+| Two drafts, then reload | Yes | Pass — Saved reviews dialog opens with 2 drafts |
+| Export KPI Diagnostic | Yes | Pass — `kpi-diagnostic-2026-12-30.json`, 2,014 bytes, 13 rows |
+| Saved reviews search, no-match and Escape | Yes | Pass — search input `#ultra-draft-search` present with label "Search saved reviews"; no-match message and Escape close confirmed by the production Playwright run |
+| Browser Back after Step 2 | No | Not re-tested in this re-run; unchanged from the first pass (passed) |
+| Print / DOCX export and pill match | Yes | Pass — covered by the production Playwright run (16 passed) |
+| Tools → Reset local data; Complete & Submit Review | No | Not tested — local data reset and live Dataverse write |
+
+### Top changes after re-run
+
+1. All three earlier recommendations are now in place: automatic draft resume (PW-01), Start Over on phones (MB-02) and inline KPI errors (CH-01).
+2. No new power-user finding.
+3. Next useful speed check outside this pass: repeat the main task five times on a real signed-in session and time each run.

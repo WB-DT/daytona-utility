@@ -4,6 +4,7 @@
 - Build: `v525.42-completed-review-id` · core `?v=525.46`
 - Date: 2026-12-30
 - Data: built-in sample employees and demo prior review; Microsoft sign-in and PDF parsing stubbed. Read-only pass.
+- Production re-run: 2026-12-30 · `https://wb-dt.github.io/daytona-utility/PerformanceReviewPortal.html` · build `v525.42-completed-review-id` · core `?v=525.48` · CSS `?v=525.38` · v525 JS `?v=525.37`. Read-only pass; MSAL/PDF stubbed.
 
 ## Findings
 
@@ -43,3 +44,36 @@
 1. Show validation errors inline at the field instead of stacking toasts (CH-01).
 2. Add an empty-table message with the two recovery actions (NB-02).
 3. Keep validation on the server/Dataverse boundary tested in the signed-in checklist; none of the write paths could be tried here.
+
+## Production re-run after fixes (2026-12-30)
+
+### Fix status
+
+| ID | Status | Evidence from the production re-run |
+|---|---|---|
+| CH-01 | **Fixed** | Baseline value `42`. Inputs `abc`, `-5`, `9999999999999999999` and `<img src=x onerror=window.__xss=1>` each restore `42`. One inline error appears directly below the edited field in the same cell, with `role="alert"` and `aria-describedby="kpi-value-error-v528"`, and no KPI error toasts appear (only the harness sign-in stub toast shows on the first two steps). Error text clears on `12.5`. No HTML was inserted (`window.__xss` is undefined). |
+| NB-02 | **Not reproduced (closed)** | Removing all 13 rows shows "No KPI rows are shown. Choose Reset KPI rows to reload the parsed set, or add a KPI manually." |
+
+### Remaining findings (open)
+
+None in the chaos pass. The next four inputs were checked on production again:
+
+| Input | Where | Re-run result |
+|---|---|---|
+| `abc` | KPI This Month value | Rejected; restored `42`; inline error "KPI value: Enter a number, a time such as 1:42, a percentage such as 95%, or N/A. The value was restored." |
+| `-5` | KPI This Month value | Rejected; restored `42`; inline error "Enter zero or more. Negative values are not allowed. The value was restored." |
+| `9999999999999999999` | KPI This Month value | Rejected; restored `42`; inline error "Enter a value no larger than 1,000,000,000. The value was restored." |
+| `<img src=x onerror=window.__xss=1>` | KPI This Month value | Rejected; restored `42`; inline error "Use numbers or standard values only. The value was restored."; `window.__xss` undefined |
+| `12.5` | KPI This Month value | Accepted; error clears (`aria-invalid="false"`, error element removed) |
+| blank | KPI This Month value | Accepted; `aria-invalid="false"` |
+| 500 × `K` in a KPI name | KPI name input | Capped at 120 characters by `maxlength` |
+| 3 quick clicks on Continue | Step 1 | Single Step 2 panel, no duplicate grid, active page 2 |
+| Remove all 13 KPI rows | Step 2 | Empty-state message shown, page still works |
+
+No page errors occurred in the production re-run; console fetch errors came only from aborted external requests (SharePoint, Flow/Power Platform, Font Awesome CDN).
+
+### Top robustness items after re-run
+
+1. Inline KPI errors (CH-01) and the empty-table message (NB-02) are verified on production; there are no open chaos findings.
+2. Server/Dataverse boundary validation still needs the signed-in checklist; no write path was tried.
+3. Offline, double submit, two tabs and session timeout are still not covered in this read-only pass.

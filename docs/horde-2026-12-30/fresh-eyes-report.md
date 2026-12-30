@@ -5,6 +5,7 @@
 - Date: 2026-12-30
 - Data: portal's built-in sample employees and demo prior review; Microsoft sign-in and PDF parsing stubbed. Read-only pass.
 - Method: opened the signed-out screen, then the workspace with the test harness. Walked Step 1, Step 2, Step 3, Tools, Saved reviews and the empty states. No live data written.
+- Production re-run: 2026-12-30 · `https://wb-dt.github.io/daytona-utility/PerformanceReviewPortal.html` · build `v525.42-completed-review-id` · core `?v=525.48` · CSS `?v=525.38` · v525 JS `?v=525.37`. Read-only pass; MSAL/PDF stubbed.
 
 ## What the app is and how a new person enters
 
@@ -43,3 +44,36 @@
 1. Internal wording in the header and Step 2 ("Flow", "Flow waiting") with no help control to explain it (NB-01).
 2. Removing every KPI row leaves an empty table with no message (NB-02).
 3. After a page reload, the saved review is not loaded back into the form; the person must find **Saved reviews → Continue editing** (see power-user report PW-01).
+
+## Production re-run after fixes (2026-12-30)
+
+### Fix status
+
+| ID | Status | Evidence from the production re-run |
+|---|---|---|
+| NB-01 | **Open** | Header shows `Metrics: Flow waiting`; no Help or Guide control on screen (`helpControls: []`). Step 2 source line now reads "Loaded from the previous review. 13 KPI rows." instead of "parsed Flow data". |
+| NB-02 | **Not reproduced (closed)** | Removing all 13 KPI rows now shows "No KPI rows are shown. Choose Reset KPI rows to reload the parsed set, or add a KPI manually."; the toolbar keeps both recovery buttons and Reset KPI rows restores 13 rows after the confirm prompt. No code change for this item in the fix batch; the first-pass finding was not seen on production. |
+| PW-01 (power-user) | Fixed | One saved draft restored after reload (`AUTOSAVE-88` and `AUTOSAVE-99`) with the toast "Resumed Avery Abbott — November 2026." |
+| MB-02 (mobile) | Fixed | **Start Over** is in the phone Tools menu (317 × 44 at 390 × 844) and opens the confirm prompt. |
+
+### Remaining findings (open)
+
+| ID | Type | Severity | Area | Steps | Expected | Actual | Evidence |
+|---|---|---|---|---|---|---|---|
+| NB-01 | Content | Low | Wording and help | 1. Open the signed-in workspace. 2. Read the header status chips. 3. Look for a Help or Guide control. | Status and helper text use plain words, or a help control explains internal terms. | Header shows `Metrics: Flow waiting` with no explanation; no Help or Guide control is present. | probe `step1Empty.headerText`, `helpControls: []`, `step2Wording.headerHasFlow: true`; `_screenshots/portal-horde-2026-12-30/recheck-newbie-signedout.png` |
+
+### Re-run coverage
+
+| Area / control | Tried | Result |
+|---|---|---|
+| Signed-out screen | Yes | Pass — title "Performance Portal", clear one button "Sign In and Verify Report Access" |
+| Blank Step 1 Continue | Yes | Pass — 4 fields marked invalid (`review-type`, `employee-name`, `manager-name`, `reviewer-name`), focus moves to Review Type, stays on Step 1 |
+| Saved reviews empty state | Yes | Pass — clear text "No saved reviews yet. Use Save review in the top bar, or keep working — the portal saves your progress automatically." |
+| Step 1 → Step 2 → Step 3 main task | Yes | Pass — preview loads, Step 3 says "Confirm, print, and submit" and the preview title says "Final review document" |
+| Remove all KPI rows and restore | Yes | Pass — empty-state message and both recovery actions show; Reset KPI rows restores 13 rows |
+| Internal words (NB-01) | Yes | Fail — NB-01 remains |
+
+### What would still confuse a new person most
+
+1. Internal wording `Metrics: Flow waiting` in the header with no help control (NB-01).
+2. Nothing else in this pass: the empty KPI table now explains itself and how to recover, and a single saved draft resumes automatically after reload.

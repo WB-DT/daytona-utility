@@ -5,6 +5,7 @@
 - Date: 2026-12-30
 - Viewports: 390 × 844 (portrait, touch), 844 × 390 (landscape), 320 × 568 (small phone).
 - Data: built-in sample employees and demo prior review; Microsoft sign-in and PDF parsing stubbed. Read-only pass.
+- Production re-run: 2026-12-30 · `https://wb-dt.github.io/daytona-utility/PerformanceReviewPortal.html` · build `v525.42-completed-review-id` · core `?v=525.48` · CSS `?v=525.38` · v525 JS `?v=525.37`. Read-only pass; MSAL/PDF stubbed.
 
 ## Findings
 
@@ -39,3 +40,45 @@
 1. **Step 1 (390 × 844)** — Tools button covers part of the Employee Full Name select (MB-01).
 2. **Step 2 and Step 3 (390 × 844)** — Tools button covers help text and feedback textareas (MB-01); the phone header has no Start Over (MB-02).
 3. **Saved reviews dialog (390 × 844)** — "Start next month" is 39 px high (MB-03).
+
+## Production re-run after fixes (2026-12-30)
+
+### Fix status
+
+| ID | Status | Evidence from the production re-run |
+|---|---|---|
+| MB-01 | **Fixed** | At 390 × 844 the Tools button is at x309 y8, 69 × 44, inside the header band (header bottom 151); 0 overlaps on Step 1, Step 2 and Step 3. At 320 × 568 it is at x239 y8, 69 × 44; overflow 0. At 844 × 390 Step 2 and Step 3 stay on page 2/3 with overflow 0. |
+| MB-02 | **Fixed** | Tools menu at 390 × 844 is 340 × 362 at y60, inside the viewport, and lists **Start Over** as the first item (317 × 44). It opens the native confirm "Clear this review and start over? Unsaved changes will be lost."; dismissing keeps the form state. The header does not show Start Over on phones (expected; it is in Tools). |
+| MB-03 | **Fixed** | Saved reviews dialog at 390 × 844: full-screen 390 × 844, **Close** 61 × 44, **Start next month** 160 × 44. At 320 × 568: **Close** 54 × 44, **Start next month** 160 × 44. |
+| MB-04 | **Open (new)** | At 390 × 844 the other Tools menu items A−, A+, 100%, Power BI Metrics, Reset local data, Theme and Sign out are 40 px high (widths 83–317 px). Start Over is 44 px and Review archive is 46 px. |
+
+### Remaining findings (open)
+
+| ID | Type | Severity | Area | Steps | Expected | Actual | Evidence |
+|---|---|---|---|---|---|---|---|
+| MB-04 | UI | Low | Tools menu item height (390 × 844) | 1. Open the portal at 390 × 844. 2. Open the Tools menu. 3. Measure each item. | Every menu item is at least 44 × 44 px. | A−, A+, 100%, Power BI Metrics, Reset local data, Theme and Sign out are 40 px high. Start Over is 44 px; Review archive is 46 px. | `_screenshots/portal-horde-2026-12-30/recheck-mobile-tools-menu-open.png`; probe `menuItems` / `menuItemsLater`; `.v85-tools-menu .header-action` still sets `min-height: 40px !important` |
+
+### Re-run coverage
+
+| Check | Tried | Result |
+|---|---|---|
+| First screen fits at 390 × 844 | Yes | Pass — overflow 0 |
+| Fits at 320 × 568 | Yes | Pass — overflow 0 on Step 1, Step 2 and Step 3 |
+| Fits at 844 × 390 landscape | Yes | Pass — overflow 0; Step 2 stays on page 2 and Step 3 stays on page 3 |
+| Tools button band and overlap on Step 1, Step 2, Step 3 | Yes | Pass — in header band, 0 overlaps at 390 and 320 |
+| Start Over on phone | Yes | Pass — in Tools menu, 317 × 44, confirm prompt appears |
+| Tools menu fit and outside tap | Yes | Pass — menu fits viewport at y60; tapping outside closes it (`before: true`, `after: false`) |
+| Rotation 844 × 390 → 320 × 568 | Yes | Pass — Step 3 state kept (`activePage=3`), then 320 layout fits |
+| Saved reviews dialog button heights | Yes | Pass — MB-03 fixed at 390 and 320 |
+| Touch targets on Step 1 and Step 2 | Yes | Pass — visible panel controls meet targets; the 22 px wide off-screen paragraph mirror textareas seen in the first pass are excluded as before |
+| Touch targets on Step 3 | Yes | Observation only — `#ack-checkbox` is 20 × 44 px inside a label whose text is the tap area (same as the first pass) |
+| Tools menu item heights | Yes | Fail — MB-04 (40 px high items) |
+| On-screen keyboard; text size 200% on phone | No | Not tested — no soft keyboard; phone text zoom not tested separately |
+
+Evidence screenshots: `recheck-mobile-step1-tools-band.png`, `recheck-mobile-step2-tools-band.png`, `recheck-mobile-step3-tools-band.png`, `recheck-mobile-tools-menu-open.png`, `recheck-mobile-saved-reviews-390.png`, `recheck-mobile-saved-reviews-320.png` in `_screenshots/portal-horde-2026-12-30/`.
+
+### Top 3 phone items after re-run
+
+1. **Tools menu (390 × 844)** — make A−, A+, 100%, Power BI Metrics, Reset local data, Theme and Sign out at least 44 px high (MB-04).
+2. **Step 1, Step 2, Step 3 Tools button** — fixed and verified; keep the header-band position at 390 and 320 px.
+3. **Saved reviews dialog** — fixed and verified; Start next month and Close are 44 px high at 390 and 320 px.
