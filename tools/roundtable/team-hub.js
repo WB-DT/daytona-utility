@@ -220,6 +220,41 @@
     return `${clean.slice(0, 148).replace(/\s+\S*$/, '')}…`;
   }
 
+  const NOTE_URL_RE = /https?:\/\/[^\s<>"']+/g;
+  const HAS_NOTE_URL = /https?:\/\//;
+
+  function trimUrl(raw) {
+    let url = raw;
+    let trail = '';
+    const pop = () => { trail = url.slice(-1) + trail; url = url.slice(0, -1); };
+    while (url && /[.,;:!?]$/.test(url)) pop();
+    if (url.endsWith('…')) pop();
+    while (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) pop();
+    return [url, trail];
+  }
+
+  function appendLinkedText(parent, text) {
+    const value = String(text || '');
+    let last = 0;
+    value.replace(NOTE_URL_RE, (match, offset) => {
+      if (offset > last) parent.append(document.createTextNode(value.slice(last, offset)));
+      const [url, trail] = trimUrl(match);
+      if (url) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.textContent = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'team-hub-note-link';
+        parent.append(link);
+      }
+      if (trail) parent.append(document.createTextNode(trail));
+      last = offset + match.length;
+      return match;
+    });
+    if (last < value.length) parent.append(document.createTextNode(value.slice(last)));
+  }
+
   function renderNotes(notes, total, apps = null) {
     if (!els.notes) return;
     const items = Array.isArray(notes) ? notes : [];
@@ -253,14 +288,18 @@
       head.append(time);
       item.append(head);
       const noteText = String(note.text || '');
-      if (noteText.length > 320) {
+      if (noteText.length > 320 && !HAS_NOTE_URL.test(noteText)) {
         const more = makeNode('details', 'team-hub-note-more');
         const summary = makeNode('summary', '');
         summary.append(document.createTextNode(notePreview(noteText)), makeNode('span', 'team-hub-note-more-label', ' Show full update'));
-        more.append(summary, makeNode('p', 'team-hub-note-text', noteText));
+        const full = makeNode('p', 'team-hub-note-text');
+        appendLinkedText(full, noteText);
+        more.append(summary, full);
         item.append(more);
       } else {
-        item.append(makeNode('p', 'team-hub-note-text', noteText));
+        const full = makeNode('p', 'team-hub-note-text');
+        appendLinkedText(full, noteText);
+        item.append(full);
       }
       els.notes.append(item);
     }
