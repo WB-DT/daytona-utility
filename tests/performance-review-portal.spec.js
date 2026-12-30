@@ -1024,14 +1024,63 @@ test.describe("Performance Review Portal", () => {
       const xml = file ? await file.async("string") : "";
       const runs = xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) || [];
       const pills = [];
+      let pillMinSize = 99;
       for (const run of runs) {
         const text = [...run.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join("").trim();
         if (!/^(EE|ME|BE)$/.test(text)) continue;
         const shd = run.match(/<w:shd[^>]*w:fill="([0-9A-Fa-f]{6})"[^>]*\/>/);
         const color = run.match(/<w:color[^>]*w:val="([0-9A-Fa-f]{6})"/);
+        const size = run.match(/<w:sz[^>]*w:val="(\d+)"/);
+        if (size) pillMinSize = Math.min(pillMinSize, Number(size[1]));
         pills.push({ text, bg: shd ? shd[1].toUpperCase() : "", fg: color ? color[1].toUpperCase() : "" });
       }
-      return pills;
+      const xmlDoc = new DOMParser().parseFromString(xml, "application/xml");
+      const ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      const bodyEl = xmlDoc.getElementsByTagNameNS(ns, "body")[0];
+      const tableText = (tbl) => [...tbl.getElementsByTagNameNS(ns, "t")].map((t) => t.textContent).join(" ");
+      const minFont = (tbl) => {
+        const sizes = [];
+        for (const r of tbl.getElementsByTagNameNS(ns, "r")) {
+          const text = [...r.getElementsByTagNameNS(ns, "t")].map((t) => t.textContent).join("").trim();
+          if (!text) continue;
+          const sz = r.getElementsByTagNameNS(ns, "sz")[0];
+          sizes.push(sz ? Number(sz.getAttributeNS(ns, "val")) : 0);
+        }
+        return sizes.length ? Math.min(...sizes) : 0;
+      };
+      const sections = [];
+      let current = { tables: [], orient: "portrait" };
+      for (const child of [...bodyEl.children]) {
+        if (child.localName === "tbl") current.tables.push({ text: tableText(child), rows: child.getElementsByTagNameNS(ns, "tr").length, minFont: minFont(child) });
+        const isBreak = child.localName === "p" && child.getElementsByTagNameNS(ns, "sectPr").length > 0;
+        if (isBreak) {
+          const sect = child.getElementsByTagNameNS(ns, "sectPr")[0];
+          const pg = sect.getElementsByTagNameNS(ns, "pgSz")[0];
+          current.orient = pg ? (pg.getAttributeNS(ns, "orient") || "portrait") : "portrait";
+          sections.push(current);
+          current = { tables: [], orient: "portrait" };
+        }
+      }
+      const bodySect = [...bodyEl.children].find((c) => c.localName === "sectPr");
+      if (bodySect) {
+        const pg = bodySect.getElementsByTagNameNS(ns, "pgSz")[0];
+        current.orient = pg ? (pg.getAttributeNS(ns, "orient") || "portrait") : "portrait";
+      }
+      if (current.tables.length || sections.length) sections.push(current);
+      const scorecardSection = sections.findIndex((s) => s.tables.some((t) => /Performance scorecard|PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text) && /THIS MONTH/i.test(t.text) && !/OPPORTUNITIES LAST MONTH/i.test(t.text)));
+      const coachingSection = sections.findIndex((s) => s.tables.some((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text) && /SMART ACTION PLAN/i.test(t.text)));
+      const scorecardTable = sections[scorecardSection]?.tables.find((t) => /PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text));
+      const coachingTable = sections[coachingSection]?.tables.find((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text));
+      return {
+        pills,
+        pillMinSize,
+        sectionOrients: sections.map((s) => s.orient),
+        sectionTableCounts: sections.map((s) => s.tables.length),
+        scorecardSection,
+        coachingSection,
+        scorecardMinFont: scorecardTable ? scorecardTable.minFont : 0,
+        coachingMinFont: coachingTable ? coachingTable.minFont : 0,
+      };
     });
 
     const expected = {
@@ -1045,12 +1094,19 @@ test.describe("Performance Review Portal", () => {
       expect(pill.fg, `${pill.text} preview text color`).toBe(expected[pill.text].fg);
     }
     // Every DOCX rating run is a shaded pill, and the list matches the preview in order and color.
-    expect(docx.length).toBe(previewPills.length);
-    for (const pill of docx) {
+    expect(docx.pills.length).toBe(previewPills.length);
+    for (const pill of docx.pills) {
       expect(pill.bg, `${pill.text} DOCX fill`).toBe(expected[pill.text].bg);
       expect(pill.fg, `${pill.text} DOCX text color`).toBe(expected[pill.text].fg);
     }
-    expect(docx).toEqual(previewPills);
+    expect(docx.pills).toEqual(previewPills);
+    // Each KPI table starts on its own page: overview, scorecard page, then coaching page.
+    expect(docx.sectionOrients).toEqual(["portrait", "landscape", "portrait"]);
+    expect(docx.scorecardSection).toBe(1);
+    expect(docx.coachingSection).toBe(2);
+    expect(docx.scorecardMinFont).toBeGreaterThanOrEqual(13);
+    expect(docx.coachingMinFont).toBeGreaterThanOrEqual(16);
+    expect(docx.pillMinSize).toBeGreaterThanOrEqual(16);
     expect(errors).toEqual([]);
   });
 

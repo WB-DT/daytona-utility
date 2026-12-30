@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.48`.
+- Core script query: `performance-review-core.v524.js?v=525.50`.
 
 ## Sign-in and data
 
@@ -75,6 +75,15 @@ Rating pill colors (preview and Word export):
 
 The exported `.docx` uses the same rating pills as the preview. This includes the scorecard, the legend and the Overall/Attendance rating boxes.
 
+The Word file gives the two review tables separate pages so they stay readable:
+
+- Page 1 is the review overview: title, employee details, subject band and summary of expectations.
+- Page 2 (landscape) is the **Performance scorecard** KPI table alone, with larger text and shaded rating pills that match the Page 3 preview colors.
+- Page 3 is the **Coaching, commitments and sign-off** table, followed by the Overall and Attendance rating boxes, statement and signature table.
+- Later landscape pages hold the supporting report tables.
+
+The header has a **Help** button. Help explains Auth, Metrics, Archive, Saved in this browser, Dataverse, EE/ME/BE and the three steps in plain words. The portal also follows the system reduced-motion setting and removes transitions and animations.
+
 ## Drafts and local data
 
 - **Save review** stores the current review in this browser for the current calendar month. A toast says the review is saved locally and tells the user to sign in to sync to Dataverse.
@@ -131,13 +140,13 @@ Then open `http://127.0.0.1:4440/`.
 
 ## Automated checks
 
-The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing and inline errors, drafts, tools menu, light theme contrast, mobile layout, the main landmark label, Step 3 heading order, print/DOCX export and the DOCX rating pill match.
+The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing and inline errors, drafts, tools menu, light theme contrast, Help and plain wording, the empty KPI table message, Last Month/This Month field names, reduced motion, mobile layout, the main landmark label, Step 3 heading order, print/DOCX export, the DOCX rating pill match and the separate DOCX KPI table pages.
 
 ```text
-npx playwright test tests/performance-review-portal.spec.js
+bun x playwright test tests/performance-review-portal.spec.js
 ```
 
-Last run (2026-12-30): 16 passed.
+Last run (2026-12-30): 20 passed.
 
 The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
 
