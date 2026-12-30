@@ -309,7 +309,7 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
-  test("Panel 2 ratings are named, persist and KPI values reject bad input", async ({ page }) => {
+  test("Panel 2 ratings are named, persist and KPI values accept any text", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);
     await stubNetwork(page);
@@ -344,46 +344,23 @@ test.describe("Performance Review Portal", () => {
     await page.waitForTimeout(1200);
     await expect.poll(() => page.inputValue("#r-accountability"), { timeout: 5000 }).toBe(option);
 
-    // Valid KPI values stay, bad ones restore the last valid value with an error.
+    // KPI value fields keep any numbers, symbols or custom department text.
     const kpi = page.locator("#page2-sbs-grid .sbs-current-value:visible").first();
     await kpi.focus();
     await kpi.fill("92%");
     await kpi.blur();
     expect(await kpi.getAttribute("aria-invalid")).not.toBe("true");
 
-    await kpi.focus();
-    await kpi.fill("abc");
-    await kpi.blur();
-    await expect.poll(() => kpi.inputValue(), { timeout: 5000 }).toBe("92%");
-    await expect.poll(() => kpi.getAttribute("aria-invalid"), { timeout: 5000 }).toBe("true");
-    expect(await page.locator("#kpi-value-error-v528").isVisible()).toBe(true);
-    expect(await page.locator("#kpi-value-error-v528").textContent()).toContain("KPI value:");
-    expect(await page.locator("#kpi-value-error-v528").textContent()).toContain("The value was restored.");
-    const kpiErrorPlace = await page.evaluate(() => {
-      const err = document.getElementById("kpi-value-error-v528");
-      const prev = err?.closest("td")?.querySelector(".sbs-current-value");
-      const restoredToasts = [...document.querySelectorAll("#toast-container .toast, .toast.error")]
-        .filter((t) => /KPI value was restored/i.test(t.textContent || "")).length;
-      return {
-        inEditedCell: Boolean(err && prev && err.closest("td") === prev.closest("td")),
-        nearField: Boolean(err && prev && err.previousElementSibling === prev),
-        restoredToasts,
-      };
-    });
-    expect(kpiErrorPlace).toEqual({ inEditedCell: true, nearField: true, restoredToasts: 0 });
-
-    // A negative value is also rejected.
-    await kpi.focus();
-    await kpi.fill("-5");
-    await kpi.blur();
-    await expect.poll(() => kpi.inputValue(), { timeout: 5000 }).toBe("92%");
-
-    // A time value is accepted.
-    await kpi.focus();
-    await kpi.fill("1:42");
-    await kpi.blur();
-    expect(await kpi.inputValue()).toBe("1:42");
-    expect(await kpi.getAttribute("aria-invalid")).not.toBe("true");
+    for (const value of ["abc", "-5", "42/50", "A/B & <custom>", "1:42", "N/A", "£1,234.50 (>90%)"]) {
+      await kpi.focus();
+      await kpi.fill(value);
+      await kpi.press("Tab");
+      await expect.poll(() => kpi.inputValue(), { timeout: 5000 }).toBe(value);
+      expect(await kpi.getAttribute("aria-invalid"), value).not.toBe("true");
+      expect(await page.locator("#kpi-value-error-v528").isVisible(), value).toBe(false);
+    }
+    expect(await page.evaluate(() => [...document.querySelectorAll("#toast-container .toast, .toast.error")]
+      .filter((t) => /KPI value was restored/i.test(t.textContent || "")).length)).toBe(0);
 
     // Every competency select accepts an option without page errors.
     for (const { id } of names) {
@@ -656,12 +633,64 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Side-by-side close button sits inside the viewer panel header", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+    await page.evaluate(async () => { await window.openReviewSideBySideV52447(2); });
+    await page.waitForFunction(() => {
+      const modal = document.getElementById("comparison-modal");
+      return Boolean(modal && modal.getClientRects().length && modal.classList.contains("comparison-side-pane-v52446"));
+    }, null, { timeout: 15000 });
+    const state = await page.evaluate(() => {
+      const modal = document.getElementById("comparison-modal");
+      const header = document.getElementById("comparison-modal-header");
+      const close = document.getElementById("comparison-modal-close-v419");
+      if (!modal || !header || !close) return { missing: true };
+      const m = modal.getBoundingClientRect();
+      const r = close.getBoundingClientRect();
+      const style = getComputedStyle(close);
+      return {
+        missing: false,
+        inHeader: header.contains(close),
+        inPanel: modal.contains(close),
+        insidePanel: r.left >= m.left - 1 && r.right <= m.right + 1 && r.top >= m.top - 1 && r.bottom <= m.bottom + 1,
+        insideHeader: r.top >= header.getBoundingClientRect().top - 1 && r.bottom <= header.getBoundingClientRect().bottom + 1,
+        display: style.display,
+        visibility: style.visibility,
+        floatingButtons: document.querySelectorAll(".workspace-viewer-close-v52468").length,
+      };
+    });
+    expect(state).toMatchObject({
+      missing: false,
+      inHeader: true,
+      inPanel: true,
+      insidePanel: true,
+      insideHeader: true,
+      floatingButtons: 0,
+    });
+    expect(state.display).not.toBe("none");
+    expect(state.visibility).not.toBe("hidden");
+
+    await page.evaluate(() => document.getElementById("comparison-modal-close-v419").click());
+    await expect.poll(() => page.evaluate(() => {
+      const modal = document.getElementById("comparison-modal");
+      return !modal || !modal.getClientRects().length || getComputedStyle(modal).display === "none";
+    }), { timeout: 5000 }).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
   test("Drafts save, show a no-match message and clear on Start Over", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);
     await stubNetwork(page);
     await openPanel2(page);
     await revealAll(page);
+    const saveButton = page.locator("#btn-save-draft-v525");
+    await expect(saveButton).toContainText("Save Review to Continue");
+    await expect(saveButton).toBeVisible();
 
     // Save a draft and list it.
     await page.evaluate(() => window.ReviewDraftsV525.save());
@@ -723,29 +752,46 @@ test.describe("Performance Review Portal", () => {
     });
     expect(small).toEqual([]);
 
-    // The side-by-side viewer close button is visible at the bottom right and 44x44 when the viewer is open.
+    // The side-by-side viewer close button stays inside the panel header and has a 44x44 touch target.
+    await page.evaluate(async () => { await window.openReviewSideBySideV52447(2); });
+    await page.waitForFunction(() => {
+      const modal = document.getElementById("comparison-modal");
+      return Boolean(modal && modal.getClientRects().length && modal.classList.contains("comparison-side-pane-v52446"));
+    }, null, { timeout: 15000 });
     const close = await page.evaluate(() => {
-      const shell = document.querySelector(".review-workspace-shell-v52446");
-      const button = document.querySelector(".workspace-viewer-close-v52468");
-      if (!button) return { missing: true };
-      shell?.classList.add("is-viewer-open");
+      const modal = document.getElementById("comparison-modal");
+      const header = document.getElementById("comparison-modal-header");
+      const button = document.getElementById("comparison-modal-close-v419");
+      if (!modal || !header || !button) return { missing: true };
+      const m = modal.getBoundingClientRect();
+      const r = button.getBoundingClientRect();
       const style = getComputedStyle(button);
-      const rect = button.getBoundingClientRect();
       return {
         missing: false,
         display: style.display,
         visibility: style.visibility,
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-        inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1,
+        inHeader: header.contains(button),
+        inPanel: modal.contains(button),
+        insidePanel: r.left >= m.left - 1 && r.right <= m.right + 1 && r.top >= m.top - 1 && r.bottom <= m.bottom + 1,
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        floatingButtons: document.querySelectorAll(".workspace-viewer-close-v52468").length,
       };
     });
     expect(close.missing).toBe(false);
     expect(close.display).not.toBe("none");
     expect(close.visibility).not.toBe("hidden");
+    expect(close.inHeader).toBe(true);
+    expect(close.inPanel).toBe(true);
+    expect(close.insidePanel).toBe(true);
     expect(close.width).toBeGreaterThanOrEqual(44);
     expect(close.height).toBeGreaterThanOrEqual(44);
-    expect(close.inViewport).toBe(true);
+    expect(close.floatingButtons).toBe(0);
+    await page.evaluate(() => document.getElementById("comparison-modal-close-v419").click());
+    await expect.poll(() => page.evaluate(() => {
+      const modal = document.getElementById("comparison-modal");
+      return !modal || !modal.getClientRects().length || getComputedStyle(modal).display === "none";
+    }), { timeout: 5000 }).toBe(true);
 
     // Saved reviews dialog buttons keep 44 px touch targets at 390 and 320.
     for (const width of [390, 320]) {
@@ -847,6 +893,98 @@ test.describe("Performance Review Portal", () => {
       expect(item.missing, item.sel).toBe(false);
       expect(item.ratio, item.sel).toBeGreaterThanOrEqual(4.5);
     }
+    expect(errors).toEqual([]);
+  });
+
+  test("Theme button switches only dark and light and shows the selected mode", async ({ page }) => {
+    test.setTimeout(60000);
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const buttons = page.locator("button.theme-toggle-btn");
+    const clickThemeButton = async () => {
+      if (!(await page.locator("button.theme-toggle-btn:visible").count())) {
+        await page.locator(".v85-tools-button").click();
+        await page.waitForTimeout(150);
+      }
+      await page.evaluate(() => {
+        const list = [...document.querySelectorAll("button.theme-toggle-btn")];
+        const target = list.find((b) => b.getClientRects().length) || list[0];
+        if (!target) throw new Error("Missing theme button");
+        target.click();
+      });
+    };
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => /Theme: Dark/.test(b.textContent || "")))).toBe(true);
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => b.dataset.theme === "Dark"))).toBe(true);
+
+    await clickThemeButton();
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(false);
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("blue-theme"))).toBe(false);
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => /Theme: Light/.test(b.textContent || "")))).toBe(true);
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => b.dataset.theme === "Light"))).toBe(true);
+    expect(await page.evaluate(() => localStorage.getItem("theme"))).toBe("light");
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => b.getAttribute("aria-label") === "Theme: Light. Click to change to Dark."))).toBe(true);
+
+    // The selected light theme stays applied after a reload.
+    await page.reload({ waitUntil: "load" });
+    await waitDocumentLoaded(page);
+    expect(await page.evaluate(() => ({ dark: document.documentElement.classList.contains("dark"), blue: document.documentElement.classList.contains("blue-theme"), theme: localStorage.getItem("theme") }))).toEqual({ dark: false, blue: false, theme: "light" });
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => /Theme: Light/.test(b.textContent || "")))).toBe(true);
+
+    await revealAll(page);
+    await page.waitForTimeout(200);
+    await clickThemeButton();
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("blue-theme"))).toBe(false);
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => /Theme: Dark/.test(b.textContent || "")))).toBe(true);
+    expect(await page.evaluate(() => localStorage.getItem("theme"))).toBe("dark");
+    await expect.poll(() => buttons.evaluateAll((list) => list.every((b) => b.getAttribute("aria-label") === "Theme: Dark. Click to change to Light."))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test("Form text size buttons scale form text and update the percentage", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    await openPanel2(page);
+    await revealAll(page);
+
+    const openTools = async () => {
+      if (!(await page.locator(".v85-tools-menu .zoom-control-btn:visible").count())) await page.locator(".v85-tools-button").click();
+    };
+    await openTools();
+    const plus = page.locator(".v85-tools-menu .zoom-control-btn:visible", { hasText: "A+" }).first();
+    const reset = page.locator(".v85-tools-menu .zoom-control-btn:visible").filter({ hasText: /%$/ }).first();
+    await expect(plus).toBeVisible();
+    await expect(reset).toHaveText("100%");
+    const measure = () => page.evaluate(() => {
+      const label = [...document.querySelectorAll("#panel-2 label")].find((el) => el.getClientRects().length);
+      const input = [...document.querySelectorAll('#panel-2 input[type="text"]')].find((el) => el.getClientRects().length);
+      return { labelH: label ? label.getBoundingClientRect().height : 0, inputH: input ? input.getBoundingClientRect().height : 0, inputW: input ? input.getBoundingClientRect().width : 0 };
+    });
+    const before = await measure();
+
+    await plus.click();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--form-zoom").trim())).toBe("1.1");
+    await openTools();
+    await expect(reset).toHaveText("110%");
+    await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".zoom-control-btn")].filter((b) => /%$/.test(b.textContent.trim())).every((b) => b.textContent.trim() === "110%"))).toBe(true);
+    expect(await reset.getAttribute("aria-label")).toBe("Reset form text size to 100 percent. Current size: 110%.");
+    await expect.poll(async () => { const now = await measure(); return now.labelH > before.labelH && now.inputH > before.inputH && now.inputW > before.inputW; }).toBe(true);
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById("main-app")).zoom)).toBe("1.1");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+    await openTools();
+    await reset.click();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--form-zoom").trim())).toBe("1");
+    await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".zoom-control-btn")].filter((b) => /%$/.test(b.textContent.trim())).every((b) => b.textContent.trim() === "100%"))).toBe(true);
+    await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".zoom-control-btn")].filter((b) => /%$/.test(b.textContent.trim())).every((b) => b.getAttribute("aria-label") === "Reset form text size to 100 percent. Current size: 100%."))).toBe(true);
+    const after = await measure();
+    expect(after.labelH).toBe(before.labelH);
+    expect(after.inputH).toBe(before.inputH);
     expect(errors).toEqual([]);
   });
 
@@ -1012,6 +1150,33 @@ test.describe("Performance Review Portal", () => {
     });
     const previewPills = previewRaw.map((pill) => ({ text: pill.text, bg: toHex(pill.bg), fg: toHex(pill.color) }));
     const previewSummary = await page.evaluate(() => [...document.querySelectorAll("#page3-actual-review-document .prd-summary-strip div b")].map((el) => el.textContent.trim()));
+    const previewScorecard = await page.evaluate(() => {
+      const table = document.querySelector("#page3-actual-review-document .prd-kpi-table");
+      if (!table) return null;
+      const th = table.querySelector("thead th");
+      const td = table.querySelector("tbody tr:first-child td");
+      const trend = td?.querySelector(".prd-trend");
+      const thStyle = th ? getComputedStyle(th) : null;
+      const tdStyle = td ? getComputedStyle(td) : null;
+      return {
+        headerAlign: thStyle?.textAlign,
+        headerVAlign: thStyle?.verticalAlign,
+        headerFont: thStyle ? parseFloat(thStyle.fontSize) : 0,
+        cellAlign: tdStyle?.textAlign,
+        cellVAlign: tdStyle?.verticalAlign,
+        trendFont: trend ? parseFloat(getComputedStyle(trend).fontSize) : 0,
+        kpiWidths: [...table.querySelectorAll("thead th")].slice(1).map((cell) => Math.round(cell.getBoundingClientRect().width)),
+        overflow: table.scrollWidth - table.clientWidth,
+      };
+    });
+    expect(previewScorecard.headerAlign).toBe("center");
+    expect(previewScorecard.headerVAlign).toBe("middle");
+    expect(previewScorecard.headerFont).toBeGreaterThanOrEqual(11);
+    expect(previewScorecard.cellAlign).toBe("center");
+    expect(previewScorecard.cellVAlign).toBe("middle");
+    expect(previewScorecard.trendFont).toBeGreaterThanOrEqual(18);
+    expect(new Set(previewScorecard.kpiWidths).size).toBe(1);
+    expect(previewScorecard.overflow).toBeLessThanOrEqual(1);
 
     // Put one small Dataverse table in each report card so the DOCX includes both reports.
     await page.evaluate(() => {
@@ -1070,7 +1235,7 @@ test.describe("Performance Review Portal", () => {
       const sections = [];
       let current = { tables: [], orient: "portrait" };
       for (const child of [...bodyEl.children]) {
-        if (child.localName === "tbl") current.tables.push({ text: tableText(child), rows: child.getElementsByTagNameNS(ns, "tr").length, minFont: minFont(child) });
+        if (child.localName === "tbl") current.tables.push({ text: tableText(child), rows: child.getElementsByTagNameNS(ns, "tr").length, minFont: minFont(child), node: child });
         const isBreak = child.localName === "p" && child.getElementsByTagNameNS(ns, "sectPr").length > 0;
         if (isBreak) {
           const sect = child.getElementsByTagNameNS(ns, "sectPr")[0];
@@ -1092,6 +1257,24 @@ test.describe("Performance Review Portal", () => {
       const coachingTable = sections[coachingSection]?.tables.find((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text));
       const summaryTable = sections[scorecardSection]?.tables.find((t) => /^\d+\s+EXCEEDS\s+\d+\s+MEETS\s+\d+\s+BELOW$/i.test(t.text.trim()));
       const reportSection = (needle) => sections.findIndex((s) => s.tables.some((t) => t.text.toUpperCase().includes(needle)));
+      const scorecardRows = scorecardTable?.node ? [...scorecardTable.node.getElementsByTagNameNS(ns, "tr")] : [];
+      const runText = (run) => [...run.getElementsByTagNameNS(ns, "t")].map((node) => node.textContent).join("");
+      const runSize = (run) => { const sz = run.getElementsByTagNameNS(ns, "sz")[0]; return sz ? Number(sz.getAttributeNS(ns, "val")) : 0; };
+      const headerRow = scorecardRows[0];
+      const dataRow = scorecardRows[1];
+      const headerRuns = headerRow ? [...headerRow.getElementsByTagNameNS(ns, "r")].filter((run) => runText(run).trim()) : [];
+      const headerSizes = headerRuns.map(runSize);
+      const paragraphAligns = (row) => row ? [...row.getElementsByTagNameNS(ns, "p")].map((para) => {
+        const jc = para.getElementsByTagNameNS(ns, "jc")[0];
+        return jc ? jc.getAttributeNS(ns, "val") : "";
+      }) : [];
+      const headerVAligns = headerRow ? [...headerRow.getElementsByTagNameNS(ns, "tc")].map((tc) => {
+        const va = tc.getElementsByTagNameNS(ns, "vAlign")[0];
+        return va ? va.getAttributeNS(ns, "val") : "";
+      }) : [];
+      const arrowSizes = scorecardRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "r")]
+        .filter((run) => /^[↑↓→]$/.test(runText(run).trim()))
+        .map(runSize));
       return {
         pills,
         pillMinSize,
@@ -1104,6 +1287,11 @@ test.describe("Performance Review Portal", () => {
         avayaReportSection: reportSection("ACD CALLS"),
         reportTableCounts: sections.map((s) => s.tables.filter((t) => /SCHEDULED SHIFT|ACD CALLS/.test(t.text.toUpperCase())).length),
         scorecardMinFont: scorecardTable ? scorecardTable.minFont : 0,
+        scorecardHeaderSizes: headerSizes,
+        scorecardHeaderAligns: paragraphAligns(headerRow),
+        scorecardHeaderVAligns: headerVAligns,
+        scorecardDataAligns: paragraphAligns(dataRow),
+        scorecardArrowSizes: arrowSizes,
         coachingMinFont: coachingTable ? coachingTable.minFont : 0,
       };
     });
@@ -1136,6 +1324,16 @@ test.describe("Performance Review Portal", () => {
     expect(docx.avayaReportSection).toBe(2);
     expect(docx.reportTableCounts).toEqual([0, 1, 1]);
     expect(docx.scorecardMinFont).toBeGreaterThanOrEqual(13);
+    expect(docx.scorecardHeaderSizes.length).toBe(11);
+    expect(Math.min(...docx.scorecardHeaderSizes)).toBeGreaterThanOrEqual(17);
+    expect(docx.scorecardHeaderAligns.length).toBe(11);
+    expect(docx.scorecardHeaderAligns.every((value) => value === "center")).toBe(true);
+    expect(docx.scorecardHeaderVAligns.length).toBe(11);
+    expect(docx.scorecardHeaderVAligns.every((value) => value === "center")).toBe(true);
+    expect(docx.scorecardDataAligns.length).toBeGreaterThanOrEqual(22);
+    expect(docx.scorecardDataAligns.every((value) => value === "center")).toBe(true);
+    expect(docx.scorecardArrowSizes.length).toBeGreaterThanOrEqual(20);
+    expect(Math.min(...docx.scorecardArrowSizes)).toBeGreaterThanOrEqual(26);
     expect(docx.coachingMinFont).toBeGreaterThanOrEqual(16);
     expect(docx.pillMinSize).toBeGreaterThanOrEqual(16);
     expect(errors).toEqual([]);

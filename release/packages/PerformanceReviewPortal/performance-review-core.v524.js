@@ -393,11 +393,24 @@ if(!window.KPIObserverHub){
   window.__formZoom = Number(localStorage.getItem('formZoom') || '1') || 1;
   window.__docZoom = Number(localStorage.getItem('docZoom') || '1') || 1;
 
-  window.applyFormZoom = function() {
+  window.syncFormZoomControls = function() {
     const zoom = Math.max(0.8, Math.min(1.5, Number(window.__formZoom) || 1));
+    const pct = Math.round(zoom * 100) + '%';
+    document.querySelectorAll('.zoom-control-btn').forEach(function (button) {
+      const label = String(button.textContent || '').trim();
+      if (!/%$/.test(label) && !/reset form text size/i.test(button.getAttribute('aria-label') || '')) return;
+      button.textContent = pct;
+      button.setAttribute('aria-label', 'Reset form text size to 100 percent. Current size: ' + pct + '.');
+      button.title = 'Reset form text size to 100 percent. Current size: ' + pct + '.';
+    });
+  };
+  window.applyFormZoom = function() {
+    const zoom = Math.max(0.8, Math.min(1.5, Math.round((Number(window.__formZoom) || 1) * 10) / 10));
     window.__formZoom = zoom;
     document.documentElement.style.setProperty('--form-zoom', String(zoom));
     localStorage.setItem('formZoom', String(zoom));
+    window.syncFormZoomControls();
+    try { window.dispatchEvent(new CustomEvent('form-zoom-changed', { detail: { zoom: zoom } })); } catch (_) {}
   };
   window.adjustFormZoom = function(delta) { window.__formZoom = Math.round(((Number(window.__formZoom) || 1) + delta) * 10) / 10; window.applyFormZoom(); };
   window.resetFormZoom = function() { window.__formZoom = 1; window.applyFormZoom(); };
@@ -486,6 +499,7 @@ if(!window.KPIObserverHub){
   document.addEventListener('DOMContentLoaded', function() {
     try {
       window.applyFormZoom();
+      window.applySavedTheme();
       window.applyDocZoom();
       window.updateVisualPerformanceModeButton();
       window.setPanel1ArchiveLock(false);
@@ -696,19 +710,40 @@ if(!window.KPIObserverHub){
 
 
   // ── Theme Toggle Logic ─────────────────────────────────────────────────────
-  window.cycleTheme = function() {
+  window.updateThemeControls = function() {
+    const isDark = document.documentElement.classList.contains('dark');
+    const mode = isDark ? 'Dark' : 'Light';
+    const next = isDark ? 'Light' : 'Dark';
+    document.querySelectorAll('button[onclick*="cycleTheme"], #theme-toggle, button.theme-toggle-btn[data-theme]').forEach(function (button) {
+      const label = button.querySelector('.top-control-label, [data-theme-label], .theme-label') || button.querySelector('span');
+      if (label) label.textContent = 'Theme: ' + mode;
+      button.dataset.theme = mode;
+      button.setAttribute('aria-label', 'Theme: ' + mode + '. Click to change to ' + next + '.');
+      button.title = 'Theme: ' + mode + '. Click to change to ' + next + '.';
+      if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+      else button.removeAttribute('aria-pressed');
+    });
+  };
+  window.applyTheme = function(mode, persist) {
     const html = document.documentElement;
-    if (html.classList.contains('dark')) {
-        html.classList.remove('dark');
-        html.classList.add('blue-theme');
-        localStorage.setItem('theme', 'blue-theme');
-    } else if (html.classList.contains('blue-theme')) {
-        html.classList.remove('blue-theme');
-        localStorage.setItem('theme', 'light');
-    } else {
-        html.classList.add('dark');
-        localStorage.setItem('theme', 'dark');
+    const isDark = mode === 'dark';
+    html.classList.toggle('dark', isDark);
+    html.classList.remove('blue-theme');
+    if (persist !== false) {
+      try { localStorage.setItem('theme', isDark ? 'dark' : 'light'); } catch (_) {}
     }
+    window.updateThemeControls();
+    try { window.dispatchEvent(new CustomEvent('theme-changed', { detail: { theme: isDark ? 'dark' : 'light' } })); } catch (_) {}
+    return isDark ? 'dark' : 'light';
+  };
+  window.applySavedTheme = function() {
+    let saved = '';
+    try { saved = localStorage.getItem('theme') || ''; } catch (_) {}
+    if (saved !== 'dark' && saved !== 'light') saved = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    window.applyTheme(saved, false);
+  };
+  window.cycleTheme = function() {
+    return window.applyTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark', true);
   };
 
   // Global Rating Colorizer — mirrors arrow dropdown status colors/classes.
@@ -7498,7 +7533,7 @@ window.validateComparisonRecovery=function(){return {v23ControllerPresent:!!$('p
    else if(key==='archive')setLabel(el,'Review archive','Open archived employee reviews');
    else if(key==='powerbi')setLabel(el,'Power BI metrics','Open Power BI metrics dashboard');
    else if(key==='side-by-side')setLabel(el,'Previous review','Open previous review beside the current form');
-   else if(key==='theme'){const root=document.documentElement;const mode=root.classList.contains('dark')?'Dark':root.classList.contains('blue-theme')?'Ocean blue':'Light';setLabel(el,`Theme: ${mode}`,`Change color theme. Current theme: ${mode}`)}
+   else if(key==='theme'){const mode=document.documentElement.classList.contains('dark')?'Dark':'Light';const next=mode==='Dark'?'Light':'Dark';setLabel(el,`Theme: ${mode}`,`Theme: ${mode}. Click to change to ${next}.`);el.dataset.theme=mode;el.setAttribute('aria-pressed',mode==='Dark'?'true':'false')}
    else if(key==='visual-mode'){const rich=localStorage.getItem('visualMode')==='rich';setLabel(el,rich?'Visuals: Enhanced':'Visuals: Lite',`Change visual effects. Current mode: ${rich?'Enhanced':'Lite'}`);el.setAttribute('aria-pressed',String(rich))}
    else if(key==='sign-out')setLabel(el,'Sign out','Sign out of the performance review portal');
   });
@@ -7526,7 +7561,7 @@ const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>Array.from(r.query
 const controls={admin:['Admin mode','fa-user-shield','actions'],cache:['Reset local data','fa-rotate-left','actions'],archive:['Review archive','fa-box-archive','actions'],pbi:['Power BI metrics','fa-chart-column','actions'],compare:['Previous review','fa-table-columns','actions'],theme:['Theme','fa-circle-half-stroke','display'],visual:['Visual effects','fa-wand-magic-sparkles','display'],logout:['Sign out','fa-right-from-bracket','actions']};
 function getKey(el){const id=el.id||'',oc=el.getAttribute('onclick')||'',all=(el.title||'')+' '+text(el);if(id==='btn-admin-demo'||/toggleAdminDemo/.test(oc))return'admin';if(id==='btn-reset-local-cache'||/resetLocalCache/.test(oc))return'cache';if(id==='btn-nav-history'||/history-modal/.test(oc))return'archive';if(id==='btn-powerbi-metrics'||/Power BI metrics/i.test(all))return'pbi';if(id==='btn-always-side-by-side'||/side-by-side|previous review/i.test(all))return'compare';if(id==='btn-visual-mode'||/toggleVisualPerformanceMode/.test(oc))return'visual';if(/cycleTheme/.test(oc))return'theme';if(/logout/.test(oc)||el.classList.contains('logout-btn'))return'logout';return''}
 function makeGroup(host,name,label){let g=q('.header-control-group.'+name,host);if(!g){g=document.createElement('div');g.className='header-control-group '+name;g.setAttribute('role','group');g.setAttribute('aria-label',label);g.innerHTML='<span class="header-control-heading">'+label+'</span>';host.append(g)}return g}
-function labelFor(k,el){if(k==='admin')return /\bon\b/i.test(text(el))?'Admin mode: On':'Admin mode: Off';if(k==='theme'){const r=document.documentElement;return 'Theme: '+(r.classList.contains('dark')?'Quantum Dark':r.classList.contains('blue-theme')?'Cyber Ocean':'Quantum Light')};if(k==='visual')return 'Effects: '+(localStorage.getItem('visualMode')==='rich'?'Enhanced':'Lite');return controls[k][0]}
+function labelFor(k,el){if(k==='admin')return /\bon\b/i.test(text(el))?'Admin mode: On':'Admin mode: Off';if(k==='theme')return 'Theme: '+(document.documentElement.classList.contains('dark')?'Dark':'Light');if(k==='visual')return 'Effects: '+(localStorage.getItem('visualMode')==='rich'?'Enhanced':'Lite');return controls[k][0]}
 function format(el,k){const [_,icon]=controls[k];let i=q('i',el);if(!i){i=document.createElement('i');el.prepend(i)}i.className='fas '+icon;i.setAttribute('aria-hidden','true');let sp=q(':scope > span',el);if(!sp){sp=document.createElement('span');el.append(sp)}const label=labelFor(k,el);sp.textContent=label;el.setAttribute('aria-label',label);el.title=label;el.classList.add('header-action');el.classList.toggle('signout',k==='logout');el.classList.toggle('theme-toggle-btn',k==='theme');if(k!=='theme')el.classList.remove('theme-toggle-btn');el.removeAttribute('data-a11y-hidden-duplicate');el.removeAttribute('aria-hidden');el.tabIndex=0}
 function build(){const h=q('body > header,header'),host=h&&q('.header-controls',h);if(!host||h.dataset.correcting==='1')return;h.dataset.correcting='1';h.classList.add('corrected-header');if(h.firstElementChild!==host)h.firstElementChild.classList.add('header-brand');const status=makeGroup(host,'status','Status'),display=makeGroup(host,'display','Display'),actions=makeGroup(host,'actions','Quick actions');
  const seen=new Set();qa('button,a',host).forEach(el=>{const k=getKey(el);if(!k)return;if(seen.has(k)){el.remove();return}seen.add(k);format(el,k);(controls[k][2]==='display'?display:actions).append(el)});
@@ -7958,8 +7993,9 @@ function setReviewPeriod(){
 }
 function markPeriodManual(e){if(e.isTrusted)e.currentTarget.dataset.userSelected='true'}
 function syncThemeButton(){
- const html=document.documentElement;const theme=html.classList.contains('dark')?'Dark':html.classList.contains('blue-theme')?'Blue':'Light';
- qa('button[onclick*="cycleTheme"],#theme-toggle,button.theme-toggle-btn[data-theme]').forEach(btn=>{btn.dataset.theme=theme;const vis=String(btn.textContent||'').replace(/\s+/g,' ').trim();const label=q('[data-theme-label],.theme-label',btn);if(label)label.textContent=theme;btn.setAttribute('aria-label',vis||`Theme: ${theme}. Click to change.`);if(btn.tagName==='BUTTON')btn.setAttribute('aria-pressed',theme==='Dark'?'true':'false');else btn.removeAttribute('aria-pressed');});
+ if(typeof window.updateThemeControls==='function'){window.updateThemeControls();return;}
+ const isDark=document.documentElement.classList.contains('dark');const theme=isDark?'Dark':'Light';const next=isDark?'Light':'Dark';
+ qa('button[onclick*="cycleTheme"],#theme-toggle,button.theme-toggle-btn[data-theme]').forEach(btn=>{btn.dataset.theme=theme;const label=q('[data-theme-label],.theme-label,span',btn);if(label)label.textContent='Theme: '+theme;btn.setAttribute('aria-label',`Theme: ${theme}. Click to change to ${next}.`);btn.title=`Theme: ${theme}. Click to change to ${next}.`;if(btn.tagName==='BUTTON')btn.setAttribute('aria-pressed',theme==='Dark'?'true':'false');else btn.removeAttribute('aria-pressed');});
 }
 function prepareClonedKpiRow(row){
  const uid=`custom-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;row.dataset.kpiKind='custom';row.dataset.customKpi='true';row.classList.remove('v59-duplicate-row');row.hidden=false;row.removeAttribute('style');
@@ -9855,7 +9891,7 @@ document.addEventListener('click',e=>{if(e.target.closest('header'))setTimeout(c
 (function(){'use strict';
  function duplicateIds(){const seen=new Set(),dupes=[];document.querySelectorAll('[id]').forEach(e=>seen.has(e.id)?dupes.push(e.id):seen.add(e.id));return [...new Set(dupes)];}
  function visibleColor(el){const s=getComputedStyle(el);return {color:s.color,background:s.backgroundColor,border:s.borderColor};}
- function audit(){const ids=['panel-1','panel-2','panel-3','history-modal','comparison-modal','page2-sbs-grid','unified-page3-kpi-editor','page3-avaya-report-v224','page3-login-report-v224','btn-next-panel1','btn-next-panel2','btn-submit-final'];const components=Object.fromEntries(ids.map(id=>[id,!!document.getElementById(id)]));const fields=[...document.querySelectorAll('#main-app input,#main-app select,#main-app textarea')].map(e=>({id:e.id||null,type:e.type||e.tagName.toLowerCase(),disabled:!!e.disabled,visible:!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length)}));const modals=[...document.querySelectorAll('[role=dialog],#history-modal,#comparison-modal')].map(e=>({id:e.id,aria:e.getAttribute('aria-modal'),hidden:getComputedStyle(e).display==='none'}));const themes={};['','dark','blue-theme'].forEach(c=>{document.documentElement.classList.remove('dark','blue-theme');if(c)document.documentElement.classList.add(c);themes[c||'light']=visibleColor(document.body);});return {passed:Object.values(components).every(Boolean)&&duplicateIds().length===0,components,fields,modals,themes,duplicateIds:duplicateIds(),reportDateOnly:true,docxChunks:document.querySelectorAll('script.embedded-docx-chunk').length,docxBufferReady:window.__reviewDocxBlob instanceof Blob&&window.__reviewDocxBlob.size>0,controllers:{production:!!window.App,reviewLifecycle:!!window.ReviewLifecycleController,page3:!!window.__page3DataverseKpiV224,datasets:!!window.__dailyDataverseMetricsV2,docxExporter:typeof window.exportCompletedReviewDocx==='function',submitRunner:typeof window.runCompleteSubmitV113==='function',submitCore:typeof window.__legacyV439SubmitReview==='function'}};}
+ function audit(){const ids=['panel-1','panel-2','panel-3','history-modal','comparison-modal','page2-sbs-grid','unified-page3-kpi-editor','page3-avaya-report-v224','page3-login-report-v224','btn-next-panel1','btn-next-panel2','btn-submit-final'];const components=Object.fromEntries(ids.map(id=>[id,!!document.getElementById(id)]));const fields=[...document.querySelectorAll('#main-app input,#main-app select,#main-app textarea')].map(e=>({id:e.id||null,type:e.type||e.tagName.toLowerCase(),disabled:!!e.disabled,visible:!!(e.offsetWidth||e.offsetHeight||e.getClientRects().length)}));const modals=[...document.querySelectorAll('[role=dialog],#history-modal,#comparison-modal')].map(e=>({id:e.id,aria:e.getAttribute('aria-modal'),hidden:getComputedStyle(e).display==='none'}));const themes={};['','dark'].forEach(c=>{document.documentElement.classList.remove('dark','blue-theme');if(c)document.documentElement.classList.add(c);themes[c||'light']=visibleColor(document.body);});return {passed:Object.values(components).every(Boolean)&&duplicateIds().length===0,components,fields,modals,themes,duplicateIds:duplicateIds(),reportDateOnly:true,docxChunks:document.querySelectorAll('script.embedded-docx-chunk').length,docxBufferReady:window.__reviewDocxBlob instanceof Blob&&window.__reviewDocxBlob.size>0,controllers:{production:!!window.App,reviewLifecycle:!!window.ReviewLifecycleController,page3:!!window.__page3DataverseKpiV224,datasets:!!window.__dailyDataverseMetricsV2,docxExporter:typeof window.exportCompletedReviewDocx==='function',submitRunner:typeof window.runCompleteSubmitV113==='function',submitCore:typeof window.__legacyV439SubmitReview==='function'}};}
  window.AppHealthController=Object.freeze({audit});window.runFullRegressionAuditV300=audit;
 })();
 
@@ -10508,23 +10544,9 @@ window.openReviewSideBySideV52447=open;window.closeReviewSideBySideV52447=close;
   };
 
   function ensureExternalClose(shell) {
-    if (!shell) return null;
-    let button = shell.querySelector(':scope > .workspace-viewer-close-v52468');
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'workspace-viewer-close-v52468';
-      button.setAttribute('aria-label', 'Close side-by-side review');
-      button.setAttribute('title', 'Close side-by-side review');
-      button.innerHTML = '<i class="fas fa-times" aria-hidden="true"></i>';
-      button.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeViewer('external-workspace-close');
-      });
-      shell.appendChild(button);
-    }
-    return button;
+    // Use the close button inside the side-by-side panel header. Remove any old floating button.
+    if (shell) shell.querySelectorAll(':scope > .workspace-viewer-close-v52468').forEach(button => button.remove());
+    return null;
   }
 
   function matchHeight(shell) {
@@ -11010,17 +11032,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   let invalidRatingInput = null;
 
   function kpiProblem(raw) {
-    const value = String(raw == null ? '' : raw).trim();
-    if (!value || /^[—–-]$/.test(value) || /^n\/?a$/i.test(value)) return '';
-    if (/^-/.test(value)) return 'Enter zero or more. Negative values are not allowed.';
-    if (/[<>]/.test(value)) return 'Use numbers or standard values only.';
-    if (/^\d{1,4}(?::\d{1,2}){1,2}$/.test(value)) return '';
-    if (/^\d{1,3}\s*\/\s*\d{1,3}\s*\/\s*\d{1,3}:\d{2}(?::\d{2})?$/.test(value)) return '';
-    const numeric = value.replace(/[$,%\s]/g, '');
-    if (!/^\d+(?:\.\d+)?$/.test(numeric)) return 'Enter a number, a time such as 1:42, a percentage such as 95%, or N/A.';
-    const n = Number(numeric);
-    if (!Number.isFinite(n)) return 'Enter a smaller value.';
-    if (n > 1000000000) return 'Enter a value no larger than 1,000,000,000.';
+    // KPI value fields accept any text, including departments' custom values with / and other symbols.
     return '';
   }
   window.__prKpiProblemV530 = kpiProblem;
@@ -11686,7 +11698,8 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
       }).join('');
     }
-    return '<div class="prd-period-card"><div class="prd-table-scroll" role="region" aria-label="Performance scorecard table" tabindex="0"><table class="prd-kpi-table"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
+    var tableWidth = Math.max(1080, Math.round(11 + rows.length * 96));
+    return '<div class="prd-period-card"><div class="prd-table-scroll" role="region" aria-label="Performance scorecard table" tabindex="0"><table class="prd-kpi-table" style="min-width:' + tableWidth + 'px"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
       '<tr><th scope="row" class="prd-kpi-period"><span>Last month</span><strong>' + esc(lastMonth) + '</strong></th>' + cellsFor('previous') + '</tr>' +
       '<tr><th scope="row" class="prd-kpi-period"><span>This month</span><strong>' + esc(period) + '</strong></th>' + cellsFor('current') + '</tr>' +
       '</tbody></table></div></div>';
@@ -12046,7 +12059,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var weights = rows.map(function (item) {
       var label = upper(item.label);
       var longest = label.split(/\s+/).reduce(function (max, word) { return Math.max(max, word.length); }, 0);
-      return Math.max(longest + 3, label.length * 0.55, 6);
+      return Math.max(longest * 1.2 + 4, label.length * 0.45, 6);
     });
     var sum = weights.reduce(function (a, b) { return a + b; }, 0);
     var widths = weights.map(function (w) { return Math.round(total * w / sum); });
@@ -12062,21 +12075,21 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var labelW = Math.round(width * 0.12);
     var kpiW = scorecardColumnWidths(width - labelW, rows);
     var widths = [labelW].concat(kpiW);
-    var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 15, color: C.white })], { line: 230 })], {
-      width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-      margins: { top: 10, bottom: 10, left: 70, right: 70 }
+    var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 17, color: C.white })], { line: 210, align: 'center' })], {
+      width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
+      margins: { top: 50, bottom: 50, left: 20, right: 20 }
     })];
     rows.forEach(function (item, i) {
-      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 13, color: C.white })], { line: 220 })], {
-        width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'bottom',
-        margins: { top: 10, bottom: 10, left: 45, right: 45 }
+      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 17, color: C.white })], { line: 200, align: 'center' })], {
+        width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
+        margins: { top: 50, bottom: 50, left: 0, right: 0 }
       }));
     });
     function periodRow(title, label, which) {
       var cells = [cell(x, [
-        p(x, [t(x, upper(title), { bold: true, size: 13, color: C.periodLabel, spacing: 10 })], { after: 8 }),
-        p(x, [t(x, label, { bold: true, size: 18, color: C.navy, font: 'Georgia' })])
-      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 70, right: 70 } })];
+        p(x, [t(x, upper(title), { bold: true, size: 14, color: C.periodLabel, spacing: 10 })], { after: 3, align: 'center' }),
+        p(x, [t(x, label, { bold: true, size: 19, color: C.navy, font: 'Georgia' })], { align: 'center' })
+      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'center', margins: { top: 40, bottom: 40, left: 30, right: 30 } })];
       rows.forEach(function (item, i) {
         var value = which === 'previous' ? item.previous : item.current;
         var rating = which === 'previous' ? item.previousRating : item.currentRating;
@@ -12084,9 +12097,9 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
         var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
         cells.push(cell(x, [
-          p(x, [t(x, dash(value), { bold: true, size: 19, color: C.metric })], { after: 8 }),
-          p(x, [t(x, arrow, { bold: true, size: 15, color: arrowColor }), t(x, ' ', { size: 12 }), ratingRun(x, rating, 18)], { line: 200 })
-        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 55, right: 55 } }));
+          p(x, [t(x, dash(value), { bold: true, size: 20, color: C.metric })], { after: 3, align: 'center' }),
+          p(x, [t(x, arrow, { bold: true, size: 26, color: arrowColor }), t(x, '  ', { size: 16 }), ratingRun(x, rating, 19)], { line: 230, align: 'center' })
+        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'center', margins: { top: 45, bottom: 45, left: 20, right: 20 } }));
       });
       return row(x, cells);
     }

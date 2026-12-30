@@ -825,7 +825,7 @@ function renderDraftList() {
   const drafts = Object.values(readStore().drafts).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   modal.querySelector('#drafts-retention-v525').textContent = monthEndLabel();
   if (!drafts.length) {
-    list.innerHTML = '<div class="review-draft-empty-v525">No saved reviews yet. Use <strong>Save review</strong> in the top bar, or keep working — the portal saves your progress automatically.</div>';
+    list.innerHTML = '<div class="review-draft-empty-v525">No saved reviews yet. Use <strong>Save Review to Continue</strong> in the top bar, or keep working — the portal saves your progress automatically.</div>';
     return;
   }
   list.innerHTML = drafts.map(draft => {
@@ -1105,7 +1105,7 @@ function ensureHeaderButtons() {
   save.type = 'button';
   save.id = 'btn-save-draft-v525';
   save.className = 'header-action flat-header-action';
-  save.innerHTML = '<i class="fas fa-floppy-disk"></i><span class="top-control-label">Save review</span>';
+  save.innerHTML = '<i class="fas fa-floppy-disk"></i><span class="top-control-label">Save Review to Continue</span>';
   save.title = 'Save this review in the browser so you can pick it up again this month.';
   save.addEventListener('click', () => saveDraft(false));
   const list = document.createElement('button');
