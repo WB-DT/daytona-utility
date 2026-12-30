@@ -1067,6 +1067,23 @@ try {
     const liveHub = await page.evaluate(() => ({ firstFrom: document.querySelector('#team-hub-notes .team-hub-note .team-hub-note-from')?.textContent || '', focus: document.activeElement?.id || '', xss: window.__hubXss, apiXss: window.__hubApiXss }));
     check('team hub updates live on the shared poll and keeps composer focus', liveHub.firstFrom === 'Runner' && liveHub.focus === 'team-hub-text' && liveHub.xss === undefined && liveHub.apiXss === undefined, JSON.stringify(liveHub));
 
+    const linkPost = await getJson(`${base}/api/team-hub`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'note', from: 'Link Check', role: 'QA', text: 'Report: https://example.com/report. Also (https://example.com/path), and javascript:alert(1) and data:text/html,bad.', session: 'chat-links' }) });
+    const linkId = linkPost.body.entry?.id || '';
+    await page.waitForFunction(id => Boolean(document.querySelector(`#team-hub-notes .team-hub-note[data-note-id="${id}"] .team-hub-note-link`)), linkId, { timeout: 8000 });
+    const linkView = await page.evaluate(id => {
+      const note = document.querySelector(`#team-hub-notes .team-hub-note[data-note-id="${id}"]`);
+      const text = note?.querySelector('.team-hub-note-text');
+      const links = [...(note?.querySelectorAll('.team-hub-note-link') || [])].map(link => ({
+        href: link.getAttribute('href') || '',
+        text: link.textContent || '',
+        target: link.getAttribute('target') || '',
+        rel: link.getAttribute('rel') || '',
+        next: link.nextSibling?.nodeType === Node.TEXT_NODE ? link.nextSibling.nodeValue || '' : ''
+      }));
+      return { text: text?.textContent || '', links, details: Boolean(note?.querySelector('.team-hub-note-more')) };
+    }, linkId);
+    check('Team Hub notes render safe http(s) links and drop trailing punctuation', linkPost.status === 201 && Boolean(linkId) && linkView.links.length === 2 && linkView.links.every(link => /^https?:\/\//.test(link.href) && link.target === '_blank' && link.rel === 'noopener noreferrer') && linkView.links[0].href === 'https://example.com/report' && linkView.links[0].text === 'https://example.com/report' && linkView.links[0].next.startsWith('.') && linkView.links[1].href === 'https://example.com/path' && linkView.links[1].text === 'https://example.com/path' && linkView.links[1].next.startsWith('),') && linkView.text.includes('javascript:alert(1)') && linkView.text.includes('data:text/html,bad') && !linkView.links.some(link => /javascript:|data:/i.test(link.href)) && linkView.details === false, JSON.stringify({ status: linkPost.status, linkView }));
+
     await page.locator('#team-hub-text').fill('');
     await page.locator('#team-hub-post').click();
     const validation = await page.evaluate(() => ({ errorHidden: document.getElementById('team-hub-error')?.hidden, error: document.getElementById('team-hub-error')?.textContent || '', focus: document.activeElement?.id || '' }));
