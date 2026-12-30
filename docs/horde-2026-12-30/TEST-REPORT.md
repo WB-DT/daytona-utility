@@ -85,6 +85,8 @@ All four Medium findings are fixed in the portal:
 - **PW-01** — after a reload the only saved draft resumes automatically (toast "Resumed …"); with more than one draft the Saved reviews dialog opens.
 - **AY-01** — `#main-app` is now a native `<main>` element (with `role="main"`).
 
-Validation: `npx playwright test tests/performance-review-portal.spec.js` — **15 passed (1.4m)**, including new tests for the main landmark, automatic draft resume and phone Tools / Start Over.
+Validation: `npx playwright test tests/performance-review-portal.spec.js` — **15 passed (1.3m)**, including new tests for the main landmark, automatic draft resume and phone Tools / Start Over.
 
-The seven Low findings remain open.
+**MB-03 (Low)** is also fixed: the phone Saved reviews dialog now gives **Start next month** a 44 px minimum height, and the mobile Playwright test checks the button heights at 390 and 320 px.
+
+The other six Low findings remain open.

@@ -733,6 +733,35 @@ test.describe("Performance Review Portal", () => {
     expect(close.width).toBeGreaterThanOrEqual(44);
     expect(close.height).toBeGreaterThanOrEqual(44);
     expect(close.inViewport).toBe(true);
+
+    // Saved reviews dialog buttons keep 44 px touch targets at 390 and 320.
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(200);
+      await clickControl(page, "#btn-nav-drafts-v525");
+      await expect.poll(() => page.evaluate(() => {
+        const modal = document.getElementById("drafts-modal-v525");
+        return Boolean(modal && modal.classList.contains("open") && modal.getClientRects().length);
+      }), { timeout: 5000 }).toBe(true);
+      const buttons = await page.evaluate(() => {
+        const measure = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          return { width: Math.round(rect.width), height: Math.round(rect.height) };
+        };
+        return { close: measure("#drafts-close-v525"), startNext: measure("#drafts-start-next-v525") };
+      });
+      expect(buttons.close, `${width}px close button`).not.toBeNull();
+      expect(buttons.startNext, `${width}px Start next month button`).not.toBeNull();
+      expect(buttons.close.height, `${width}px close button height`).toBeGreaterThanOrEqual(44);
+      expect(buttons.startNext.height, `${width}px Start next month height`).toBeGreaterThanOrEqual(44);
+      await clickControl(page, "#drafts-close-v525");
+      await expect.poll(() => page.evaluate(() => {
+        const modal = document.getElementById("drafts-modal-v525");
+        return !modal || !modal.classList.contains("open") || !modal.getClientRects().length;
+      }), { timeout: 5000 }).toBe(true);
+    }
     expect(errors).toEqual([]);
   });
 
