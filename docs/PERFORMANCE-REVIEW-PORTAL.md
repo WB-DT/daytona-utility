@@ -1,0 +1,146 @@
+# Performance Review Portal — app documentation
+
+The Performance Review Portal is a single-page web app for managers. A manager uses it to prepare an employee's performance review for a month, quarter or year. The app compares the prior review with the current month, records ratings, builds the final review document and exports it as a Word file (`.docx`) or a printout.
+
+## Entry points
+
+| Path | Purpose |
+| --- | --- |
+| `PerformanceReviewPortal.html` (repo root) | Portal app, served at the live GitHub Pages site: `https://wb-dt.github.io/daytona-utility/PerformanceReviewPortal.html` |
+| `index.html` (repo root) | Identical copy of the portal app |
+| `release/daytona-utility-main/` | Release copy of the portal app and its support files |
+| `release/packages/PerformanceReviewPortal/` | Packaged release copy (includes demo review files) |
+
+Current labels in the files:
+
+- Build: `v525.42-completed-review-id` (`<html data-build>`).
+- Core script query: `performance-review-core.v524.js?v=525.46`.
+
+## Sign-in and data
+
+- Sign-in uses Microsoft (MSAL). The portal checks the manager's Dataverse access before it opens the workspace. The session is reused until the user signs out.
+- The signed-out screen has one action: **Sign In and Verify Report Access**.
+- The portal reads employees, prior reviews, archive items and completed reviews from Dataverse. When signed out, it keeps the working review in this browser only.
+- No review is written to Dataverse until the user completes and submits a review.
+- The **Power BI Metrics** link in the Tools menu opens the manager metrics page.
+
+## Workflow
+
+The portal has three steps. The step title and the stepper stay at the top of the page.
+
+### Step 1 — Review Setup
+
+1. Choose the **Review Type**: End of Month (EOM), End of Quarter (EOQ) or Annual Review.
+2. Set the **Date of Review** and the **Review Period (Month / Year)**.
+3. Pick the **Employee Full Name**. The app fills the employee profile (ID, job title, manager, supervisor, department, reviewer, hire date, tenure, last review).
+4. Optional: select a historical review to copy prior data from.
+5. Select **Continue to Review Content**.
+
+Required fields are marked with `*`. **Continue** checks the form, lists every missing item in a summary, and moves focus to the first field that needs a value. A future hire date shows a message in the Tenure field.
+
+Header actions at this step:
+
+- **Start Over** — clears the current review and starts a blank one (asks for confirmation).
+- **Save review** — saves the current review in this browser.
+- **Saved reviews** — opens the local drafts list.
+- **Completed reviews** — opens completed review files recorded in Dataverse (needs sign-in).
+
+### Step 2 — Review Content
+
+The Step 2 view changes with the review type. EOM and EOQ use the KPI comparison table; Annual Review shows the extended panel.
+
+Main parts of Step 2:
+
+- **Last Month vs Current Review** KPI table. Each row has an editable KPI name, last month value, last month rating, this month value, this month rating and a Remove button. The default rows are Optional KPI 1–3 plus the prior review's KPI rows (Outbound Calls, Average Talk Time, % Call Notes, Call Notes Invoices, Availability per Shift, Working Days / Hours, Auxiliary Accuracy, Average Break, Average Lunch, Average Personal).
+- **Toolbar**: View Document Side-by-Side, Skip to This Month values, Add KPI Manually, Use Monthly Totals / Showing Daily Averages, Reset KPI rows, Export KPI Diagnostic (downloads `kpi-diagnostic-YYYY-MM-DD.json`).
+- **Ratings**: **Monthly Performance Rating** (required) and **Attendance Rating** (optional). Values are Exceeds Expectations ▲ (EE), Meets Expectations ▶ (ME) and Below Expectations ▼ (BE).
+- **Value rules**: a KPI value accepts numbers, times such as `1:42`, percentages such as `95%`, and `N/A`. Text, negative numbers and very large numbers are rejected, the prior value is restored, and an error message explains the rule.
+- **Feedback fields**: Opportunities Last Month (parsed from the prior review when available), Opportunities This Month, Ongoing Opportunities, SMART Action Plan, Best Practices & Tips, EOM Employee Voice / Commitment.
+- **Back** returns to Step 1. **Continue** validates the required overall rating, then opens Step 3.
+
+Rating pill colors (preview and Word export):
+
+| Code | Meaning | Background | Text |
+| --- | --- | --- | --- |
+| EE | Exceeds expectations | `#176B3A` | `#E8F7EE` |
+| ME | Meets expectations | `#F2C96B` | `#4A3500` |
+| BE | Below expectations | `#A83232` | `#FFFFFF` |
+
+### Step 3 — Final review
+
+1. Review the **Final review document** preview. It contains the review summary, performance scorecard (KPI table with shaded rating pills), rating legend, overall and attendance rating pills, coaching sections and supporting reports (Avaya Phone Activity Report, Login / Logout Report).
+2. Optional actions: **Refresh Preview**, **Download Word Document** (`.docx`), **View Document Side-by-Side**, **Copy**, **Clear**.
+3. Complete the acknowledgement and sign-off, then **Complete & Submit Review**. Submission writes the review to Dataverse and needs a signed-in session.
+4. **Back to Review** returns to Step 2.
+
+The exported `.docx` uses the same rating pills as the preview. This includes the scorecard, the legend and the Overall/Attendance rating boxes.
+
+## Drafts and local data
+
+- **Save review** stores the current review in this browser for the current calendar month. A toast says the review is saved locally and tells the user to sign in to sync to Dataverse.
+- **Saved reviews** opens a dialog with a search box, a status filter (All / Draft / Submitted / Completed / Expired), and one row per draft with **Continue editing**, **Remove** and **Start next month**.
+- Drafts stay in the browser until the end of the month. Submitting a review clears its draft.
+- **Reset local data** in the Tools menu clears local browser data.
+- The status chip in the header shows whether changes are held in this browser session, saving, or saved.
+
+## Tools menu
+
+The floating **Tools** button (bottom right) opens a menu with:
+
+- Power BI Metrics
+- Reset local data
+- Form text size: A− / A+ / 100%
+- Review archive
+- Theme switch (for example "Theme: Quantum Light")
+- Sign out
+
+The menu closes on Escape, an outside click or the tools button. It also works with arrow keys.
+
+## Support files
+
+| File | Role |
+| --- | --- |
+| `performance-review-core.v524.js` | Main portal logic: workflow, KPI grid, ratings, drafts, DOCX export, print |
+| `performance-review-template.v524.js` | HTML templates for the review panels and review document |
+| `performance-review-components.v524.js` | Shared UI components |
+| `performance-review-v525.js` | Page 3 / v525 helpers |
+| `performance-review-portal.v524.css` (if present in the release copy) | Shared stylesheet |
+| `demo-review-october-2026.json`, `demo-review-october-2026-review.html`, `demo-review-october-2026-review-final.docx` | Sample review used for demos |
+
+The core file is identical in the repo root, `release/daytona-utility-main/` and `release/packages/PerformanceReviewPortal/`. Keep all three copies in sync when you change it.
+
+## Run locally
+
+From the repo root:
+
+```text
+node release/daytona-utility-main/tests/server.mjs 4414
+```
+
+Open `http://127.0.0.1:4414/PerformanceReviewPortal.html` (or `/index.html`).
+
+To open the local shelf with all apps:
+
+```text
+node tools/local_apps_server.mjs
+```
+
+Then open `http://127.0.0.1:4440/`.
+
+## Automated checks
+
+The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Microsoft sign-in and PDF parsing, so it never signs in or writes live data. It covers validation, review types, ratings, KPI grid editing, drafts, tools menu, light theme contrast, mobile layout, print/DOCX export and the DOCX rating pill match.
+
+```text
+npx playwright test tests/performance-review-portal.spec.js
+```
+
+Last run (2026-12-30): 12 passed.
+
+The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
+
+## Known limits and test reports
+
+- The automated suite cannot sign in, parse a real PDF or write to Dataverse. Those paths need the signed-in checklist.
+- The latest end-user test pass (five personas, read-only, local build) is in `docs/horde-2026-12-30/TEST-REPORT.md`.
+- Release notes are in `docs/RELEASE.md`.

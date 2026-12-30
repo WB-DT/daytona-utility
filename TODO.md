@@ -88,3 +88,9 @@
 - [x] Bump the core JS script query to `?v=525.45` in the 3 live HTML copies.
 - [x] Remove the 3 demo-review tests from `tests/performance-review-portal.spec.js`; all 11 remaining portal tests pass.
 - [x] DOCX pill shading: verified with ratings set in the export test; word/document.xml contains `<w:shd w:fill="176B3A" w:color="auto" w:val="clear"/>` (EE), `F2C96B` (ME) and `A83232` (BE). Embedded docx 8.5.0 does preserve TextRun shading; the earlier gap was a test-data issue (no KPI ratings set).
+
+## Performance Review Portal docs and end-user test pass (2026-12-30)
+- [x] Ran `npx playwright test tests/performance-review-portal.spec.js`: 12 passed (1.0m).
+- [x] Created app documentation `docs/PERFORMANCE-REVIEW-PORTAL.md` (purpose, entry points, sign-in, three-step workflow, ratings, drafts, tools, support files, local run, tests).
+- [x] Ran the five app-horde persona passes (newbie, power, chaos, a11y, mobile) read-only on the local build; reports and merged findings in `docs/horde-2026-12-30/` (`TEST-REPORT.md` plus five persona reports).
+- [x] Findings: 11 total - 0 Blocker, 0 High, 4 Medium (PW-01 draft resume after reload, AY-01 no main landmark, MB-01 Tools button overlap on phone, MB-02 Start Over hidden on phone), 7 Low. No app code changed.

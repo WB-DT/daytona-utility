@@ -1,0 +1,45 @@
+# Chaos report — Performance Review Portal (persona: app-horde-chaos)
+
+- Target: `http://127.0.0.1:4414/PerformanceReviewPortal.html`
+- Build: `v525.42-completed-review-id` · core `?v=525.46`
+- Date: 2026-12-30
+- Data: built-in sample employees and demo prior review; Microsoft sign-in and PDF parsing stubbed. Read-only pass.
+
+## Findings
+
+| ID | Type | Severity | Area | Steps | Expected | Actual | Evidence |
+|---|---|---|---|---|---|---|---|
+| CH-01 | UI | Low | Invalid KPI feedback | 1. Open Step 2. 2. In the Outbound Calls "This Month" field type `abc`, then `-5`, then `9999999999999999999`, then `<img src=x onerror=window.__xss=1>` quickly. 3. Look at the page. | Each error is shown next to the edited field, or only one message is visible. | Each bad value is rejected and the old value restored, but the error toasts stack in the top centre of the page (four at once in this run) and cover the toolbar and table header until they fade. | `_screenshots/portal-horde-2026-12-30/chaos-kpi-long-name.png`; audit tag `CHAOS_KPI_VALUES` |
+
+## Inputs tried and results
+
+| Input | Where | Result |
+|---|---|---|
+| `abc` | KPI This Month value | Rejected, value restored, `aria-invalid=true`, toast explains number/time/percentage/N/A rule |
+| `-5` | KPI This Month value | Rejected, value restored, toast `Enter zero or more. Negative values are not allowed.` |
+| `9999999999999999999` | KPI This Month value | Rejected, value restored, toast gives the maximum |
+| `12.5` | KPI This Month value | Accepted |
+| blank | KPI This Month value | Accepted |
+| `<img src=x onerror=window.__xss=1>` | KPI This Month value | Rejected; no HTML inserted; `window.__xss` undefined |
+| 500 × `K` | KPI name (typed cap 120) | Capped at 120 chars by `maxlength`; the table shows an ellipsis and keeps the full value in the input |
+| 500 × `A` in Employee ID, Job Title, Manager, Department, Reviewer | Step 1 (script set `.value`) | `maxlength` attributes exist (40/120/120/80/120). Script assignment bypasses the attribute; normal typing is capped by the browser. No validation error appeared. |
+| `<b>bold</b> & "quoted" 😀` | Job Title | Stored and shown as text; no HTML rendered; no page error |
+| 3 quick clicks on Continue | Step 1 | Opens Step 2 once; no duplicate panels or records |
+| Remove all 13 KPI rows | Step 2 | Table becomes empty with no empty-state message (logged as NB-02 in the fresh-eyes report); Reset KPI rows restores them |
+| Browser Back after Step 2 | Step 2 | Stays in the app on Step 2; no state lost |
+| `<w:document>` error check during above | Whole run | 0 page errors |
+
+## Not tested
+
+| Case | Reason |
+|---|---|
+| Offline / slow 3G | The app has no offline cache; reload while offline was not part of this read-only pass |
+| Double submit of the final review | Complete & Submit Review would write to Dataverse; not clicked |
+| Two tabs on the same review | Not run in this pass |
+| Session timeout followed by click | Needs a real Microsoft session |
+
+## Top 3 robustness fixes
+
+1. Show validation errors inline at the field instead of stacking toasts (CH-01).
+2. Add an empty-table message with the two recovery actions (NB-02).
+3. Keep validation on the server/Dataverse boundary tested in the signed-in checklist; none of the write paths could be tried here.
