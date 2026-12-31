@@ -126,6 +126,7 @@ const [download] = await Promise.all([page.waitForEvent('download'), page.locato
 const csvText = readFileSync(await download.path(), 'utf8');
 const csvLines = csvText.trim().split(/\r?\n/);
 check('CSV export downloads team-only reviews with header', /^team-review-history-\d{4}-\d{2}-\d{2}\.csv$/.test(download.suggestedFilename()) && csvLines[0].startsWith('Employee,Review Date,Review Type') && csvLines.length === totalTeamReviews + 1 && !csvText.includes(OTHER_TEAM_NAME));
+check('CSV export includes portal attendance and KPI result columns', csvLines[0].endsWith(',Attendance Rating,KPI Results,Exceeds,Meets,Below') && / \((EE|ME|BE)\)/.test(csvText) && /Exceeds Expectations|Meets Expectations|Below Expectations/.test(csvText));
 
 // Demo scope switches.
 await page.locator('#demo-manager').selectOption('Clover Upton');
@@ -340,7 +341,7 @@ today.setHours(12, 0, 0, 0);
 function makeReview(name, index) {
   reviewSeq += 1;
   const isBlake = name === 'Blake Hollis' && index === 0;
-  return {
+  const row = {
     cr714_employeeperformancereviewid: guid('22222222', reviewSeq), cr714_employeename: name,
     cr714_employeeid: empNumberByName.get(name) || 'E199',
     cr714_reviewdate: `${addDaysISO(index === 0 ? -24 : -88)}T00:00:00Z`, [`cr714_reviewdate${FV}`]: '1/1/1999',
@@ -349,9 +350,15 @@ function makeReview(name, index) {
     cr714_reviewperiodstart: `${addDaysISO(index === 0 ? -54 : -179)}T00:00:00Z`, [`cr714_reviewperiodstart${FV}`]: '1/1/1999',
     cr714_overallrating: index === 0 ? 'exceeds' : 'meets',
     [`cr714_overallrating${FV}`]: index === 0 ? 'Exceeds Expectations' : 'Meets Expectations',
+    cr714_attendancerating: index === 0 ? 'exceeds' : 'meets',
     cr714_reviewercomments: isBlake ? '<img src=x onerror="window.__xss=1">Strong account follow-through this period.' : 'Consistent work and clear notes this period.',
     cr714_downloadedreviewcopy_name: `Review_${name.replace(/\s+/g, '_')}_${index === 0 ? 'EOM' : 'EOQ'}.docx`
   };
+  const kpiNames = ['Outbound Calls', 'Average Talk Time', '% Call Time Notes', 'Call Notes Invoices', 'Availability per Shift', 'Working Days / Hours', 'Auxiliary Accuracy', 'Average Break'];
+  kpiNames.forEach((kpiName, k) => {
+    row[`cr714_kpi${k + 1}`] = JSON.stringify({ name: kpiName, value: String(100 + k + index), rating: ['EE', 'ME', '', 'BE'][(k + index) % 4], previous: String(90 + k + index) });
+  });
+  return row;
 }
 teamDefs.forEach((def, teamIndex) => { reviewRows.push(makeReview(def.name, 0)); reviewRows.push(makeReview(def.name, 1)); });
 const otherReview = { ...makeReview('Casey Ormond', 0), cr714_employeeperformancereviewid: guid('22222222', 901), cr714_employeeid: 'E199' };
@@ -696,6 +703,97 @@ check('empty team activity has its own empty state and zero counters', (await em
 check('empty team live view has no page errors', emptyErrors.length === 0, JSON.stringify(emptyErrors));
 await emptyPage.close();
 await emptyContext.close();
+
+// EmployeeInformation team and department dropdowns plus portal KPI scorecard (demo).
+const teamDemoContext = await browser.newContext({ viewport: { width: 1360, height: 960 } });
+const teamDemo = await teamDemoContext.newPage();
+const teamDemoErrors = [];
+teamDemo.on('pageerror', error => teamDemoErrors.push(error.message));
+await teamDemo.goto(APP_URL, { waitUntil: 'load' });
+await teamDemo.waitForSelector('#review-timeline [data-review-id]');
+const ownerOptions = await teamDemo.locator('#team-owner-filter option').count();
+check('demo team owner dropdown lists EmployeeInformation team leads', ownerOptions >= 50 && (await teamDemo.locator('#team-owner-filter').innerText()).includes('Indigo Kelp · SR Manager (23)'));
+await teamDemo.locator('#team-owner-filter').selectOption('Indigo Kelp');
+await teamDemo.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '23');
+await teamDemo.locator('#team-dept-filter').selectOption('SR Management');
+await teamDemo.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '1');
+check('demo department dropdown filters the selected team members', (await teamDemo.locator('#member-list [data-member]').evaluateAll(nodes => nodes.map(node => node.dataset.member).filter(Boolean))).join(',') === 'Indigo Kelp');
+await teamDemo.locator('#team-owner-filter').selectOption('Harper Drift');
+await teamDemo.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '7');
+check('demo team owner change resets department filter and switches team', await teamDemo.locator('#team-dept-filter').inputValue() === '' && (await teamDemo.locator('#manager-name').textContent()) === 'Harper Drift' && /Manager/.test(await teamDemo.locator('#manager-role').textContent() || ''));
+await teamDemo.locator('#team-owner-filter').selectOption('Devon Ingram');
+await teamDemo.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '8');
+await teamDemo.locator('#review-timeline [data-review-open]').first().click();
+await teamDemo.waitForFunction(() => document.getElementById('review-dialog')?.open === true);
+const demoScorecard = await teamDemo.evaluate(() => {
+  const dlg = document.getElementById('review-dialog-body');
+  const periods = [...dlg.querySelectorAll('.pr-kpi-table .pr-kpi-period')];
+  return {
+    table: Boolean(dlg.querySelector('.pr-kpi-table')),
+    periods: periods.map(el => ({ text: el.textContent.trim(), color: getComputedStyle(el).color, span: el.colSpan })),
+    heads: [...dlg.querySelectorAll('.pr-kpi-table .pr-kpi-head-row')].map(tr => tr.querySelectorAll('th').length),
+    codes: [...dlg.querySelectorAll('.pr-kpi-table [data-kpi-code]')].map(el => el.dataset.kpiCode),
+    counts: [...dlg.querySelectorAll('[data-kpi-count]')].map(el => Number(el.textContent.trim())),
+    attendance: Boolean(dlg.querySelector('[data-field="attendance-rating"] .pr-pill'))
+  };
+});
+check('demo review dialog shows the portal-style KPI scorecard, summary and attendance', demoScorecard.table && demoScorecard.periods.length === 2 && demoScorecard.periods.every(p => p.color === 'rgb(156, 0, 6)' && p.span === 8 && /^(Last|This) month - [A-Z][a-z]+ \d{4}$/.test(p.text)) && demoScorecard.heads.length === 2 && demoScorecard.heads.every(n => n === 8) && new Set(demoScorecard.codes).size === 3 && demoScorecard.counts.length === 3 && demoScorecard.attendance);
+await teamDemo.keyboard.press('Escape');
+check('team dropdown demo flow has no page errors', teamDemoErrors.length === 0, JSON.stringify(teamDemoErrors));
+await teamDemo.close();
+await teamDemoContext.close();
+
+// EmployeeInformation team dropdowns and portal KPI scorecard (live stub).
+const teamLiveContext = await browser.newContext({ viewport: { width: 1360, height: 960 } });
+const teamLive = await teamLiveContext.newPage();
+const teamLiveErrors = [];
+const teamLiveReviewFilters = [];
+teamLive.on('pageerror', error => teamLiveErrors.push(error.message));
+teamLive.on('console', message => { if (message.type() === 'error') teamLiveErrors.push(message.text()); });
+await teamLive.route('https://org23279050.crm.dynamics.com/**', route => {
+  const url = new URL(route.request().url());
+  if (url.pathname.endsWith('/cr714_employeeinformation1s')) { route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: rosterRows }) }); return; }
+  if (url.pathname.endsWith('/cr714_employeeperformancereviews')) {
+    const filter = decodeURIComponent(url.searchParams.get('$filter') || '');
+    teamLiveReviewFilters.push(filter);
+    const requestedNames = [...filter.matchAll(/cr714_employeename eq '((?:[^']|'')*)'/g)].map(match => match[1].replace(/''/g, "'"));
+    const requestedIds = [...filter.matchAll(/cr714_employeeid eq '((?:[^']|'')*)'/g)].map(match => match[1].replace(/''/g, "'"));
+    const rows = reviewRows.filter(row => requestedNames.includes(row.cr714_employeename) || requestedIds.includes(row.cr714_employeeid)).concat([otherReview]);
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: rows }) });
+    return;
+  }
+  if (url.pathname.endsWith('/cr714_dt_act_fctbls')) { route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: actionRows }) }); return; }
+  route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'unexpected endpoint' }) });
+});
+await teamLive.goto(APP_URL, { waitUntil: 'load' });
+await teamLive.waitForSelector('#review-timeline [data-review-id]');
+await teamLive.evaluate(msalStub('Devon Ingram'));
+await teamLive.locator('#auth-button').click();
+await teamLive.waitForFunction(() => document.documentElement.dataset.mode === 'live' && document.getElementById('scope-team-count')?.textContent === '8', { timeout: 15000 });
+check('live mode shows EmployeeInformation team dropdowns and hides the demo persona picker', await teamLive.locator('#team-picker-wrap').isVisible() && await teamLive.locator('#demo-manager-wrap').evaluate(node => node.hidden) && (await teamLive.locator('#team-owner-filter option').allTextContents()).some(text => text.includes('Finley Wynn')));
+await teamLive.locator('#team-owner-filter').selectOption('Finley Wynn');
+await teamLive.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '1' && document.getElementById('manager-name')?.textContent === 'Finley Wynn', { timeout: 15000 });
+const finleyMembers = await teamLive.locator('#member-list [data-member]').evaluateAll(nodes => nodes.map(node => node.dataset.member).filter(Boolean));
+check('live team owner switch loads another team and its reviews', finleyMembers.join(',') === 'Casey Ormond' && (await teamLive.locator('#review-timeline').innerText()).includes('Casey Ormond') && teamLiveReviewFilters.some(filter => filter.includes('Casey Ormond')), JSON.stringify({ finleyMembers, timeline: (await teamLive.locator('#review-timeline').innerText()).slice(0, 200), filters: teamLiveReviewFilters.slice(-2) }));
+await teamLive.locator('#team-owner-filter').selectOption('');
+await teamLive.waitForFunction(() => document.getElementById('scope-team-count')?.textContent === '8' && document.getElementById('manager-name')?.textContent === 'Devon Ingram', { timeout: 15000 });
+await teamLive.locator('#review-timeline [data-review-open]').first().click();
+await teamLive.waitForFunction(() => document.getElementById('review-dialog')?.open === true);
+const liveScorecard = await teamLive.evaluate(() => {
+  const dlg = document.getElementById('review-dialog-body');
+  return {
+    table: Boolean(dlg.querySelector('.pr-kpi-table')),
+    periods: dlg.querySelectorAll('.pr-kpi-table .pr-kpi-period').length,
+    heads: [...dlg.querySelectorAll('.pr-kpi-table .pr-kpi-head-row')].map(tr => tr.querySelectorAll('th').length),
+    codes: [...dlg.querySelectorAll('.pr-kpi-table [data-kpi-code]')].map(el => el.dataset.kpiCode),
+    attendance: Boolean(dlg.querySelector('[data-field="attendance-rating"] .pr-pill')),
+    counts: [...dlg.querySelectorAll('[data-kpi-count]')].map(el => el.textContent.trim())
+  };
+});
+check('live review dialog shows KPI scorecard, rating codes, counts and attendance from Dataverse', liveScorecard.table && liveScorecard.periods === 2 && liveScorecard.heads.length === 2 && liveScorecard.heads.every(n => n === 8) && liveScorecard.codes.length === 6 && liveScorecard.attendance && liveScorecard.counts.length === 3);
+check('live team dropdown flow has no page errors', teamLiveErrors.length === 0, JSON.stringify(teamLiveErrors));
+await teamLive.close();
+await teamLiveContext.close();
 
 await browser.close();
 server.close();
