@@ -5999,19 +5999,187 @@ const EMAIL_SECTION_STYLE={
 };
 function normalizePersonName(v){return String(v||"").trim().toLowerCase().replace(/[^a-z0-9]/g,"");}
 function leadershipIndex(){const m=new Map(),add=(name,role)=>{const k=normalizePersonName(name);if(!k)return;const set=m.get(k)||new Set();set.add(role);m.set(k,set);};(S.employees||[]).forEach(e=>{add(e.supervisor,"Supervisor");if(e.srManager&&!/^\d+$/.test(String(e.srManager)))add(e.srManager,"SR Manager");const t=String(e.title||"").toLowerCase();if(/\bsr\.?\s*manager\b|\bsenior manager\b/.test(t))add(e.name,"SR Manager");else if(/\bmanager\b/.test(t))add(e.name,"Manager");else if(/\bsupervisor\b/.test(t))add(e.name,"Supervisor");});return m;}
-function emailLine(r){const e=emp(r.empId)||{name:r.empId},name=e.name||r.empId,bucket=scheduleEmailBucket(r);const timed=["Short Shift","Shift Trade","Extended Shift","Adjusted Shift","Night Manager"].includes(bucket);return {name,text:`${name}${timed?emailTimeDetail(r):""}`};}
-function displayTimeRange(r){let raw="";if(r.type==="Shift Trade"&&r.shiftTrade)raw=String(r.shiftTrade).trim();else if(r.partialShift){raw=String(r.partialShift).trim();if(r.date&&raw.includes('/')){const [y,m,d]=r.date.split("-");const matched=raw.split(',').find(seg=>seg.includes(`${m}/${d}/${y}`));if(matched)raw=matched.substring(matched.indexOf('-')+1).trim();}}else{const notes=[r.notes,r.wfNotes,r.mgrNotes].filter(Boolean).join(" ");const m=notes.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))\s*[–-]\s*(\d{1,2}:\d{2}\s*(?:AM|PM))/i);if(m)raw=`${m[1]} - ${m[2]}`;}if(!raw)return "";if(/^\s*\d+(?:\.\d+)?\s*h(?:r|rs|our|ours)?\s*$/i.test(raw))return "";return raw.replace(/\s+[–-]\s+/g," to ");}
-function emailTimeLabel(value){return String(value||"").trim().replace(/\s*(AM|PM)\b/gi,(_,ap)=>ap.toLowerCase());}
-  function emailTimeDetail(r){const raw=displayTimeRange(r);if(!raw)return "";const context=[r.notes,r.wfNotes,r.mgrNotes,r?.lunch||""].filter(Boolean).join(" ").toLowerCase();const oss=/\boss\b/.test(context)||String(r.shiftTrade||"").toLowerCase().includes("oss");const noLunch=/\bno\s+lunch\b|\bwithout\s+lunch\b|\bskip(?:ping)?\s+lunch\b/.test(context);if(scheduleEmailBucket(r)==="Short Shift"){const m=raw.match(/to\s+(.+)$/i);return m?` (Leaving @ ${emailTimeLabel(m[1])})`:` (${raw})`;}return ` (${raw}${noLunch?", no lunch":""}${oss?" - OSS":""})`;}
-function isFullDayPtoForEmail(r){
-  if(!r||r.type!=="PTO")return false;
-  const body=[r.rawRequestBody,r.notes,r.wfNotes,r.mgrNotes,r.partialShift].filter(Boolean).join(" ").toLowerCase();
-  const explicitlyPartial=/\b(half[ -]?day|partial shift|leave early|leaving early|left early|arrive late|arriving late|late arrival|morning only|afternoon only|am only|pm only)\b/.test(body);
-  const dayHours=Number(r.hours);
-  const parsedPartial=Number.isFinite(dayHours)&&dayHours>0&&dayHours<8;
-  return !explicitlyPartial&&!parsedPartial;
+function parseEmailTimeToken(token, isEnd = false, startMin = null) {
+  const m = String(token || "").trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  const ap = String(m[3] || "").toUpperCase();
+  if (min < 0 || min > 59 || h < 0 || h > 23) return null;
+  if (ap === "PM" && h < 12) h += 12;
+  else if (ap === "AM" && h === 12) h = 0;
+  else if (!ap) {
+    if (h >= 13) return h * 60 + min;
+    if (h === 0) return min;
+    if (!isEnd) {
+      if (h >= 1 && h <= 5) h += 12;
+    } else {
+      const candidate = h * 60 + min;
+      if (h === 12) return 720;
+      if (startMin !== null && candidate <= startMin) return candidate + 720;
+      return candidate;
+    }
+  }
+  return h * 60 + min;
 }
-function scheduleEmailBucket(r){if(r.type==="Night Shift Manager")return "Night Manager";if(r.type==="PTO"&&!isFullDayPtoForEmail(r))return "Short Shift";if(r.type!=="Schedule Adjustment")return r.type;const e=emp(r.empId)||{},text=[r.notes,r.wfNotes,r.mgrNotes,r.partialShift,r.shiftTrade,e.title].filter(Boolean).join(" ").toLowerCase();if(/night\s*shift.*manager|manager.*coverage|night.*coverage/.test(text))return "Night Manager";if(/extended\s*shift|extension|extended/.test(text))return "Extended Shift";return "Adjusted Shift";}
+function formatEmailMinutes(totalMinutes) {
+  const m = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(m / 60);
+  const min = m % 60;
+  const ap = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${String(min).padStart(2, "0")} ${ap}`;
+}
+function parseEmailTimeRange(value) {
+  const s = String(value || "").trim();
+  const m = s.match(/(\d{1,2}:\d{2})(?::\d{2})?\s*(AM|PM)?\s*[–-]\s*(\d{1,2}:\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+  if (!m) return null;
+  const startRaw = `${m[1]}${m[2] ? " " + m[2] : ""}`;
+  const startMin = parseEmailTimeToken(startRaw, false, null);
+  const endRaw = `${m[3]}${m[4] ? " " + m[4] : ""}`;
+  const endMin = parseEmailTimeToken(endRaw, true, startMin);
+  if (startMin === null || endMin === null) return null;
+  return {
+    startMin,
+    endMin,
+    startLabel: formatEmailMinutes(startMin),
+    endLabel: formatEmailMinutes(endMin)
+  };
+}
+function emailTimeLabel(value) {
+  const s = String(value || "").trim();
+  const single = parseEmailTimeToken(s, false, null);
+  if (single !== null && /^\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)$/i.test(s)) {
+    return formatEmailMinutes(single);
+  }
+  return s.replace(/\s*(AM|PM)\b/gi, (_, ap) => ` ${ap.toUpperCase()}`);
+}
+function rawEmailTimeText(r) {
+  if (r.type === "Shift Trade" && r.shiftTrade) return String(r.shiftTrade).trim();
+  if (r.partialShift) {
+    let raw = String(r.partialShift).trim();
+    if (r.date && raw.includes("/")) {
+      const [y, m, d] = r.date.split("-");
+      const matched = raw.split(",").find(seg => seg.includes(`${m}/${d}/${y}`));
+      if (matched) raw = matched.substring(matched.indexOf("-") + 1).trim();
+    }
+    return raw;
+  }
+  const notes = [r.notes, r.wfNotes, r.mgrNotes].filter(Boolean).join(" ");
+  const rangeMatch = notes.match(/(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)\s*[–-]\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)/i);
+  if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
+  return "";
+}
+function displayTimeRange(r) {
+  const raw = rawEmailTimeText(r);
+  if (!raw || /^\s*\d+(?:\.\d+)?\s*h(?:r|rs|our|ours)?\s*$/i.test(raw)) return "";
+  const parsed = parseEmailTimeRange(raw);
+  if (parsed) return `${parsed.startLabel}-${parsed.endLabel}`;
+  return raw.replace(/\s*[–-]\s*/g, "-");
+}
+function shortShiftEmailLabel(r, parsed) {
+  if (!parsed) return "";
+  if (canonicalRecordType(r) === "Tardy") return `In @ ${parsed.startLabel}`;
+
+  // Compare worked hours against employee's regular shift selection
+  const employee = emp(r.empId) || {};
+  const shiftRange = parseEmailTimeRange(employee.shift);
+  if (shiftRange) {
+    const startDiff = Math.abs(parsed.startMin - shiftRange.startMin);
+    const endDiff = Math.abs(parsed.endMin - shiftRange.endMin);
+    if (startDiff <= 15 && parsed.endMin < shiftRange.endMin - 15) {
+      return `Leaving @ ${parsed.endLabel}`;
+    }
+    if (endDiff <= 15 && parsed.startMin > shiftRange.startMin + 15) {
+      return `In @ ${parsed.startLabel}`;
+    }
+    if (startDiff > 15 && endDiff > 15) {
+      return `${parsed.startLabel}-${parsed.endLabel}`;
+    }
+  }
+
+  // Fallback when regular shift isn't listed on the employee record
+  if (parsed.startMin >= 10 * 60 + 30 && parsed.endMin >= 16 * 60) {
+    return `In @ ${parsed.startLabel}`;
+  }
+  if (parsed.startMin <= 9 * 60 && parsed.endMin < 16 * 60) {
+    return `Leaving @ ${parsed.endLabel}`;
+  }
+  return `${parsed.startLabel}-${parsed.endLabel}`;
+}
+function emailTimeDetail(r) {
+  const raw = rawEmailTimeText(r);
+  const parsed = raw ? parseEmailTimeRange(raw) : null;
+  const bucket = scheduleEmailBucket(r);
+  const context = [r.notes, r.wfNotes, r.mgrNotes, r?.lunch || ""].filter(Boolean).join(" ").toLowerCase();
+  const oss = /\boss\b/.test(context) || String(r.shiftTrade || "").toLowerCase().includes("oss");
+  const noLunch = /\bno\s+lunch\b|\bwithout\s+lunch\b|\bskip(?:ping)?\s+lunch\b/.test(context);
+
+  if (bucket === "Short Shift") {
+    if (parsed) return ` (${shortShiftEmailLabel(r, parsed)})`;
+    if (canonicalRecordType(r) === "Tardy") {
+      const text = [r.partialShift, r.notes, r.wfNotes].filter(Boolean).join(" ");
+      const single = text.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+      if (single) return ` (In @ ${emailTimeLabel(single[1])})`;
+    }
+    if (!raw || /^\s*\d+(?:\.\d+)?\s*h(?:r|rs|our|ours)?\s*$/i.test(raw)) return "";
+    return ` (${emailTimeLabel(raw)})`;
+  }
+
+  if (bucket === "Shift Trade") {
+    const label = parsed ? `${parsed.startLabel}-${parsed.endLabel}` : displayTimeRange(r);
+    if (!label) return "";
+    return ` (${label}${noLunch ? ", no lunch" : ""}${oss ? " - OSS" : ""})`;
+  }
+
+  const label = parsed ? `${parsed.startLabel} to ${parsed.endLabel}` : displayTimeRange(r);
+  if (!label) return "";
+  return ` (${label}${noLunch ? ", no lunch" : ""}${oss ? " - OSS" : ""})`;
+}
+function emailStatusSuffix(r) {
+  const t = canonicalRecordType(r);
+  if (t === "Unplanned") return " (Unplanned Time Off)";
+  if (t === "NCNS") return " (NCNS)";
+  if (t === "Jury Duty / Bereavement") {
+    const rawType = String(r.rawLeaveType || "").toLowerCase();
+    const rawNotes = String(r.notes || "").toLowerCase();
+    if (/\bbereave/.test(rawType) && !/\bjury/.test(rawType)) return " (Bereavement)";
+    if (/\bjury/.test(rawType) && !/\bbereave/.test(rawType)) return " (Jury Duty)";
+    if (/\bbereave/.test(rawNotes) && !/\bjury/.test(rawNotes)) return " (Bereavement)";
+    if (/\bjury/.test(rawNotes) && !/\bbereave/.test(rawNotes)) return " (Jury Duty)";
+    return " (Jury Duty / Bereavement)";
+  }
+  return "";
+}
+function emailLine(r) {
+  const e = emp(r.empId) || { name: r.empId }, name = e.name || r.empId;
+  const bucket = scheduleEmailBucket(r);
+  const timed = ["Short Shift", "Shift Trade", "Extended Shift", "Adjusted Shift", "Night Manager"].includes(bucket);
+  const detail = timed ? emailTimeDetail(r) : emailStatusSuffix(r);
+  return { name, text: `${name}${detail}` };
+}
+function isFullDayPtoForEmail(r) {
+  if (!r || !["PTO", "Planned"].includes(r.type)) return false;
+  const body = [r.rawRequestBody, r.notes, r.wfNotes, r.mgrNotes, r.partialShift].filter(Boolean).join(" ").toLowerCase();
+  const explicitlyPartial = /\b(half[ -]?day|partial shift|leave early|leaving early|left early|arrive late|arriving late|late arrival|morning only|afternoon only|am only|pm only)\b/.test(body);
+  const dayHours = Number(r.hours);
+  const parsedPartial = Number.isFinite(dayHours) && dayHours > 0 && dayHours < 8;
+  return !explicitlyPartial && !parsedPartial;
+}
+function scheduleEmailBucket(r) {
+  const t = r.type;
+  if (t === "Night Shift Manager") return "Night Manager";
+  if (t === "Unplanned" || t === "NCNS") return "Call Out";
+  if (t === "Tom Time" || t === "Jury Duty / Bereavement") return "PTO";
+  if (t === "Tardy") return "Short Shift";
+  if ((t === "PTO" || t === "Planned") && !isFullDayPtoForEmail(r)) return "Short Shift";
+  if (t === "Planned") return "PTO";
+  if (t !== "Schedule Adjustment") return t;
+  const e = emp(r.empId) || {}, text = [r.notes, r.wfNotes, r.mgrNotes, r.partialShift, r.shiftTrade, e.title].filter(Boolean).join(" ").toLowerCase();
+  if (/night\s*shift.*manager|manager.*coverage|night.*coverage/.test(text)) return "Night Manager";
+  if (/extended\s*shift|extension|extended/.test(text)) return "Extended Shift";
+  return "Adjusted Shift";
+}
 function attendanceEmailDate(){return validCalendarIso(UI.anchor)?UI.anchor:today();}
 function makeUpEmailItems(date){
   const grouped=new Map();
@@ -6185,8 +6353,8 @@ function premiumEmailHtml(body,subject,opts={}){
   const quote=includeQuote?`<div style="margin-top:16px;padding:14px 16px;border-radius:10px;background:#eff6ff;border:1px solid #c7d2fe;color:#1e3a8a;font-size:13px;font-weight:700">“${esc(dailyQuote())}”</div>`:"";
   if(layout==="concise"){
     const interactive=opts.interactive===true;
-    const rows=model.sections.map((section,sectionIndex)=>{const cfg=EMAIL_SECTION_STYLE[section.key]||{accent:colors.accent,label:section.heading},items=section.items.length?section.items:["N/A"];return `<tr class="email-preview-drop-section" data-email-section-index="${sectionIndex}"><td style="width:29%;padding:9px 11px;border-bottom:1px solid #e2e8f0;border-left:4px solid ${cfg.accent};font-size:12px;font-weight:800;color:#172033;background:#f8fafc">${esc(cfg.label)}</td><td class="email-preview-drop-zone" style="padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:12px;line-height:1.55;color:#172033;background:#fff">${items.map((x,itemIndex)=>x==="N/A"?`<span class="email-preview-empty" style="color:#64748b;font-style:italic">No entries reported</span>`:x===EMAIL_BLANK_LINE?`<span class="email-preview-blank-line" aria-hidden="true" style="display:block;height:1.55em"></span>`:`<span class="${interactive?"email-preview-drag-person":""}" ${interactive?'draggable="true"':''} data-email-item-index="${itemIndex}">${esc(x)}${leaderTag(x)}</span>`).join("<br>")}</td></tr>`;}).join("");
-    return `<div style="max-width:760px;margin:0 auto;background:#fff;font-family:Segoe UI,Arial,sans-serif;color:#172033;border:1px solid #dbe3ef"><div style="padding:22px 24px 20px;background:${colors.header};color:#fff"><div style="font-size:10px;font-weight:800;letter-spacing:.13em;text-transform:uppercase">Workforce · Daily Operations</div><div style="font-size:22px;font-weight:900;margin-top:4px">Attendance Report</div><div style="font-size:13px;line-height:1.35;margin-top:5px;opacity:.95">${esc(dateLabel)}</div></div><div style="padding:16px 18px 7px"><div style="font-size:16px;line-height:1.35;font-weight:800">${esc(model.greeting)}</div></div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:7px">${rows}</table><div style="padding:0 18px 18px">${quote}</div></div>`;
+    const rows=model.sections.map((section,sectionIndex)=>{const cfg=EMAIL_SECTION_STYLE[section.key]||{accent:colors.accent,label:section.heading},items=section.items.length?section.items:["N/A"];return `<tr class="email-preview-drop-section" data-email-section-index="${sectionIndex}"><td style="width:29%;padding:11px 13px;border-bottom:1px solid #e2e8f0;border-left:4px solid ${cfg.accent};font-size:15px;font-weight:800;color:#172033;background:#f8fafc">${esc(cfg.label)}</td><td class="email-preview-drop-zone" style="padding:11px 14px;border-bottom:1px solid #e2e8f0;font-size:15px;line-height:1.55;color:#172033;background:#fff">${items.map((x,itemIndex)=>x==="N/A"?`<span class="email-preview-empty" style="color:#64748b;font-style:italic">No entries reported</span>`:x===EMAIL_BLANK_LINE?`<span class="email-preview-blank-line" aria-hidden="true" style="display:block;height:1.55em"></span>`:`<span class="${interactive?"email-preview-drag-person":""}" ${interactive?'draggable="true"':''} data-email-item-index="${itemIndex}">${esc(x)}${leaderTag(x)}</span>`).join("<br>")}</td></tr>`;}).join("");
+    return `<div style="max-width:760px;margin:0 auto;background:#fff;font-family:Segoe UI,Arial,sans-serif;color:#172033;border:1px solid #dbe3ef"><div style="padding:22px 24px 20px;background:${colors.header};color:#fff"><div style="font-size:10px;font-weight:800;letter-spacing:.13em;text-transform:uppercase">Workforce · Daily Operations</div><div style="font-size:22px;font-weight:900;margin-top:4px">Attendance Report</div><div style="font-size:13px;line-height:1.35;margin-top:5px;opacity:.95">${esc(dateLabel)}</div></div><div style="padding:16px 18px 8px"><div style="font-size:18px;line-height:1.35;font-weight:800">${esc(model.greeting)}</div></div><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:7px">${rows}</table><div style="padding:0 18px 18px">${quote}</div></div>`;
   }
   if(layout==="executive"){
     const cards=model.sections.map(section=>{const cfg=EMAIL_SECTION_STYLE[section.key]||{accent:colors.accent,label:section.heading},items=section.items.length?section.items:["N/A"],count=section.items.length;return `<td style="width:50%;padding:6px;vertical-align:top"><div style="min-height:112px;border:1px solid #dbe3ef;background:#fff;padding:13px"><div style="display:flex;justify-content:space-between;border-bottom:2px solid ${cfg.accent};padding-bottom:7px"><span style="font-size:12px;font-weight:850">${esc(cfg.label)}</span><span style="font-size:18px;font-weight:900;color:${cfg.accent}">${count}</span></div><div style="padding-top:8px;font-size:11px;line-height:1.55;color:#334155">${items.map(x=>x==="N/A"?`<span style="color:#94a3b8">No entries</span>`:`${esc(x)}${leaderTag(x)}`).join("<br>")}</div></div></td>`;});
@@ -6350,7 +6518,7 @@ function renderEmail(){
         <div class="email-live-shell">
           <div class="email-pane-head"><label>Live report preview</label><span style="display:flex;align-items:center;gap:7px"><span class="email-new-count" data-count="${emailNewEntryCount(reportDate)}">${emailNewEntryCount(reportDate)} NEW</span><span class="email-edit-badge" title="Drag entries with one click. Double-click any preview text to edit.">CLICK NEW ENTRY TO HIGHLIGHT · DOUBLE-CLICK EDIT</span><span class="email-preview-badge">OUTLOOK READY</span></span></div>
           <div class="email-rich-toolbar" id="emailRichToolbar" role="toolbar" aria-label="Rich text formatting">
-            <label for="emailFontSize">Size <input id="emailFontSize" type="number" min="8" max="72" step="1" value="14" inputmode="numeric" aria-label="Font size in pixels"></label>
+            <label for="emailFontSize">Size <input id="emailFontSize" type="number" min="8" max="72" step="1" value="15" inputmode="numeric" aria-label="Font size in pixels"></label>
             <label for="emailTextColor">Text <input id="emailTextColor" type="color" value="#000000" aria-label="Text color"></label>
             <label for="emailHighlightColor">Highlight <input id="emailHighlightColor" type="color" value="#fff2a8" aria-label="Text highlight color"></label><button class="btn sm" id="emailApplyHighlight" type="button" title="Turn on highlight mode, then click any preview item">Highlight Mode</button>
             <button type="button" class="email-rich-button" id="emailUndoText" title="Undo last editor change" aria-label="Undo last editor change">↶</button>
