@@ -178,7 +178,7 @@ if (!(await apiUp())) {
 } else {
   console.log(`Round-table API: already running on ${apiUrl}`);
 }
-// Start the round-table publisher daemon (publishes snapshot every 5 min) if not running.
+// Start the round-table publisher daemon (publishes snapshot every 5 min to roundtable-updates) if not running.
 const publisherLock = join(root, '.roundtable-publisher.lock');
 let publisherRunning = false;
 try {

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Isolated checks for the round-table snapshot publisher:
-// 1. local main is behind origin/main -> snapshot is built on the remote tip and pushed
-// 2. origin/main moves during the first push attempt -> publisher retries on the new tip
-// 3. local main has an unpushed commit -> snapshot is pushed first, then the commit is replayed on it
-// 4. local work conflicts with the new snapshot -> snapshot is pushed, sync is skipped, local work stays
-//    (4a: replay conflict on a local commit, 4b: staged change on a snapshot file)
+// 1. update branch is missing -> branch starts from the main tip, snapshot is pushed, main is unchanged
+// 2. update branch moves during the first push attempt -> publisher retries on the new branch tip
+// 3. local main has an unpushed commit and dirty files -> snapshot goes to the update branch, local main and work stay as they are
+// 4. staged change on a snapshot file -> publisher still publishes and keeps the staged change
+// plus media cleanup, missing screenshot warning, and the 20 MB size limit.
 // Runs in a temporary git repo with a stub round-table API server, so the live repo is not touched.
 // Each run uses its own temp folder and a free port, so parallel runs do not collide.
 // Run from any folder: node tools/check-roundtable-publish.mjs
@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const BRANCH = 'roundtable-updates';
 const results = [];
 function check(name, condition, detail = '') {
   const pass = Boolean(condition);
@@ -27,7 +28,7 @@ function check(name, condition, detail = '') {
 const env = { ...process.env };
 for (const key of [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_QUARANTINE_PATH', 'GIT_PREFIX',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_QUARANTINE_PATH', 'GIT_PREFIX', 'ROUNDTABLE_PUBLISH_BRANCH',
 ]) delete env[key];
 
 function git(cwd, args) {
@@ -38,9 +39,6 @@ function rev(cwd, ref) {
 }
 function subject(cwd, ref) {
   return git(cwd, ['log', '-1', '--format=%s', ref]).trim();
-}
-function status(cwd) {
-  return git(cwd, ['status', '--porcelain']);
 }
 function write(dir, name, text) {
   writeFileSync(join(dir, name), text, 'utf8');
@@ -88,29 +86,24 @@ function pushOther(message, files) {
   return rev(other, 'HEAD');
 }
 
-// Checks that origin/main is a snapshot commit on expectedParent and that the stub state reached it.
+// Checks that the update branch tip is a snapshot commit on expectedParent and that the stub state reached it.
 function checkRemoteSnapshot(prefix, expectedParent, expectedCount) {
-  const tip = originTrim(['rev-parse', 'main']);
-  const parent = originTrim(['rev-parse', 'main~1']);
-  const title = originTrim(['log', '-1', '--format=%s', 'main']);
+  const tip = originTrim(['rev-parse', BRANCH]);
+  const parent = originTrim(['rev-parse', `${BRANCH}~1`]);
+  const title = originTrim(['log', '-1', '--format=%s', BRANCH]);
   check(
-    `${prefix}: remote tip is a snapshot on the expected commit`,
+    `${prefix}: update branch tip is a snapshot on the expected commit`,
     /^chore\(roundtable\): publish snapshot /.test(title) && parent === expectedParent,
     `${title} @ ${parent} (want parent ${expectedParent})`,
   );
-  const state = JSON.parse(originGit(['show', 'main:roundtable-published/state.json']));
+  const state = JSON.parse(originGit(['show', `${BRANCH}:roundtable-published/state.json`]));
   check(`${prefix}: snapshot carries state count ${expectedCount}`, state.count === expectedCount, JSON.stringify(state));
   return tip;
 }
 
-function checkPublished(prefix, clean) {
-  const output = status(work);
-  const dirty = /roundtable-published\//.test(output);
-  check(
-    `${prefix}: roundtable-published is ${clean ? 'clean after sync' : 'left dirty for the next sync'}`,
-    clean ? !dirty : dirty,
-    output,
-  );
+function checkLocalSnapshot(prefix, expectedCount) {
+  const state = JSON.parse(readText(join(work, 'roundtable-published/state.json')));
+  check(`${prefix}: local snapshot file shows state count ${expectedCount}`, state.count === expectedCount, JSON.stringify(state));
 }
 
 function runPublisher() {
@@ -150,6 +143,7 @@ try {
   write(work, 'keep.txt', 'keep\n');
   commitFiles(work, 'base', ['tools', 'roundtable-published', 'README.md', 'keep.txt']);
   git(work, ['push', '-q', 'origin', 'main']);
+  const baseCommit = rev(work, 'HEAD');
 
   git(base, ['clone', '-q', posix(origin), other]);
   configure(other);
@@ -177,18 +171,20 @@ try {
   await new Promise(listen => server.listen(0, '127.0.0.1', listen));
   apiPort = server.address().port;
 
-  // Case 1: local main is behind origin/main.
+  // Case 1: update branch is missing; another session pushes to main.
   write(work, 'keep.txt', 'dirty local\n');
   const otherCommit = pushOther('other session commit', { 'README.md': 'other session\n', 'other-file.txt': 'new\n' });
   stateCount = 1;
   let run = await runPublisher();
-  check('behind: publisher exits 0', run.status === 0, run.stderr);
-  let tip = checkRemoteSnapshot('behind', otherCommit, 1);
-  check('behind: local main fast-forwards to the remote tip', rev(work, 'HEAD') === tip);
-  checkPublished('behind', true);
-  check('behind: unrelated dirty file is kept', readFileSync(join(work, 'keep.txt'), 'utf8') === 'dirty local\n');
+  check('new branch: publisher exits 0', run.status === 0, run.stderr);
+  check('new branch: origin/main keeps the other session commit', originTrim(['rev-parse', 'main']) === otherCommit, originTrim(['rev-parse', 'main']));
+  let tip = checkRemoteSnapshot('new branch', otherCommit, 1);
+  check('new branch: local main is not moved', rev(work, 'HEAD') === baseCommit, rev(work, 'HEAD'));
+  check('new branch: index is untouched', git(work, ['diff', '--cached', '--name-only']) === '');
+  check('new branch: unrelated dirty file is kept', readFileSync(join(work, 'keep.txt'), 'utf8') === 'dirty local\n');
+  checkLocalSnapshot('new branch', 1);
 
-  // Case 2: origin/main moves while the publisher's first push is in flight.
+  // Case 2: update branch moves while the publisher's first push is in flight.
   const prevTip = tip;
   const hooksDir = join(base, 'hooks');
   mkdirSync(hooksDir, { recursive: true });
@@ -202,12 +198,12 @@ try {
     `if [ ! -f '${marker}' ]; then`,
     `  touch '${marker}'`,
     `  cd '${posix(other)}' || exit 0`,
-    '  git fetch -q origin main',
-    '  git reset -q --hard origin/main',
+    `  git fetch -q origin +refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}`,
+    `  git reset -q --hard refs/remotes/origin/${BRANCH}`,
     "  printf 'race\\n' > race.txt",
     '  git add race.txt',
     "  git commit -q -m 'concurrent session commit'",
-    '  git push -q origin main',
+    `  git push -q origin HEAD:refs/heads/${BRANCH}`,
     'fi',
     'exit 0',
     '',
@@ -225,72 +221,47 @@ try {
     `${subject(other, 'HEAD')} @ ${rev(other, 'HEAD^')}`,
   );
   tip = checkRemoteSnapshot('race', raceCommit, 2);
-  check('race: snapshot contains the competing commit change', originGit(['show', 'main:race.txt']) === 'race\n');
-  check('race: local main fast-forwards to the new snapshot', rev(work, 'HEAD') === tip);
-  checkPublished('race', true);
+  check('race: snapshot contains the competing commit change', originGit(['show', `${BRANCH}:race.txt`]) === 'race\n');
+  check('race: origin/main is unchanged', originTrim(['rev-parse', 'main']) === otherCommit, originTrim(['rev-parse', 'main']));
+  check('race: local main is not moved', rev(work, 'HEAD') === baseCommit, rev(work, 'HEAD'));
+  checkLocalSnapshot('race', 2);
 
-  // Case 3: local main has an unpushed commit (diverged from origin/main).
+  // Case 3: local main has an unpushed commit and dirty files while main and the update branch move.
   git(work, ['config', '--unset', 'core.hooksPath']);
   write(work, 'local-note.txt', 'local note\n');
-  write(work, 'README.md', 'other session\nlocal edit\n');
+  write(work, 'README.md', 'local edit\n');
   commitFiles(work, 'local app change', ['local-note.txt', 'README.md']);
   const localCommit = rev(work, 'HEAD');
   write(work, 'local-note.txt', 'local note dirty\n');
-  const remoteCommit3 = pushOther('remote session commit', { 'remote-note.txt': 'remote note\n' });
+  const remoteCommit3 = pushOther('remote session commit', { 'README.md': 'remote rewrite\n', 'remote-note.txt': 'remote note\n' });
   stateCount = 3;
   run = await runPublisher();
-  const replayedTip = rev(work, 'HEAD');
-  check('replay: publisher exits 0', run.status === 0, run.stderr);
-  check('replay: publisher logs the replay', run.stdout.includes('local commits replayed on origin/main'), run.stdout);
-  tip = checkRemoteSnapshot('replay', remoteCommit3, 3);
+  check('local work: publisher exits 0', run.status === 0, run.stderr);
+  const branchParent3 = tip;
+  tip = checkRemoteSnapshot('local work', branchParent3, 3);
+  check('local work: origin/main keeps the remote session commit', originTrim(['rev-parse', 'main']) === remoteCommit3, originTrim(['rev-parse', 'main']));
+  check('local work: local main stays on the local commit', rev(work, 'HEAD') === localCommit, rev(work, 'HEAD'));
+  check('local work: local commit is not pushed', !isAncestor(work, [], localCommit, tip));
   check(
-    'replay: local main moved to a replayed commit on the snapshot',
-    replayedTip !== localCommit && replayedTip !== tip && rev(work, 'HEAD^') === tip && subject(work, 'HEAD') === 'local app change',
-    `${replayedTip} parent ${rev(work, 'HEAD^')} subject ${subject(work, 'HEAD')}`,
-  );
-  // Both commits exist in the work repo, so merge-base can tell a real "no" from an error.
-  check('replay: local commit is not pushed', !isAncestor(work, [], localCommit, 'origin/main'));
-  check(
-    'replay: replayed commit keeps both local and remote changes',
-    git(work, ['show', 'HEAD:README.md']) === 'other session\nlocal edit\n'
-      && git(work, ['show', 'HEAD:local-note.txt']) === 'local note\n'
-      && git(work, ['show', 'HEAD:remote-note.txt']) === 'remote note\n',
-  );
-  checkPublished('replay', true);
-  check(
-    'replay: dirty local files are kept',
-    readFileSync(join(work, 'local-note.txt'), 'utf8') === 'local note dirty\n'
-      && readFileSync(join(work, 'keep.txt'), 'utf8') === 'dirty local\n',
-  );
-
-  // Case 4a: the local commit conflicts with a new remote change, so replay is skipped.
-  const conflictingCommit = pushOther('remote readme change', { 'README.md': 'remote rewrite\n' });
-  stateCount = 4;
-  run = await runPublisher();
-  check('conflict: publisher exits 0', run.status === 0, run.stderr);
-  const snapshot4Tip = checkRemoteSnapshot('conflict', conflictingCommit, 4);
-  check('conflict: publisher logs no sync', !/local main (fast-forwarded|updated)/.test(run.stdout), run.stdout);
-  check('conflict: local main is unchanged', rev(work, 'HEAD') === replayedTip, rev(work, 'HEAD'));
-  check(
-    'conflict: local work is kept',
-    readText(join(work, 'README.md')) === 'other session\nlocal edit\n'
+    'local work: local files are kept',
+    readText(join(work, 'README.md')) === 'local edit\n'
       && readFileSync(join(work, 'local-note.txt'), 'utf8') === 'local note dirty\n'
       && readFileSync(join(work, 'keep.txt'), 'utf8') === 'dirty local\n',
   );
-  checkPublished('conflict', false);
+  checkLocalSnapshot('local work', 3);
 
-  // Case 4b: local main is behind, but a staged change on a snapshot file blocks the update.
-  git(work, ['reset', '-q', '--hard', snapshot4Tip]);
+  // Case 4: a staged change on a snapshot file does not block publishing and is kept.
   write(work, 'roundtable-published/state.json', '{"staged":true}\n');
   git(work, ['add', 'roundtable-published/state.json']);
-  stateCount = 5;
+  stateCount = 4;
   run = await runPublisher();
-  check('staged conflict: publisher exits 0', run.status === 0, run.stderr);
-  checkRemoteSnapshot('staged conflict', snapshot4Tip, 5);
-  check('staged conflict: publisher logs no sync', !/local main (fast-forwarded|updated)/.test(run.stdout), run.stdout);
-  check('staged conflict: local main is unchanged', rev(work, 'HEAD') === snapshot4Tip, rev(work, 'HEAD'));
-  check('staged conflict: staged change is kept', git(work, ['show', ':roundtable-published/state.json']) === '{"staged":true}\n');
-  check('staged conflict: worktree keeps the new snapshot file', JSON.parse(readText(join(work, 'roundtable-published/state.json'))).count === 5);
+  check('staged snapshot: publisher exits 0', run.status === 0, run.stderr);
+  const branchParent4 = tip;
+  tip = checkRemoteSnapshot('staged snapshot', branchParent4, 4);
+  check('staged snapshot: local main stays on the local commit', rev(work, 'HEAD') === localCommit, rev(work, 'HEAD'));
+  check('staged snapshot: staged change is kept', git(work, ['show', ':roundtable-published/state.json']) === '{"staged":true}\n');
+  check('staged snapshot: origin/main is unchanged', originTrim(['rev-parse', 'main']) === remoteCommit3, originTrim(['rev-parse', 'main']));
+  check('staged snapshot: worktree keeps the new snapshot file', JSON.parse(readText(join(work, 'roundtable-published/state.json'))).count === 4);
 
   // Case: cleanup of unreferenced media files + missing screenshot warning.
   mkdirSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots'), { recursive: true });
@@ -298,22 +269,33 @@ try {
   mkdirSync(join(work, 'roundtable-published', 'media', 'demo'), { recursive: true });
   writeFileSync(join(work, 'roundtable-published', 'media', 'demo', 'stale.png'), 'stale');
   mediaScenario = 1;
-  stateCount = 6;
+  stateCount = 5;
   run = await runPublisher();
   check('media-cleanup: publisher exits 0', run.status === 0, run.stderr);
   check('media-cleanup: warns on missing screenshot', run.stderr.includes('missing screenshot file'), run.stderr);
   check('media-cleanup: referenced file is copied', existsSync(join(work, 'roundtable-published', 'media', 'demo', 'exists.png')));
   check('media-cleanup: stale file is removed', !existsSync(join(work, 'roundtable-published', 'media', 'demo', 'stale.png')));
+  const branchParent5 = tip;
+  tip = checkRemoteSnapshot('media-cleanup', branchParent5, 5);
+  check('media-cleanup: snapshot branch carries the referenced file', originGit(['show', `${BRANCH}:roundtable-published/media/demo/exists.png`]) === 'img');
+
+  // Online app served from main reads snapshot details from the update branch.
+  const coreSource = readText(join(ROOT, 'tools', 'roundtable', 'core.js'));
+  const roomSource = readText(join(ROOT, 'tools', 'roundtable', 'room.js'));
+  const talkSource = readText(join(ROOT, 'tools', 'roundtable', 'talk.js'));
+  check('online app: points at the update branch', coreSource.includes(`'${BRANCH}'`) && coreSource.includes('raw.githubusercontent.com'));
+  check('online app: reads snapshot state from the update branch', (roomSource.match(/publishedUrl\('state\.json'\)/g) || []).length >= 1 && !roomSource.includes('./roundtable-published/state.json'));
+  check('online app: reads snapshot media from the update branch', talkSource.includes('publishedUrl(') && !talkSource.includes('./roundtable-published/media/'));
 
   // Case: 20 MB size limit failure.
   mkdirSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots'), { recursive: true });
   writeFileSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots', 'big.png'), Buffer.alloc(21 * 1024 * 1024));
   mediaScenario = 2;
-  stateCount = 7;
+  stateCount = 6;
   run = await runPublisher();
   check('media-size: publisher exits non-zero', run.status !== 0, `status=${run.status}`);
   check('media-size: logs exceeds limit', run.stderr.includes('exceeds limit') || run.stdout.includes('exceeds limit'), run.stderr + run.stdout);
-  checkPublished('staged conflict', false);
+  check('media-size: update branch tip is unchanged', originTrim(['rev-parse', BRANCH]) === tip, originTrim(['rev-parse', BRANCH]));
 } catch (error) {
   check('check script ran without errors', false, error?.stack || String(error));
 } finally {

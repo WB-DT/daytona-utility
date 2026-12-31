@@ -3,7 +3,7 @@
   'use strict';
 
   const {
-    API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime,
+    API_BASE, AGENT_BY_ID, ARCHIVE_PAGE, SPEAKER_NAMES, agentName, clockTime, publishedUrl,
     dateKeyLocal, el, hubNotesInScope, hubProjectForTag, hubProjectKey, hubProjectLabel, hubProjectTagMatches, hubScopeHasMore, hubScopeTotalCount,
     messageAuthor, messageInitial, reducedMotion, setAttr, setText, state, talkFilterRules
   } = RT;
@@ -84,8 +84,8 @@
     if (!appId || appId === 'all' || !src) return '';
     const file = String(src).split('/').pop();
     if (isGitHubPages) {
-      // Static copy committed under roundtable-published/media so images load online.
-      return `./roundtable-published/media/${encodeURIComponent(appId)}/${encodeURIComponent(file)}?v=${storyOpenSeq}`;
+      // Online images come from the roundtable-updates branch snapshot.
+      return `${publishedUrl(`media/${encodeURIComponent(appId)}/${encodeURIComponent(file)}`)}?v=${storyOpenSeq}`;
     }
     return `${API_BASE}/api/media?app=${encodeURIComponent(appId)}&path=${encodeURIComponent(src)}&v=${storyOpenSeq}`;
   }

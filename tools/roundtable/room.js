@@ -3,7 +3,7 @@
   'use strict';
 
   const {
-    AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime,
+    AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime, publishedUrl,
     currentHubScope, emptyTracker, formatCount, hubNotesInScope, hubScopeHasMore, hubScopeTotalCount, messageAuthor, monthKeyLocal,
     reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor, talkFilterRules
   } = RT;
@@ -896,8 +896,8 @@
     try {
       let payload;
       if (isGitHubPages) {
-        // Published (GitHub Pages) copy: read the static snapshot directly.
-        const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+        // Published (GitHub Pages) copy: read the snapshot from the roundtable-updates branch.
+        const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
         if (!pub.ok) throw new Error(`Server returned ${pub.status}`);
         payload = await pub.json();
       } else {
@@ -907,7 +907,7 @@
         } else if (isLocalServer) {
           throw new Error(`Server returned ${response.status}`);
         } else {
-          const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+          const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
           if (!pub.ok) throw new Error(`Server returned ${response.status}`);
           payload = await pub.json();
         }
@@ -921,7 +921,7 @@
       } else {
         // Last resort: try the published snapshot directly.
         try {
-          const pub = await fetch(`./roundtable-published/state.json?t=${Date.now()}`, { cache: 'no-store' });
+          const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
           if (pub.ok) {
             const payload = await pub.json();
             if (pollToken === state.pollSeq) { setOffline(false); applyState(payload); }

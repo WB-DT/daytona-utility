@@ -181,6 +181,8 @@ node tools/check-roundtable.mjs
 
 The script copies the page, tools, and project `roundtable/` folders to a temporary directory, starts its own server, runs 278 checks across rules, API, server, workbook, browser focus, layout, storyboard, Team Hub conversation savings, fix requests, the watcher inbox card, the fix-request watcher, the inbox command, and axe-core, and removes the temporary directory.
 
+The local app shelf starts a publisher that pushes a round-table snapshot every 5 minutes to the `roundtable-updates` branch on GitHub (`ROUNDTABLE_PUBLISH_BRANCH` overrides the branch name). It does not commit to `main` and does not move local branches, so developer commits and pushes on `main` are not interrupted. The GitHub Pages app served from `main` reads snapshot state and media from the `roundtable-updates` branch tree.
+
 Progress reporting runs in the background every 5 minutes:
 
 ```

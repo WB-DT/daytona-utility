@@ -43,8 +43,15 @@ The round-table app, the local server, and any assistant work must follow it.
   before any new feature work.
 - Duplicate sections in the page markup must be removed; each section id must
   be unique.
-- The local and online (published) versions must stay in sync: commit and push
-  code changes, then run the publisher.
+- Live logs and trackers stay local under `test-results/<app>/roundtable/`
+  (`feed.json`, `live-log.jsonl`, `tracker.json`).
+- The snapshot publisher pushes snapshot commits (`roundtable-published/` state
+  and media) to the `roundtable-updates` branch, not `main`, so `main` stays
+  free for developer commits and pushes. Run the publisher after code changes
+  and online data updates.
+- The online app served from `main` (GitHub Pages) reads its snapshot details
+  and media from the `roundtable-updates` branch tree. Do not point it back at
+  `roundtable-published/` on `main`.
 
 ## 6. Verification
 - Run `node tools/check-roundtable.mjs` (must pass).

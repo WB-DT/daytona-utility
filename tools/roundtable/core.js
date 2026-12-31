@@ -13,6 +13,18 @@
   ];
   const AGENT_BY_ID = new Map(AGENTS.map(agent => [agent.id, agent]));
   const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:4417' : '';
+  const PUBLISHED_BRANCH = 'roundtable-updates';
+  // Online snapshots live on the roundtable-updates branch, not on main.
+  function publishedUrl(path) {
+    const clean = String(path || '').replace(/^\/+/, '');
+    const githubPages = /github\.io$/i.test(location.hostname || '');
+    const owner = (location.hostname || '').split('.')[0];
+    const repo = (location.pathname || '').split('/').filter(Boolean)[0] || '';
+    if (githubPages && owner && repo) {
+      return `https://raw.githubusercontent.com/${owner}/${repo}/${PUBLISHED_BRANCH}/roundtable-published/${clean}`;
+    }
+    return `./roundtable-published/${clean}`;
+  }
   const trackerRules = window.RoundTableTracker || {};
   const talkFilterRules = window.RoundTableTalkFilters || {};
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -377,7 +389,7 @@
   }
 
   Object.assign(RT, {
-    AGENTS, AGENT_BY_ID, API_BASE, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
+    AGENTS, AGENT_BY_ID, API_BASE, PUBLISHED_BRANCH, publishedUrl, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, talkFilterRules, state, el,
     clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
     hubNoteTag, hubProjectKey, hubProjectTagMatches, hubProjectForTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,

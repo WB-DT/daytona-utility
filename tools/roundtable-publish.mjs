@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-// Publishes the local round-table snapshot to GitHub every 5 minutes.
-// Each snapshot commit is built on top of the current origin/main tip with a
-// temporary index and pushed without force. Other sessions can push to main
-// and local main can fall behind without stopping the publisher. If main moves
-// before the push lands, the snapshot commit is rebuilt on the new tip and
-// retried. After a successful publish, local main is moved to origin/main when
-// this is safe: fast-forward when local main is an ancestor, or replay local
-// commits on top of origin/main when the branches diverged. Local commits are
-// kept and unrelated uncommitted files are left alone. When local changes
-// conflict with the update, local main is left as is.
+// Publishes the local round-table snapshot to the roundtable-updates branch on
+// GitHub every 5 minutes (override with ROUNDTABLE_PUBLISH_BRANCH). Each
+// snapshot commit is built on top of the current origin/roundtable-updates tip
+// (or origin/main when the branch does not exist yet) with a temporary index
+// and pushed without force. The publisher never commits to main and never moves
+// local branches or the index, so developer commits and pushes on main are not
+// interrupted. If the update branch moves before the push lands, the snapshot
+// commit is rebuilt on the new tip and retried.
 // Usage:
 //   node tools/roundtable-publish.mjs [--once] [--dry-run] [--port 4417]
 import { execFileSync } from 'node:child_process';
@@ -23,6 +21,7 @@ const once = argv.includes('--once');
 const dryRun = argv.includes('--dry-run');
 const portIdx = argv.indexOf('--port');
 const PORT = portIdx >= 0 && Number(argv[portIdx + 1]) > 0 ? Number(argv[portIdx + 1]) : (Number(process.env.ROUNDTABLE_PORT) || 4417);
+const BRANCH = (process.env.ROUNDTABLE_PUBLISH_BRANCH || 'roundtable-updates').trim() || 'roundtable-updates';
 const PUBLISH_DIR = join(ROOT, 'roundtable-published');
 const MEDIA_DIR = join(PUBLISH_DIR, 'media');
 const SNAPSHOT_FILES = ['state.json', 'team-hub.json', 'meta.json'];
@@ -121,7 +120,19 @@ function snapshotFiles() {
   return files.concat(media);
 }
 
-// Builds a snapshot commit whose parent is the fetched origin/main tip.
+// Returns the commit that the next snapshot commit builds on: the update
+// branch tip when the branch exists, otherwise the current main tip.
+function remoteBase() {
+  const branchRef = `refs/heads/${BRANCH}`;
+  if (git(['ls-remote', '--heads', 'origin', branchRef]).trim()) {
+    git(['fetch', 'origin', `+${branchRef}:refs/remotes/origin/${BRANCH}`, '--quiet']);
+    return git(['rev-parse', `refs/remotes/origin/${BRANCH}`]).trim();
+  }
+  git(['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--quiet']);
+  return git(['rev-parse', 'refs/remotes/origin/main']).trim();
+}
+
+// Builds a snapshot commit whose parent is the fetched update branch tip.
 // Returns '' when the remote tree already matches the snapshot.
 function buildSnapshotCommit(remote, files, message, indexEnv) {
   git(['read-tree', remote], { env: indexEnv });
@@ -137,140 +148,6 @@ function buildSnapshotCommit(remote, files, message, indexEnv) {
 
 function wait(ms) {
   return new Promise(resolveWait => setTimeout(resolveWait, ms));
-}
-
-function isAncestor(ancestor, descendant) {
-  try {
-    git(['merge-base', '--is-ancestor', ancestor, descendant]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Replays local-only commits (base..head) on top of target with a temporary
-// index. Returns the new local tip, or '' when the commits cannot be replayed
-// cleanly (merge commits or patch conflicts).
-function replayLocalCommits(head, target) {
-  const base = git(['merge-base', head, target]).trim();
-  if (!base || base === target) return '';
-  if (git(['rev-list', '--merges', `${base}..${head}`]).trim()) return '';
-  const commits = git(['rev-list', '--reverse', `${base}..${head}`]).trim().split('\n').filter(Boolean);
-  if (!commits.length) return '';
-  const tempDir = mkdtempSync(join(tmpdir(), 'roundtable-rebase-'));
-  const indexEnv = { ...process.env, GIT_INDEX_FILE: join(tempDir, 'index') };
-  try {
-    let parent = target;
-    for (const c of commits) {
-      rmSync(indexEnv.GIT_INDEX_FILE, { force: true });
-      git(['read-tree', parent], { env: indexEnv });
-      const patch = git(['diff', '--binary', `${c}^`, c]);
-      if (patch.trim()) {
-        git(['apply', '--cached', '--3way', '-'], { env: indexEnv, input: patch, stdio: ['pipe', 'pipe', 'pipe'] });
-      }
-      const tree = git(['write-tree'], { env: indexEnv }).trim();
-      const meta = git(['log', '-1', '--format=%B%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI', c]).split('\0');
-      const env = {
-        ...process.env,
-        GIT_AUTHOR_NAME: meta[1].trim(),
-        GIT_AUTHOR_EMAIL: meta[2].trim(),
-        GIT_AUTHOR_DATE: meta[3].trim(),
-        GIT_COMMITTER_NAME: meta[4].trim(),
-        GIT_COMMITTER_EMAIL: meta[5].trim(),
-        GIT_COMMITTER_DATE: meta[6].trim(),
-      };
-      parent = git(['commit-tree', tree, '-p', parent, '-m', meta[0].replace(/\n+$/, '')], { env }).trim();
-    }
-    return parent;
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-// Moves local main from head to target and updates the index and worktree for
-// paths that differ, but only when this is safe. For every path that differs,
-// the path must be clean (checked out from target) or its worktree file must
-// already match target (for example the snapshot files this run just wrote).
-// Any other local change on those paths makes the sync skip; no local work is
-// overwritten. Returns true when local main was moved.
-function applyTreeUpdate(head, target) {
-  try {
-    const tokens = git(['diff', '--name-status', '-z', '--no-renames', head, target]).split('\0');
-    const changes = [];
-    for (let i = 0; i + 1 < tokens.length; i += 2) {
-      if (!tokens[i]) break;
-      changes.push({ status: tokens[i][0], path: tokens[i + 1] });
-    }
-    const paths = changes.map(c => c.path);
-    const statusMap = new Map();
-    for (const rec of git(['status', '--porcelain=v1', '-z', '--no-renames', '--', ...paths]).split('\0')) {
-      if (rec.length > 3) statusMap.set(rec.slice(3), rec.slice(0, 2));
-    }
-    const actions = [];
-    const matchesTarget = (path, blob) => {
-      try {
-        return git(['hash-object', `--path=${path}`, '--', path]).trim() === blob;
-      } catch {
-        return false;
-      }
-    };
-    for (const { status, path } of changes) {
-      if (status !== 'A' && status !== 'M' && status !== 'D') return false;
-      const xy = statusMap.get(path) || '  ';
-      if (xy !== '??' && xy[0] !== ' ') return false;
-      if (status === 'D') {
-        if (xy === '  ') actions.push({ type: 'remove', path });
-        else if (xy[1] === 'D') actions.push({ type: 'unindex', path });
-        else return false;
-        continue;
-      }
-      const row = git(['ls-tree', target, '--', path]).trim();
-      const m = row.match(/^(\d+) blob ([0-9a-f]+)\t/);
-      if (!m) return false;
-      const entry = `${m[1]},${m[2]},${path}`;
-      if (xy === '??') {
-        if (!matchesTarget(path, m[2])) return false;
-        actions.push({ type: 'index', entry });
-      } else if (xy === '  ') {
-        actions.push({ type: 'checkout', path });
-      } else if (xy === ' M') {
-        if (!matchesTarget(path, m[2])) return false;
-        actions.push({ type: 'index', entry });
-      } else {
-        return false;
-      }
-    }
-    for (const action of actions) {
-      if (action.type === 'index') git(['update-index', '--add', '--cacheinfo', action.entry]);
-      else if (action.type === 'checkout') git(['checkout', target, '--', action.path]);
-      else if (action.type === 'remove') git(['rm', '-q', '--', action.path]);
-      else git(['update-index', '--force-remove', '--', action.path]);
-    }
-    git(['update-ref', '-m', 'roundtable publisher: sync main with origin/main', 'refs/heads/main', target, head]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Moves local main to origin/main after a publish when it is safe. Returns a
-// short log message, or '' when skipped.
-function syncLocalMain() {
-  try {
-    if (git(['symbolic-ref', '--quiet', '--short', 'HEAD']).trim() !== 'main') return '';
-    const head = git(['rev-parse', 'HEAD']).trim();
-    const remote = git(['rev-parse', 'origin/main']).trim();
-    if (!head || !remote || head === remote) return '';
-    if (isAncestor(head, remote)) {
-      return applyTreeUpdate(head, remote) ? `local main fast-forwarded to ${remote.slice(0, 8)}` : '';
-    }
-    if (isAncestor(remote, head)) return '';
-    const rebased = replayLocalCommits(head, remote);
-    if (!rebased) return '';
-    return applyTreeUpdate(head, rebased) ? `local main updated to ${rebased.slice(0, 8)} (local commits replayed on origin/main)` : '';
-  } catch {
-    return '';
-  }
 }
 
 async function publishSnapshot(snapshot) {
@@ -290,8 +167,7 @@ async function publishSnapshot(snapshot) {
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       let remote = '';
       try {
-        git(['fetch', 'origin', 'main', '--quiet']);
-        remote = git(['rev-parse', 'origin/main']).trim();
+        remote = remoteBase();
       } catch (e) {
         lastReason = 'fetch failed: ' + (e?.message || e);
       }
@@ -301,8 +177,7 @@ async function publishSnapshot(snapshot) {
           const commit = buildSnapshotCommit(remote, files, message, indexEnv);
           if (!commit) return { ok: true, changed: false };
           try {
-            git(['push', 'origin', `${commit}:refs/heads/main`]);
-            try { git(['fetch', 'origin', 'main', '--quiet']); } catch {}
+            git(['push', 'origin', `${commit}:refs/heads/${BRANCH}`]);
             return { ok: true, changed: true };
           } catch (e) {
             lastReason = 'push failed: ' + (e?.message || e);
@@ -338,20 +213,18 @@ async function publishOnce() {
     console.error(`[${new Date().toISOString()}] publish failed: ${result.reason}`);
     return result;
   }
-  const syncMsg = syncLocalMain();
-  if (syncMsg) console.log(`[${new Date().toISOString()}] ${syncMsg}`);
   if (!result.changed) {
-    console.log(`[${new Date().toISOString()}] no changes to publish`);
+    console.log(`[${new Date().toISOString()}] no changes to publish to ${BRANCH}`);
     return result;
   }
-  console.log(`[${new Date().toISOString()}] published in ${Date.now() - started}ms`);
+  console.log(`[${new Date().toISOString()}] published to ${BRANCH} in ${Date.now() - started}ms`);
   return result;
 }
 
 if (once) {
   publishOnce().then(r => process.exit(r.ok ? 0 : 1));
 } else {
-  console.log(`Round-table publisher started. Publishing every ${INTERVAL_MS / 60000} minutes. Ctrl+C to stop.`);
+  console.log(`Round-table publisher started. Publishing every ${INTERVAL_MS / 60000} minutes to ${BRANCH}. Ctrl+C to stop.`);
   publishOnce();
   setInterval(publishOnce, INTERVAL_MS);
 }
