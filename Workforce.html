@@ -2063,7 +2063,8 @@ const cancelledDvIds = new Set(
         endDate:appDateOnly(x.row.cr714_enddate)||x.end||requestDateChoice.end||"",
         attendanceId:attendance?.attendanceId||""
       }));
-      const isCancelled = r.cr714_cancelledrequest === 1 || r.cr714_cancelledrequest === true || String(r.cr714_cancelledrequest).toLowerCase() === "true";
+      const rawCancelledVal = r["cr714_cancelledrequest@OData.Community.Display.V1.FormattedValue"] ?? r.cr714_cancelledrequest;
+      const isCancelled = rawCancelledVal === 1 || rawCancelledVal === true || ["true", "yes", "y", "1"].includes(String(rawCancelledVal ?? "").trim().toLowerCase());
       const isCompleted = r.cr714_completed === 1 || r.cr714_completed === true || String(r.cr714_completed).toLowerCase() === "true";
       const taggedCancelledDates = extractCancelledDatesTag(wfNotesVal);
       dates.forEach((d, idx) => newRecords.push({ rid:`${baseRid}-${idx}`, dvId, familyDvIds, familyRequestIds, familySourceRows, rawRequestBody:r.cr714_requestnotes??"", rawWorkforceBody:r.cr714_wfnotes??"", overlapFamilySize:familyDvIds.length, date:d, empId:matchedEmp.id, type:mappedType, cancelledDates: taggedCancelledDates,
@@ -5973,7 +5974,7 @@ function empModal(id){
 }
 
 function cleanAttendanceEmailDurations(body){return String(body||"").split("\n").map(line=>line.replace(/\s*\(\s*\d+(?:\.\d+)?\s*h(?:r|rs|our|ours)?\s*\)\s*$/i,"").trimEnd()).join("\n");}
-const EMAIL_DRAFT_KEY="wf.attendanceEmailDraft.v2";
+const EMAIL_DRAFT_KEY="wf.attendanceEmailDraft.v3";
 const EMAIL_FIRST_SENT_KEY="wf.attendanceEmail.firstSent";
 const DAILY_QUOTES=[
   "Small steps, consistently taken, create meaningful progress.",
@@ -6181,10 +6182,20 @@ function scheduleEmailBucket(r) {
   return "Adjusted Shift";
 }
 function attendanceEmailDate(){return validCalendarIso(UI.anchor)?UI.anchor:today();}
+function isEmployeeActiveForEmail(empId, date) {
+  const e = emp(empId);
+  if (!e || !isEmployeeTermed(e)) return true;
+  const cutoff = employeeTermCutoff(empId);
+  // Keep terminated employees only through their recorded last day; exclude if blank or past.
+  return !!(cutoff && date <= cutoff);
+}
 function makeUpEmailItems(date){
   const grouped=new Map();
   (S.makeups||[]).forEach(m=>{
     if(!m||m.status==="Cancelled")return;
+    if(!isEmployeeActiveForEmail(m.empId,date))return;
+    const linkedRows=(S.records||[]).filter(r=>(m.dvId&&r.dvId&&r.dvId===m.dvId)||(m.rid&&r.rid===m.rid));
+    if(linkedRows.length>0&&linkedRows.every(r=>r.cancelled))return;
     const employee=emp(m.empId)||{name:m.empId};
     const name=employee.name||m.empId;
     const segments=(Array.isArray(m.scheduleSegments)&&m.scheduleSegments.length)
@@ -6222,7 +6233,14 @@ function isNewEmailLine(item,date=attendanceEmailDate()){const keys=newEmailEntr
 function emailNewEntryCount(date=attendanceEmailDate()){return newEmailEntryKeys(date).size;}
 function emailBaselineLabel(){const raw=S.settings?.emailBaselineSavedAt;if(!raw)return "Baseline not saved yet";const d=new Date(raw);return Number.isNaN(d.getTime())?"Baseline not saved yet":`Baseline saved ${d.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})} at ${d.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})}`;}
 function attendanceEmailModel(date=attendanceEmailDate()){
-  const recs=consolidatedDisplayRecords((S.records||[]).filter(r=>r.date===date&&!r.cancelled)).map(normalizeRecordType);
+  const recs=consolidatedDisplayRecords(
+    (S.records||[]).filter(r=>{
+      if(r.date!==date||r.cancelled)return false;
+      const t=canonicalRecordType(r);
+      if(t==="Cancellation"||t==="Present")return false;
+      return isEmployeeActiveForEmail(r.empId,date);
+    })
+  ).map(normalizeRecordType);
   const itemsFor=bucket=>{const seen=new Set();return recs.filter(r=>scheduleEmailBucket(r)===bucket).map(emailLine).filter(x=>{const k=normalizePersonName(x.name);if(!k||seen.has(k))return false;seen.add(k);return true;});};
   const extendedItems=[...itemsFor("Extended Shift"),...makeUpEmailItems(date)];
   return [
@@ -6301,12 +6319,12 @@ function templateHasCustomColors(template){
 }
 function selectedEmailTemplate(){return "concise";}
 function loadEmailDraft(){try{const d=JSON.parse(localStorage.getItem(EMAIL_DRAFT_KEY)||"null");if(d&&typeof d.body==="string")d.body=cleanAttendanceEmailDurations(d.body).replaceAll(EMAIL_BLANK_LINE,"");return d;}catch(e){return null;}}
-const EMAIL_PREVIEW_EDITS_KEY="workforce-email-preview-edits-v1";
+const EMAIL_PREVIEW_EDITS_KEY="workforce-email-preview-edits-v2";
 function loadEmailPreviewEdits(){try{const value=JSON.parse(localStorage.getItem(EMAIL_PREVIEW_EDITS_KEY)||"{}");return value&&typeof value==="object"?value:{};}catch(e){return {};}}
 function loadEmailPreviewEdit(date=attendanceEmailDate()){const html=loadEmailPreviewEdits()[date];return typeof html==="string"&&html.trim()?html:"";}
 function saveEmailPreviewEdit(html,date=attendanceEmailDate()){const all=loadEmailPreviewEdits();if(typeof html==="string"&&html.trim())all[date]=html;else delete all[date];try{localStorage.setItem(EMAIL_PREVIEW_EDITS_KEY,JSON.stringify(all));}catch(e){}}
 function clearEmailPreviewEdit(date=attendanceEmailDate()){saveEmailPreviewEdit("",date);}
-const EMAIL_PLACEMENTS_KEY="workforce-email-section-placements-v1";
+const EMAIL_PLACEMENTS_KEY="workforce-email-section-placements-v2";
 const EMAIL_REMOVED_ENTRIES_KEY="workforce-email-removed-entries-v1";
 function loadEmailRemovedEntriesByDate(){try{const value=JSON.parse(localStorage.getItem(EMAIL_REMOVED_ENTRIES_KEY)||"{}");return value&&typeof value==="object"?value:{};}catch(e){return {};}}
 function loadEmailRemovedEntries(date=attendanceEmailDate()){const rows=loadEmailRemovedEntriesByDate()[date];return Array.isArray(rows)?rows.slice(-25):[];}
@@ -6491,6 +6509,74 @@ function refreshEmailTemplatePreview(forceGenerated=false){const select=$("#emai
     host.addEventListener("drop",event=>{const zone=event.target.closest(".email-preview-drop-section");if(!zone)return;event.preventDefault();zone.classList.remove("is-drop-target");let state=drag;try{state=state||JSON.parse(event.dataTransfer.getData("text/plain"));}catch(e){}if(!state)return;const targetIndex=Number(zone.dataset.emailSectionIndex);if(targetIndex===state.section)return;const model=completeEmailDragModel(body.value),source=model.sections[state.section],target=model.sections[targetIndex];if(!source||!target)return;const sourceItems=source.items.filter(item=>item!=="N/A"&&item!==EMAIL_BLANK_LINE),moved=sourceItems[state.item];if(!moved)return;captureEmailMoveState(`move of ${moved.replace(/\s*\([^)]*\)\s*$/,"")}`);const movedKey=emailPersonIdentity(moved);model.sections.forEach(section=>{section.items=(section.items||[]).filter(item=>item!=="N/A"&&emailPersonIdentity(item)!==movedKey);});target.items.push(moved);dedupeEmailModel(model,targetIndex,moved);const highlightColors=captureEmailEntryHighlights(host);body.value=emailBodyFromParsedModel(model);saveEmailPlacementBody(body.value);clearEmailPreviewEdit(attendanceEmailDate());saveEmailDraft();refreshEmailTemplatePreview(true);const refreshedPreview=$("#emailPreview");restoreEmailEntryHighlights(highlightColors,refreshedPreview);autoHighlightNewEmailItems(refreshedPreview);if(refreshedPreview){refreshedPreview.dataset.previewEdited="true";saveEmailPreviewEdit(refreshedPreview.innerHTML,attendanceEmailDate());saveEmailDraft();}toast(`${moved.replace(/\s*\([^)]*\)\s*$/,"")} moved to ${(EMAIL_SECTION_STYLE[target.key]||{}).label||target.heading}`);});
   }
 
+function blockedEmailPersonKeys(date = attendanceEmailDate()) {
+  const emailNameKey = value => normalizePersonName(String(value || "").replace(/\s*\(.*$/, ""));
+  const activeKeys = new Set();
+  attendanceEmailModel(date).forEach(sec =>
+    sec.items.forEach(item => {
+      const k = emailNameKey(item.text || item.name);
+      if (k) activeKeys.add(k);
+    })
+  );
+  const blocked = new Set();
+  (S.records || []).forEach(r => {
+    if (r.date !== date) return;
+    if (!r.cancelled && isEmployeeActiveForEmail(r.empId, date)) return;
+    const name = (emp(r.empId) || {}).name || r.empId;
+    const k = emailNameKey(name);
+    if (k && !activeKeys.has(k)) blocked.add(k);
+  });
+  (S.makeups || []).forEach(m => {
+    if (!m) return;
+    const onDate = (Array.isArray(m.scheduleSegments) && m.scheduleSegments.length)
+      ? m.scheduleSegments.some(seg => seg && seg.date === date)
+      : (m.activeSegment?.date === date || m.dateMissed === date);
+    if (!onDate) return;
+    if (m.status !== "Cancelled" && isEmployeeActiveForEmail(m.empId, date)) return;
+    const name = (emp(m.empId) || {}).name || m.empId;
+    const k = emailNameKey(name);
+    if (k && !activeKeys.has(k)) blocked.add(k);
+  });
+  return blocked;
+}
+function stripBlockedPeopleFromEmailBody(body, blocked) {
+  if (!blocked.size) return { body: String(body || ""), removed: false };
+  const emailNameKey = value => normalizePersonName(String(value || "").replace(/\s*\(.*$/, ""));
+  const parsed = parseEmailBody(body);
+  if (!parsed.sections.length) return { body: String(body || ""), removed: false };
+  let removed = false;
+  parsed.sections.forEach(section => {
+    const before = section.items.length;
+    section.items = section.items.filter(item => {
+      if (item === "N/A" || item === EMAIL_BLANK_LINE) return true;
+      const k = emailNameKey(item);
+      return !k || !blocked.has(k);
+    });
+    if (section.items.length !== before) removed = true;
+  });
+  return { body: removed ? emailBodyFromParsedModel(parsed) : String(body || ""), removed };
+}
+function stripBlockedPeopleFromPreviewHtml(html, blocked) {
+  if (!html || !blocked.size) return { html, removed: false };
+  const emailNameKey = value => normalizePersonName(String(value || "").replace(/\s*\(.*$/, ""));
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  let removed = false;
+  tpl.content.querySelectorAll(".email-preview-drag-person, [data-email-entry]").forEach(node => {
+    const k = emailNameKey(node.textContent || "");
+    if (k && blocked.has(k)) {
+      const parentZone = node.closest(".email-preview-drop-zone");
+      const next = node.nextSibling;
+      if (next && next.nodeName === "BR") next.remove();
+      node.remove();
+      if (parentZone && !parentZone.querySelector(".email-preview-drag-person, [data-email-entry]")) {
+        parentZone.innerHTML = `<span class="email-preview-empty" style="color:#64748b;font-style:italic">No entries reported</span>`;
+      }
+      removed = true;
+    }
+  });
+  return { html: removed ? tpl.innerHTML : html, removed };
+}
 function renderEmail(){
   const saved=loadEmailDraft(),generated=defaultEmail(),reportDate=attendanceEmailDate();
   const staleDraft=saved&&saved.reportDate&&saved.reportDate!==reportDate;
@@ -6502,6 +6588,23 @@ function renderEmail(){
   d.template=template;
   d.body=syncMakeUpShiftsIntoEmailBody(cleanAttendanceEmailDurations(d.body),reportDate).replaceAll(EMAIL_BLANK_LINE,"");
   d.previewHtml=loadEmailPreviewEdit(reportDate);
+
+  const blockedPeople=blockedEmailPersonKeys(reportDate);
+  if(blockedPeople.size){
+    const cleanedBody=stripBlockedPeopleFromEmailBody(d.body,blockedPeople);
+    if(cleanedBody.removed){
+      d.body=cleanedBody.body;
+      if(preservedPlacementBody)saveEmailPlacementBody(d.body,reportDate);
+      if(saved&&!staleDraft){try{localStorage.setItem(EMAIL_DRAFT_KEY,JSON.stringify({...saved,body:d.body}));}catch(e){}}
+    }
+    if(d.previewHtml){
+      const cleanedPreview=stripBlockedPeopleFromPreviewHtml(d.previewHtml,blockedPeople);
+      if(cleanedPreview.removed){
+        d.previewHtml=cleanedPreview.html;
+        saveEmailPreviewEdit(d.previewHtml,reportDate);
+      }
+    }
+  }
   return `<section class="email-workspace">
     <div class="card email-form email-form-clean email-compact-card">
       <div class="email-compose-row">
