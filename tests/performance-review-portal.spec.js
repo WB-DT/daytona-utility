@@ -2071,6 +2071,84 @@ test.describe("Performance Review Portal", () => {
     expect(result.tableSource).toBe("docx-table");
   });
 
+  test("PDF KPI parser uses the header grid when value columns are blank", async ({ page }) => {
+    await stubNetwork(page);
+    await gotoPortal(page);
+    const result = await page.evaluate(async () => {
+      const header = [
+        { str: "Projects/O", x: 63.8, y: 0, w: 53.1 }, { str: "pps", x: 81.8, y: 14.6, w: 17.5 }, { str: "Assigned", x: 68.7, y: 29.2, w: 44.3 },
+        { str: "Projects/O", x: 137.7, y: 0, w: 53.1 }, { str: "pps", x: 155.7, y: 14.6, w: 17.5 }, { str: "Completed", x: 137.3, y: 29.2, w: 54.4 },
+        { str: "NA", x: 231.9, y: 14.6, w: 15.1 },
+        { str: "Oldest", x: 297.9, y: 0, w: 32.6 }, { str: "Project", x: 296.4, y: 14.6, w: 34.9 }, { str: "Date", x: 302.4, y: 29.2, w: 23.7 },
+        { str: "Accuracy/R", x: 360.1, y: 7.1, w: 56.2 }, { str: "evisions", x: 368.4, y: 22.1, w: 40 },
+        { str: "Availability Per Shift", x: 445.3, y: -3.4, w: 88.3 }, { str: "Total Working Days/Days", x: 434.4, y: 9.4, w: 110.2 },
+        { str: "Worked/", x: 434.4, y: 22.5, w: 39 }, { str: "Occurrences for", x: 475.7, y: 22.5, w: 68.9 }, { str: "the month", x: 466.7, y: 35.2, w: 46.1 },
+        { str: "AUX", x: 563.1, y: 0, w: 21.6 }, { str: "Issues", x: 587.5, y: 0, w: 30.2 }, { str: "for the", x: 573.6, y: 14.6, w: 33.4 }, { str: "Month", x: 573.6, y: 29.2, w: 33.8 },
+        { str: "Average", x: 644.1, y: 0, w: 40.5 }, { str: "Break", x: 639.6, y: 14.6, w: 28.6 }, { str: "-", x: 670.8, y: 14.6, w: 3.7 }, { str: "30", x: 677.2, y: 14.6, w: 12.1 }, { str: "Minutes", x: 643.8, y: 29.2, w: 41.1 },
+        { str: "Average", x: 718.4, y: 0, w: 40.5 }, { str: "Lunch", x: 713.5, y: 14.6, w: 29.3 }, { str: "-", x: 745.4, y: 14.6, w: 3.7 }, { str: "6", x: 751.8, y: 14.6, w: 6.1 }, { str: "0", x: 757.8, y: 14.6, w: 6.1 }, { str: "Minutes", x: 718, y: 29.2, w: 41.1 },
+        { str: "Average", x: 799.8, y: 0, w: 40.5 }, { str: "Personal ≤ 10", x: 787.1, y: 14.6, w: 66.4 }, { str: "Minutes", x: 799.5, y: 29.2, w: 41.1 }
+      ];
+      const lastValues = [
+        [{ str: "↑", x: 68, w: 10.9 }, { str: "24", x: 81.7, w: 12.1 }], [{ str: "↑", x: 142, w: 10.9 }, { str: "0%", x: 155.7, w: 13.5 }],
+        [{ str: "N/A", x: 229.2, w: 20.4 }], [{ str: "ME", x: 305.7, w: 16.4 }], [{ str: "↑", x: 378.5, w: 10.9 }, { str: "0", x: 392, w: 6.1 }],
+        [{ str: "21/17/2", x: 469.3, w: 40.5 }], [{ str: "→", x: 563, w: 10.9 }, { str: "11", x: 576.5, w: 12.1 }],
+        [{ str: "→", x: 643.8, w: 10.9 }, { str: "08:49", x: 657.3, w: 27.4 }], [{ str: "→", x: 718, w: 10.9 }, { str: "53:49", x: 731.5, w: 27.4 }], [{ str: "↑", x: 799.5, w: 10.9 }, { str: "00:00", x: 813, w: 27.4 }]
+      ];
+      const thisValues = [
+        [], [], [{ str: "N/A", x: 229.2, w: 20.4 }], [{ str: "ME", x: 305.7, w: 16.4 }], [{ str: "↑", x: 378.5, w: 10.9 }, { str: "0", x: 392, w: 6.1 }],
+        [{ str: "23/23/0", x: 469.3, w: 40.5 }], [], [{ str: "→", x: 643.8, w: 10.9 }, { str: "00:04", x: 657.3, w: 27.4 }],
+        [{ str: "→", x: 718, w: 10.9 }, { str: "00:53", x: 731.5, w: 27.4 }], [{ str: "↑", x: 799.5, w: 10.9 }, { str: "00:00", x: 813, w: 27.4 }]
+      ];
+      const buildPeriod = (marker, markerY, baseY, valueY, values) => {
+        const items = [{ str: marker, x: 60, y: markerY, w: 160 }];
+        header.forEach((item) => items.push({ ...item, y: baseY + item.y }));
+        values.forEach((cells) => cells.forEach((item) => items.push({ ...item, y: valueY })));
+        return items;
+      };
+      const rawItems = [
+        ...buildPeriod("Last month - Sep 2026", 300, 330, 381.7, lastValues),
+        ...buildPeriod("This month - Oct 2026", 405, 430, 481.7, thisValues)
+      ];
+      const fakePdf = {
+        numPages: 1,
+        getPage: async () => ({
+          getViewport: () => ({ scale: 1.5, transform: [1, 0, 0, 1, 0, 0] }),
+          getTextContent: async () => ({
+            items: rawItems.map((item) => ({ str: item.str, transform: [1, 0, 0, 1, item.x, item.y + 7], width: item.w / 1.5 }))
+          })
+        })
+      };
+      const originalPdfjs = window.pdfjsLib;
+      window.pdfjsLib = { Util: { transform: (_viewport, itemTransform) => itemTransform }, GlobalWorkerOptions: {} };
+      try {
+        const parsed = await window.extractPdfTableCells(fakePdf);
+        return {
+          text: parsed.text,
+          periods: parsed.periods,
+          selected: window.__lastCellParseResult?.selectedThisMonthTable || null
+        };
+      } finally {
+        window.pdfjsLib = originalPdfjs;
+      }
+    });
+    const multilineLabel = "Availability Per Shift\nTotal Working Days/Days Worked/ Occurrences for the month";
+    const expectedLabels = [
+      "Projects/Opps Assigned", "Projects/Opps Completed", "Oldest Project Date", "Accuracy/Revisions", multilineLabel,
+      "AUX Issues for the Month", "Average Break - 30 Minutes", "Average Lunch - 60 Minutes", "Average Personal ≤ 10 Minutes"
+    ];
+    expect(result.periods).toHaveLength(2);
+    const last = result.periods.find((period) => /^last month/i.test(period.heading));
+    const current = result.periods.find((period) => /^this month/i.test(period.heading));
+    expect(last.pairs.map((pair) => pair.label)).toEqual(expectedLabels);
+    expect(last.pairs.map((pair) => pair.value)).toEqual(["↑ 24", "↑ 0%", "ME", "↑ 0", "21/17/2", "→ 11", "→ 08:49", "→ 53:49", "↑ 00:00"]);
+    expect(current.pairs.map((pair) => pair.label)).toEqual(expectedLabels);
+    expect(current.pairs.map((pair) => pair.value)).toEqual(["", "", "ME", "↑ 0", "23/23/0", "", "→ 00:04", "→ 00:53", "↑ 00:00"]);
+    expect(current.pairs.some((pair) => /^n\/?a$/i.test(pair.label))).toBe(false);
+    expect(result.selected?.heading).toBe("This month - Oct 2026");
+    expect(result.selected?.pairs.map((pair) => pair.label)).toEqual(expectedLabels);
+    expect(result.selected?.pairs.map((pair) => pair.value)).toEqual(["", "", "ME", "↑ 0", "23/23/0", "", "→ 00:04", "→ 00:53", "↑ 00:00"]);
+  });
+
   test("Parsed multiline KPI names keep line breaks in Step 2, Page 3 and the DOCX", async ({ page }) => {
     test.setTimeout(90000);
     const errors = [];
@@ -2105,21 +2183,30 @@ test.describe("Performance Review Portal", () => {
     await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
     await waitForPortalIdle(page);
 
+    await expect.poll(() => page.evaluate(() => {
+      const row = [...document.querySelectorAll("#page2-sbs-grid tbody tr[data-column-key]")].find((tr) => /availability/i.test(tr.querySelector(".sbs-kpi-label-input")?.value || ""));
+      return row?.querySelector("td.sbs-kpi-label")?.classList.contains("kpi-label-long-v532") || false;
+    }), { timeout: 10000 }).toBe(true);
     const step2 = await page.evaluate(() => {
       const rows = [...document.querySelectorAll("#page2-sbs-grid tbody tr[data-column-key]")];
       const row = rows.find((tr) => /availability/i.test(tr.querySelector(".sbs-kpi-label-input")?.value || ""));
       const input = row?.querySelector(".sbs-kpi-label-input");
+      const cell = row?.querySelector("td.sbs-kpi-label");
       return {
         labels: rows.map((tr) => tr.querySelector(".sbs-kpi-label-input")?.value || ""),
         inputValue: input?.value || "",
         multiline: input?.dataset.kpiMultilineLabel || "",
         previous: row?.querySelector(".sbs-parsed-value-input")?.value || "",
+        overlayLabel: cell?.getAttribute("data-kpi-fullname-v532") || "",
+        overlayWhiteSpace: cell ? getComputedStyle(cell, "::before").whiteSpace : "",
       };
     });
     expect(step2.multiline).toMatch(/^Availability Per Shift\nTotal Working Days\s*\/\s*Days Worked\s*\/\s*Occurrences for the month$/);
     expect(step2.inputValue).not.toContain("\n");
     expect(step2.inputValue).toContain("Availability Per Shift");
     expect(step2.previous).toBe("21 / 17 / 2");
+    expect(step2.overlayLabel).toMatch(/Availability Per Shift\nTotal Working Days/);
+    expect(step2.overlayWhiteSpace).toBe("pre-line");
     expect(step2.labels.some((label) => /call notes lines entered/i.test(label))).toBe(false);
     expect(step2.labels.some((label) => /^n\/?a$/i.test(label))).toBe(false);
 

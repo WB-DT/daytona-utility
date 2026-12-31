@@ -5324,6 +5324,74 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
    return cells;
  }
  function nearestIndex(x,centers){let best=0,dist=Infinity;centers.forEach((c,i)=>{const d=Math.abs(x-c);if(d<dist){dist=d;best=i;}});return best;}
+ function joinPdfWrappedLinesV525(lines){
+   let out='';
+   lines.forEach(raw=>{
+     const next=clean(raw);if(!next)return;
+     if(!out){out=next;return;}
+     // PDF wraps can split a word after a slash-capital (Projects/O + pps, Accuracy/R + evisions).
+     const joinNoSpace=/[\/-]$/.test(out)||(/[A-Z]$/.test(out)&&/^[a-z]/.test(next));
+     out+=(joinNoSpace?'':' ')+next;
+   });
+   return clean(out);
+ }
+ function joinPdfLineItemsV525(items){
+   const sorted=(items||[]).slice().sort((a,b)=>a.x-b.x);
+   let out='',prevRight=null;
+   sorted.forEach(item=>{
+     const raw=String(item.text||'');
+     if(!raw.trim()){if(out&&!/\s$/.test(out))out+=' ';return;}
+     if(prevRight!==null){
+       const gap=item.x-prevRight;
+       if(gap>=1.2&&out&&!/\s$/.test(out)&&!/^\s/.test(raw))out+=' ';
+     }
+     out+=raw;
+     prevRight=item.x+Math.max(Number(item.w)||0,0);
+   });
+   return clean(out);
+ }
+ function parseHeaderColumnPairsV525(band,valueLineIndex,pageNo){
+   const headerItems=[];
+   band.slice(0,valueLineIndex).forEach(line=>line.items.forEach(item=>{
+     if(!item.text||markerRx.test(clean(item.text)))return;
+     headerItems.push(item);
+   }));
+   if(headerItems.length<2)return null;
+   const cols=[],tol=10;
+   headerItems.forEach(item=>{
+     const left=item.x,right=item.x+Math.max(item.w||0,2);
+     let best=null;
+     cols.forEach(col=>{
+       const gap=Math.max(left-col.right,col.left-right);
+       if(gap<=tol&&(!best||gap<best.gap))best={col,gap};
+     });
+     if(best){
+       const col=best.col;col.left=Math.min(col.left,left);col.right=Math.max(col.right,right);col.items.push(item);
+     }else cols.push({left,right,items:[item]});
+   });
+   cols.sort((a,b)=>a.left-b.left);
+   if(cols.length<2||cols.length>30)return null;
+   const bounds=[];
+   for(let i=0;i<cols.length-1;i++)bounds.push((cols[i].right+cols[i+1].left)/2);
+   const values=cols.map(()=>[]);
+   (band[valueLineIndex]?.items||[]).forEach(item=>{
+     const center=Number.isFinite(item.cx)?item.cx:item.x+(item.w||0)/2;
+     let idx=cols.length-1;
+     for(let b=0;b<bounds.length;b++){if(center<bounds[b]){idx=b;break;}}
+     values[idx].push(item);
+   });
+   const pairs=[];
+   cols.forEach((col,i)=>{
+     const lines=groupLines(col.items).map(line=>joinPdfLineItemsV525(line.items)).filter(Boolean);
+     let label=joinPdfWrappedLinesV525(lines);
+     const availability=label.match(/^(Availability Per Shift)\s+(Total Working Days\b.*)$/i);
+     if(availability)label=availability[1]+'\n'+availability[2];
+     if(!label||/^n\/?a$/i.test(label))return;
+     const value=joinPdfLineItemsV525(values[i]);
+     pairs.push({label,value,page:pageNo,column:i+1,preserveBlank:true});
+   });
+   return pairs.length>=2?pairs:null;
+ }
  function parseKpiBand(lines,start,end,pageNo){
    const band=lines.slice(start+1,end);
    if(!band.length)return null;
@@ -5333,6 +5401,8 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
      if(candidates.length>=2){valueLineIndex=i;valueCells=candidates;break;}
    }
    if(valueLineIndex<0)return null;
+   const headerPairs=parseHeaderColumnPairsV525(band,valueLineIndex,pageNo);
+   if(headerPairs&&headerPairs.length>=2)return headerPairs;
    const nv=valueCells.length,labels=valueCells.map(()=>[]),bnd=[];
    for(let b=0;b<nv-1;b++)bnd.push((valueCells[b].x+valueCells[b].w+valueCells[b+1].x)/2);
    band.slice(0,valueLineIndex).forEach(line=>line.items.forEach(item=>{
@@ -6801,7 +6871,7 @@ const metricKey=v=>{
  return key;
 };
 const isThisMonth=v=>/^this\s+month\b/i.test(clean(v));
-function dedupePairs(pairs){const map=new Map();(pairs||[]).forEach((x,index)=>{const label=clean(x?.label),value=clean(x?.value),key=canonical(label);if(label&&value&&key)map.set(key,{...x,label,value,__index:index,__key:key})});return [...map.values()].sort((a,b)=>a.__index-b.__index)}
+function dedupePairs(pairs){const map=new Map();(pairs||[]).forEach((x,index)=>{const label=String(x?.label??'').replace(/\r\n?/g,'\n').split('\n').map(clean).filter(Boolean).join('\n'),value=clean(x?.value),key=canonical(label);if(label&&(value||x?.preserveBlank)&&key)map.set(key,{...x,label,value,__index:index,__key:key})});return [...map.values()].sort((a,b)=>a.__index-b.__index)}
 function chooseThisMonthTable(periods){
  const valid=(periods||[]).map((x,index)=>({...x,__index:index,pairs:dedupePairs(x?.pairs)})).filter(x=>x.pairs.length);
  const matches=valid.filter(x=>isThisMonth(x.heading));

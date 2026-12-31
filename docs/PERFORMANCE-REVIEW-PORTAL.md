@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.62`.
+- Core script query: `performance-review-core.v524.js?v=525.63`.
 - Components script query: `performance-review-components.v524.js?v=525.42`.
 - Saved reviews, drafts and Sync script query: `performance-review-v525.js?v=525.39`.
 
@@ -154,7 +154,7 @@ The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Micr
 bun x playwright test tests/performance-review-portal.spec.js
 ```
 
-Last run (2026-12-31): 27 passed. The suite also checks that the side-by-side close button stays inside the panel header with no floating button, that the Tools menu has no duplicate Power BI Metrics item, that slash KPI values survive blur and aggregation repaint, that adjusted default KPI values survive page changes and reach the DOCX, that the preview/DOCX KPI table uses period banners, repeated headers, colored value lines with rating codes and larger arrows in the same colors, and that DOCX KPI parsing keeps line breaks inside multiline KPI names, skips NA/dropdown columns, keeps occurrence values such as 21/17/2 and carries the line break into Step 2, Page 3 and the exported Word document.
+Last run (2026-12-31): 27 passed. The suite also checks that the side-by-side close button stays inside the panel header with no floating button, that the Tools menu has no duplicate Power BI Metrics item, that slash KPI values survive blur and aggregation repaint, that adjusted default KPI values survive page changes and reach the DOCX, that the preview/DOCX KPI table uses period banners, repeated headers, colored value lines with rating codes and larger arrows in the same colors, that DOCX KPI parsing keeps line breaks inside multiline KPI names, skips NA/dropdown columns, keeps occurrence values such as 21/17/2 and carries the line break into Step 2, Page 3 and the exported Word document, and that the PDF parser uses the header column grid when value cells are blank (keeping the same 9 named KPIs) and wraps multiline KPI names in Step 2 as well as Page 3.
 
 The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
 
