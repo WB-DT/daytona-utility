@@ -5137,7 +5137,8 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   window.patchEmployeeInformationDates=async function(){return {skipped:true,reason:'URED / Employee Information updates are disabled in this app.'};};
   try{employeeDatePatchForReview=window.employeeDatePatchForReview;patchEmployeeInformationDates=window.patchEmployeeInformationDates;}catch(_){ }
 
-  document.addEventListener('DOMContentLoaded',addPowerBiToolbarLink);
+  // v525.57: the header already shows the Metrics status. Do not add a duplicate Power BI Metrics item to the Tools menu.
+  // document.addEventListener('DOMContentLoaded',addPowerBiToolbarLink);
 })();
 
 
@@ -11555,7 +11556,10 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   var HOST_ID = 'page3-actual-review-document';
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var RATING_SENTENCE = { EE: 'Exceeds expectations', ME: 'Meets expectations', BE: 'Below expectations' };
+  var STATEMENT_TEXT = 'I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities using the outlined action plan in this document.';
   var renderTimer = 0;
+
+  function arrowGlyph(trend) { return trend === 'up' ? '\u25B2' : trend === 'down' ? '\u25BC' : '\u25BA'; }
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -11671,7 +11675,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
     }).filter(Boolean);
     var body = lines.length ? '<ul>' + lines.map(function (line) { return '<li>' + esc(line) + '</li>'; }).join('') + '</ul>' : '<p class="prd-empty">—</p>';
-    return '<article class="prd-qual-card"><h3>' + esc(title) + '</h3>' + body + '</article>';
+    return '<article class="prd-box prd-qual-card"><h3 class="prd-box-title">' + esc(title) + '</h3><div class="prd-box-body">' + body + '</div></article>';
   }
 
   function ratingChip(code) {
@@ -11680,7 +11684,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
 
   function ratingBox(label, code) {
-    return '<div class="prd-rating-box"><span>' + esc(label) + '</span><strong>' + ratingChip(code) + ' ' + esc(code ? RATING_SENTENCE[code] : 'Not rated') + '</strong></div>';
+    return '<div class="prd-box prd-rating-box"><h3 class="prd-box-title">' + esc(label) + '</h3><div class="prd-box-body">' + (code ? ratingChip(code) : '<span class="prd-unrated">—</span>') + '</div></div>';
   }
 
   function scorecardCard(rows, period) {
@@ -11689,19 +11693,26 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       return '<div class="prd-period-card"><p class="prd-empty">No KPI rows yet.</p></div>';
     }
     var heads = rows.map(function (row) { return '<th scope="col">' + esc(row.label) + '</th>'; }).join('');
-    function cellsFor(which) {
-      return rows.map(function (row) {
-        var value = which === 'previous' ? row.previous : row.current;
-        var rating = which === 'previous' ? row.previousRating : row.currentRating;
-        var trend = trendFromRating(rating);
-        var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
-        return '<td><span class="prd-metric-value">' + esc(value || '—') + '</span><span class="prd-metric-foot"><span class="prd-trend prd-trend-' + trend + '">' + arrow + '</span>' + ratingChip(rating) + '</span></td>';
-      }).join('');
+    var cols = rows.map(function () { return '<col>'; }).join('');
+    function cellFor(value, rating) {
+      var shown = String(value == null ? '' : value).trim();
+      if (!rating) return '<td><span class="prd-kpi-unrated">' + esc(shown || '—') + '</span></td>';
+      var trend = trendFromRating(rating);
+      var arrow = '<span class="prd-trend prd-trend-' + trend + '" aria-hidden="true">' + arrowGlyph(trend) + '</span>';
+      var body = (shown ? '<span class="prd-kpi-value">' + esc(shown) + '</span> ' : '') + arrow + ' <span class="prd-kpi-code">(' + rating + ')</span>';
+      return '<td><span class="prd-kpi-rating prd-kpi-rating-' + rating.toLowerCase() + '">' + body + '</span></td>';
     }
-    var tableWidth = Math.max(1080, Math.round(11 + rows.length * 96));
-    return '<div class="prd-period-card"><div class="prd-table-scroll" role="region" aria-label="Performance scorecard table" tabindex="0"><table class="prd-kpi-table" style="min-width:' + tableWidth + 'px"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><thead><tr><th scope="col">Period</th>' + heads + '</tr></thead><tbody>' +
-      '<tr><th scope="row" class="prd-kpi-period"><span>Last month</span><strong>' + esc(lastMonth) + '</strong></th>' + cellsFor('previous') + '</tr>' +
-      '<tr><th scope="row" class="prd-kpi-period"><span>This month</span><strong>' + esc(period) + '</strong></th>' + cellsFor('current') + '</tr>' +
+    function block(which) {
+      var title = (which === 'previous' ? 'Last month - ' + lastMonth : 'This month - ' + period);
+      var cells = rows.map(function (row) {
+        return cellFor(which === 'previous' ? row.previous : row.current, which === 'previous' ? row.previousRating : row.currentRating);
+      }).join('');
+      return '<tr class="prd-kpi-period-row"><th class="prd-kpi-period" colspan="' + rows.length + '" scope="rowgroup">' + esc(title) + '</th></tr>' +
+        '<tr class="prd-kpi-head-row">' + heads + '</tr>' +
+        '<tr class="prd-kpi-data-row">' + cells + '</tr>';
+    }
+    return '<div class="prd-period-card"><div class="prd-table-scroll" role="region" aria-label="Performance scorecard table" tabindex="0"><table class="prd-kpi-table"><caption>Performance scorecard — ' + esc(lastMonth) + ' and ' + esc(period) + '</caption><colgroup>' + cols + '</colgroup><tbody>' +
+      block('previous') + block('current') +
       '</tbody></table></div></div>';
   }
 
@@ -11748,7 +11759,7 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       supervisor: raw('supervisor-name'),
       seniorManager: raw('sr-manager-name') || '—',
       reviewer: raw('reviewer-name') || '—',
-      reviewDate: prettyDate(raw('review-date')),
+      reviewDate: raw('review-date') || '—',
       period: period || '—',
       rows: rows,
       counts: counts,
@@ -11759,12 +11770,12 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         { title: 'Action plan', value: raw('ext-action-plan') },
         { title: 'Employee voice', value: raw('ext-employee-voice') }
       ] : [
-        { title: 'Opportunities last month', value: lastMonthText },
-        { title: 'Opportunities this month', value: raw('eom-opportunities-month') },
-        { title: 'Ongoing opportunities', value: raw('eom-opportunities-year') },
-        { title: 'SMART action plan', value: raw('eom-smart-plan') },
-        { title: 'Best practices & tips', value: raw('eom-best-practices') },
-        { title: 'EOM employee voice / commitment', value: raw('eom-employee-voice') }
+        { title: 'Opportunities Last Month', value: lastMonthText },
+        { title: 'Opportunities This Month', value: raw('eom-opportunities-month') },
+        { title: 'Ongoing Opportunities', value: raw('eom-opportunities-year') },
+        { title: 'SMART Action Plan', value: raw('eom-smart-plan') },
+        { title: 'Best Practices & Tips', value: raw('eom-best-practices') },
+        { title: 'EOM Employee Voice / Commitment', value: raw('eom-employee-voice') }
       ]
     };
   }
@@ -11775,31 +11786,28 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
 
   function pageOneHtml(data, total) {
     var managerLine = data.manager + (data.supervisor ? ' / ' + data.supervisor : '');
-    var legend = '<div class="prd-legend"><span>' + ratingChip('EE') + ' Exceeds expectations</span><span>' + ratingChip('ME') + ' Meets expectations</span><span>' + ratingChip('BE') + ' Below expectations</span><span>Trend: ↑ improving · → steady · ↓ needs attention</span></div>';
+    var brandLine = (data.typeValue === 'eom' || /End of Month/i.test(String(data.title || '')))
+      ? 'WB Mason | Daytona One on One / End of Month Document'
+      : 'WB Mason | ' + cleanValue(data.typeLabel || 'Performance Review') + ' Document';
     return '<section class="prd-sheet" id="page3-doc-page-1" aria-label="Review record">' +
-      '<div class="prd-brandline"><div><div class="prd-brandmark">Performance Review</div><div class="prd-brandsub">Performance review record</div></div><div class="prd-doc-kind"><strong>' + esc(data.typeLabel) + '</strong>' + esc(data.period) + ' · Performance record</div></div>' +
+      '<div class="prd-topline">' + esc(brandLine) + '</div>' +
       '<h2 class="prd-title">' + esc(data.title) + '</h2>' +
-      '<p class="prd-deck">A concise record of performance, coaching and agreed next steps for ' + esc(data.name) + '.</p>' +
       '<table class="prd-identity"><caption class="prd-sr-only">Employee and review details</caption><tbody>' +
-      '<tr><th scope="row">Agent name</th><td>' + esc(data.name) + '</td><th scope="row">Job title</th><td>' + esc(data.jobTitle) + '</td></tr>' +
-      '<tr><th scope="row">Department</th><td>' + esc(data.department) + '</td><th scope="row">Manager / supervisor</th><td>' + esc(managerLine) + '</td></tr>' +
-      '<tr><th scope="row">Senior manager</th><td>' + esc(data.seniorManager) + '</td><th scope="row">Reviewer</th><td>' + esc(data.reviewer) + '</td></tr>' +
-      '<tr><th scope="row">Review date</th><td>' + esc(data.reviewDate) + '</td><th scope="row">Review period</th><td>' + esc(data.period) + '</td></tr>' +
+      '<tr><th scope="row">Agent Name</th><td>' + esc(data.name) + '</td><th scope="row">Job Title</th><td>' + esc(data.jobTitle) + '</td></tr>' +
+      '<tr><th scope="row">Department</th><td>' + esc(data.department) + '</td><th scope="row">Manager/Supervisor</th><td>' + esc(managerLine) + '</td></tr>' +
+      '<tr><th scope="row">Senior Manager</th><td>' + esc(data.seniorManager) + '</td><th scope="row">Reviewer</th><td>' + esc(data.reviewer) + '</td></tr>' +
+      '<tr><th scope="row">Date</th><td>' + esc(data.reviewDate) + '</td><th scope="row">Review Period</th><td>' + esc(data.period) + '</td></tr>' +
       '</tbody></table>' +
-      '<div class="prd-band"><span>01</span>Subject / driving factor: Productivity and Quality Performance Overview</div>' +
-      '<div class="prd-expect"><strong>Summary of expectations.</strong> This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.</div>' +
-      '<div class="prd-section-head"><h2>Performance scorecard</h2><p>Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.</p></div>' +
+      '<div class="prd-band">Subject / Driving Factor: Productivity and Quality Performance Overview</div>' +
+      '<div class="prd-box prd-expect"><h3 class="prd-box-title">Summary of Expectations</h3><div class="prd-box-body"><p>This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.</p></div></div>' +
       scorecardCard(data.rows, data.period) +
-      legend +
-      '<div class="prd-summary-strip"><div><b>' + data.counts.EE + '</b><span>Exceeds</span></div><div><b>' + data.counts.ME + '</b><span>Meets</span></div><div><b>' + data.counts.BE + '</b><span>Below</span></div></div>' +
-      '<div class="prd-section-head prd-coaching-head"><h2>Coaching, commitments and sign-off</h2><p>Observed opportunities and the agreed action plan.</p></div>' +
       '<div class="prd-qual-grid">' + data.qualitative.map(function (item) { return narrativeCard(item.title, item.value); }).join('') + '</div>' +
-      '<div class="prd-rating-block">' + ratingBox('Overall rating', data.overallRating) + ratingBox('Attendance rating', data.attendanceRating) + '</div>' +
-      '<div class="prd-statement"><strong>Statement of understanding.</strong> I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.</div>' +
+      '<div class="prd-rating-block">' + ratingBox('Overall Rating', data.overallRating) + ratingBox('Attendance Rating', data.attendanceRating) + '</div>' +
+      '<div class="prd-box prd-statement"><h3 class="prd-box-title">Statement of Understanding</h3><div class="prd-box-body"><p>' + esc(STATEMENT_TEXT) + '</p></div></div>' +
       '<table class="prd-sig-table"><caption class="prd-sr-only">Signature and date record</caption><tbody>' +
-      '<tr><th scope="row">Employee signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
-      '<tr><th scope="row">Manager signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
-      '<tr><th scope="row">Witness signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '<tr><th scope="row">Employee Signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '<tr><th scope="row">Manager Signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
+      '<tr><th scope="row">Witness Signature</th><td class="prd-sig"></td><th scope="row">Date</th><td class="prd-date"></td></tr>' +
       '</tbody></table>' +
       pageFoot(data, 1, total) +
       '</section>';
@@ -11872,13 +11880,17 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     red: '9B1C1C', periodLabel: '52627A', foot: '8390A2', dateCell: 'FBFCFE', chipMe: '4A3500', unrated: '556579'
   };
   var RATING_SENTENCE = { EE: 'Exceeds expectations', ME: 'Meets expectations', BE: 'Below expectations' };
+  var STATEMENT_TEXT = 'I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities using the outlined action plan in this document.';
+  var TREND_ARROW = { up: '\u25B2', down: '\u25BC', flat: '\u25BA' };
+  function arrowGlyph(trend) { return TREND_ARROW[trend] || TREND_ARROW.flat; }
+  function arrowColor(trend) { return trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E'; }
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var PAGE_W = 12240;
   var PAGE_H = 15840;
   var PORTRAIT_MARGIN = 320;
-  var PORTRAIT_MARGIN_X = 504;
+  var PORTRAIT_MARGIN_X = 360;
   var PORTRAIT_MARGIN_BOTTOM = 480;
-  var LAND_MARGIN_X = 504;
+  var LAND_MARGIN_X = 360;
   var LAND_MARGIN_Y = 576;
   var PORTRAIT_W = PAGE_W - PORTRAIT_MARGIN_X * 2;
   var LANDSCAPE_W = PAGE_H - LAND_MARGIN_X * 2;
@@ -11966,12 +11978,14 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
       borders: opt.borders || box(C.line, 4)
     };
     if (opt.width) options.width = { size: opt.width, type: 'dxa' };
+    if (opt.columnSpan) options.columnSpan = opt.columnSpan;
     if (opt.fill) options.shading = { fill: opt.fill, type: 'clear' };
     return new x.TableCell(options);
   }
   function row(x, cells, opt) {
     opt = opt || {};
-    var options = { children: cells, cantSplit: true };
+    var options = { children: cells };
+    if (opt.cantSplit !== false) options.cantSplit = true;
     if (opt.header) options.tableHeader = true;
     if (opt.height) options.height = { value: opt.height, rule: 'atLeast' };
     return new x.TableRow(options);
@@ -11990,66 +12004,61 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     return Array.from({ length: count }, function (_, i) { return i === count - 1 ? total - base * (count - 1) : base; });
   }
 
-  function brandline(x, leftTitle, leftSub, rightStrong, rightSub, width) {
-    var half = Math.floor(width / 2), wide = width - half;
-    var lineBottom = { top: nil(), left: nil(), right: nil(), bottom: border(C.line, 4) };
-    return table(x, [row(x, [
-      cell(x, [
-        p(x, [t(x, leftTitle, { bold: true, size: 16, color: C.gold, spacing: 36 })]),
-        p(x, [t(x, leftSub, { size: 15, color: C.muted })], { before: 0 })
-      ], { width: half, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 16, left: 0, right: 140 } }),
-      cell(x, [
-        p(x, [t(x, rightStrong, { bold: true, size: 16, color: C.navy, spacing: 16 })], { align: 'right' }),
-        p(x, [t(x, rightSub, { size: 15, color: C.muted, spacing: 12 })], { before: 0, align: 'right' })
-      ], { width: wide, borders: lineBottom, vAlign: 'top', margins: { top: 0, bottom: 16, left: 140, right: 0 } })
-    ])], [half, wide]);
+  function topLine(x, data) {
+    var line = (data.typeValue === 'eom' || /End of Month/i.test(String(data.title || '')))
+      ? 'WB Mason | Daytona One on One / End of Month Document'
+      : 'WB Mason | ' + clean(data.typeLabel || 'Performance Review') + ' Document';
+    return p(x, [t(x, line, { bold: true, size: 15, color: C.navy, spacing: 8 })], {
+      after: 130,
+      border: { bottom: border(C.line, 4) }
+    });
   }
   function sheetTitle(x, value) {
-    return p(x, [t(x, value, { bold: true, size: 32, color: C.navy, font: 'Georgia' })], { before: 0, after: 0, keepNext: true });
-  }
-  function deck(x, value) {
-    return p(x, [t(x, value, { size: 16, color: C.muted })], { after: 14 });
-  }
-  function sectionHead(x, title, note, width) {
-    var half = Math.floor(width / 2), wide = width - half;
-    var lineBottom = { top: nil(), left: nil(), right: nil(), bottom: border(C.navy, 12) };
-    return table(x, [row(x, [
-      cell(x, [p(x, [t(x, title, { bold: true, size: 22, color: C.navy, font: 'Georgia' })])], { width: half, borders: lineBottom, margins: { top: 0, bottom: 6, left: 0, right: 140 } }),
-      cell(x, [p(x, [t(x, note, { size: 14, color: C.muted })], { align: 'right' })], { width: wide, borders: lineBottom, margins: { top: 0, bottom: 6, left: 140, right: 0 } })
-    ])], [half, wide]);
+    return p(x, [t(x, upper(value), { bold: true, size: 28, color: C.navy, font: 'Georgia' })], { before: 0, after: 0, line: 290, keepNext: true });
   }
   function band(x, width) {
     return table(x, [row(x, [cell(x, [
-      p(x, [
-        t(x, '01', { bold: true, size: 15, color: 'F0D9A6', spacing: 16 }),
-        t(x, '  SUBJECT / DRIVING FACTOR: PRODUCTIVITY AND QUALITY PERFORMANCE OVERVIEW', { bold: true, size: 15, color: C.white, spacing: 12 })
-      ])
-    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 20, bottom: 20, left: 110, right: 110 } })])], [width]);
+      p(x, [t(x, 'SUBJECT / DRIVING FACTOR: PRODUCTIVITY AND QUALITY PERFORMANCE OVERVIEW', { bold: true, size: 15, color: C.white, spacing: 12 })], { align: 'center', line: 240 })
+    ], { width: width, fill: C.navy, borders: noBox(), margins: { top: 76, bottom: 76, left: 130, right: 130 } })])], [width]);
   }
-  function expectBox(x, width) {
-    return table(x, [row(x, [cell(x, [
-      p(x, [
-        t(x, 'Summary of expectations.', { bold: true, size: 16, color: C.navy }),
-        t(x, ' This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.', { size: 16, color: C.soft })
-      ])
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), margins: { top: 20, bottom: 20, left: 110, right: 110 } })])], [width]);
+  function boxTitleRow(x, title, width) {
+    return row(x, [cell(x, [
+      p(x, [t(x, upper(title), { bold: true, size: 16, color: C.navy, spacing: 12 })], { line: 230 })
+    ], {
+      width: width, fill: C.paleBlue, vAlign: 'center', borders: box(C.line, 4),
+      margins: { top: 74, bottom: 74, left: 140, right: 140 }
+    })], { cantSplit: true });
+  }
+  function boxRow(x, children, width, opt) {
+    opt = opt || {};
+    return row(x, [cell(x, children, {
+      width: width, fill: opt.fill || C.white, vAlign: opt.vAlign || 'top', borders: box(C.line, 4),
+      margins: opt.margins || { top: 120, bottom: 130, left: 160, right: 160 }
+    })], { cantSplit: false });
+  }
+  function boxTable(x, title, children, width, opt) {
+    return table(x, [boxTitleRow(x, title, width), boxRow(x, children, width, opt)], [width]);
   }
   function identityTable(x, data, width) {
     var widths = [Math.round(width * 0.15), Math.round(width * 0.35), Math.round(width * 0.15), 0];
     widths[3] = width - widths[0] - widths[1] - widths[2];
     var managerLine = data.manager + (data.supervisor ? ' / ' + data.supervisor : '');
     var pairs = [
-      ['Agent name', data.name, 'Job title', data.jobTitle],
-      ['Department', data.department, 'Manager / supervisor', managerLine],
-      ['Senior manager', data.seniorManager, 'Reviewer', data.reviewer],
-      ['Review date', data.reviewDate, 'Review period', data.period]
+      ['Agent Name', data.name, 'Job Title', data.jobTitle],
+      ['Department', data.department, 'Manager/Supervisor', managerLine],
+      ['Senior Manager', data.seniorManager, 'Reviewer', data.reviewer],
+      ['Date', data.reviewDate, 'Review Period', data.period]
     ];
+    var labelMargin = { top: 55, bottom: 55, left: 100, right: 80 };
+    var valueMargin = { top: 55, bottom: 55, left: 110, right: 90 };
+    var labelStyle = { bold: true, size: 15, color: C.label };
+    var valueStyle = { bold: true, size: 18, color: C.deep };
     var rows = pairs.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 90, right: 70 } }),
-        cell(x, [p(x, [t(x, dash(pair[1]), { bold: true, size: 17, color: C.deep })])], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 100, right: 80 } }),
-        cell(x, [p(x, [t(x, upper(pair[2]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 90, right: 70 } }),
-        cell(x, [p(x, [t(x, dash(pair[3]), { bold: true, size: 17, color: C.deep })])], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'top', margins: { top: 6, bottom: 6, left: 100, right: 80 } })
+        cell(x, [p(x, [t(x, pair[0], labelStyle)], { line: 230 })], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'center', margins: labelMargin }),
+        cell(x, [p(x, [t(x, dash(pair[1]), valueStyle)], { line: 230 })], { width: widths[1], fill: C.white, borders: box(C.line, 4), vAlign: 'center', margins: valueMargin }),
+        cell(x, [p(x, [t(x, pair[2], labelStyle)], { line: 230 })], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'center', margins: labelMargin }),
+        cell(x, [p(x, [t(x, dash(pair[3]), valueStyle)], { line: 230 })], { width: widths[3], fill: C.white, borders: box(C.line, 4), vAlign: 'center', margins: valueMargin })
       ]);
     });
     return table(x, rows, widths);
@@ -12067,117 +12076,90 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     widths[widths.length - 1] += total - used;
     return widths;
   }
+  function scorecardCell(x, value, rating, width) {
+    var runs = [];
+    if (rating) {
+      var color = rating === 'EE' ? '14532D' : rating === 'BE' ? '7F1D1D' : '713F12';
+      var shown = clean(value);
+      if (shown && !/^[—–-]+$/.test(shown)) runs.push(t(x, shown + ' ', { bold: true, size: 19, color: color }));
+      runs.push(t(x, arrowGlyph(trendFromRating(rating)), { bold: true, size: 28, color: color, font: 'Segoe UI Symbol' }));
+      runs.push(t(x, ' (' + rating + ')', { bold: true, size: 19, color: color }));
+    } else {
+      runs.push(t(x, dash(value), { bold: true, size: 19, color: C.metric }));
+    }
+    return cell(x, [p(x, runs, { line: 270, align: 'center' })], {
+      width: width, fill: C.white, borders: box(C.line, 4), vAlign: 'center',
+      margins: { top: 96, bottom: 96, left: 34, right: 34 }
+    });
+  }
   function scorecardTable(x, period, rows, width) {
     var lastMonth = previousPeriod(period);
     if (!rows.length) {
       return table(x, [row(x, [cell(x, [p(x, [t(x, 'No KPI rows yet.', { size: 16, color: C.foot })])], { width: width, borders: box(C.line, 4), margins: { top: 90, bottom: 90, left: 110, right: 110 } })])], [width]);
     }
-    var labelW = Math.round(width * 0.12);
-    var kpiW = scorecardColumnWidths(width - labelW, rows);
-    var widths = [labelW].concat(kpiW);
-    var headerCells = [cell(x, [p(x, [t(x, 'PERIOD', { bold: true, size: 17, color: C.white })], { line: 210, align: 'center' })], {
-      width: labelW, fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
-      margins: { top: 50, bottom: 50, left: 20, right: 20 }
-    })];
-    rows.forEach(function (item, i) {
-      headerCells.push(cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 17, color: C.white })], { line: 200, align: 'center' })], {
-        width: kpiW[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
-        margins: { top: 50, bottom: 50, left: 0, right: 0 }
-      }));
-    });
-    function periodRow(title, label, which) {
-      var cells = [cell(x, [
-        p(x, [t(x, upper(title), { bold: true, size: 14, color: C.periodLabel, spacing: 10 })], { after: 3, align: 'center' }),
-        p(x, [t(x, label, { bold: true, size: 19, color: C.navy, font: 'Georgia' })], { align: 'center' })
-      ], { width: labelW, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'center', margins: { top: 40, bottom: 40, left: 30, right: 30 } })];
-      rows.forEach(function (item, i) {
+    var widths = scorecardColumnWidths(width, rows);
+    var tableRows = [];
+    function block(title, which) {
+      tableRows.push(row(x, [cell(x, [
+        p(x, [t(x, title, { bold: true, size: 17, color: '9C0006' })], { line: 230, align: 'left' })
+      ], {
+        width: width, columnSpan: rows.length, fill: C.paleBlue, borders: box(C.line, 4), vAlign: 'center',
+        margins: { top: 78, bottom: 78, left: 130, right: 130 }
+      })], { cantSplit: true }));
+      var headers = rows.map(function (item, i) {
+        return cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 17, color: C.white })], { line: 215, align: 'center' })], {
+          width: widths[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
+          margins: { top: 70, bottom: 70, left: 30, right: 30 }
+        });
+      });
+      tableRows.push(row(x, headers, { header: which === 'previous' }));
+      var cells = rows.map(function (item, i) {
         var value = which === 'previous' ? item.previous : item.current;
         var rating = which === 'previous' ? item.previousRating : item.currentRating;
-        var trend = trendFromRating(rating);
-        var arrow = trend === 'up' ? '↑' : trend === 'down' ? '↓' : '→';
-        var arrowColor = trend === 'up' ? C.green : trend === 'down' ? C.red : '98711E';
-        cells.push(cell(x, [
-          p(x, [t(x, dash(value), { bold: true, size: 20, color: C.metric })], { after: 3, align: 'center' }),
-          p(x, [t(x, arrow, { bold: true, size: 26, color: arrowColor }), t(x, '  ', { size: 16 }), ratingRun(x, rating, 19)], { line: 230, align: 'center' })
-        ], { width: kpiW[i], fill: C.white, borders: box(C.line, 4), vAlign: 'center', margins: { top: 45, bottom: 45, left: 20, right: 20 } }));
+        return scorecardCell(x, value, rating, widths[i]);
       });
-      return row(x, cells);
+      tableRows.push(row(x, cells));
     }
-    return table(x, [row(x, headerCells, { header: true }), periodRow('Last month', lastMonth, 'previous'), periodRow('This month', period, 'current')], widths);
-  }
-  function legend(x) {
-    return p(x, [
-      ratingRun(x, 'EE', 16), t(x, ' Exceeds expectations', { size: 15, color: C.label }),
-      t(x, '   ', { size: 15, color: C.label }), ratingRun(x, 'ME', 16), t(x, ' Meets expectations', { size: 15, color: C.label }),
-      t(x, '   ', { size: 15, color: C.label }), ratingRun(x, 'BE', 16), t(x, ' Below expectations', { size: 15, color: C.label }),
-      t(x, '   Trend: ↑ improving · → steady · ↓ needs attention', { size: 15, color: C.label })
-    ], { before: 4, after: 0 });
-  }
-  function summaryStrip(x, counts, width) {
-    var widths = splitWidths(width, 3);
-    var labels = [['EE', 'Exceeds'], ['ME', 'Meets'], ['BE', 'Below']];
-    var cells = labels.map(function (pair, i) {
-      return cell(x, [
-        p(x, [t(x, String(counts[pair[0]] || 0), { bold: true, size: 30, color: C.navy })], { line: 230 }),
-        p(x, [t(x, upper(pair[1]), { bold: true, size: 14, color: C.label, spacing: 12 })], { before: 4 })
-      ], { width: widths[i], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 110, right: 110 } });
-    });
-    return table(x, [row(x, cells)], widths);
+    block('Last month - ' + lastMonth, 'previous');
+    block('This month - ' + period, 'current');
+    return table(x, tableRows, widths);
   }
   function qualLines(value) {
     return text(value).replace(/\r/g, '').split('\n').map(function (line) {
       return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
     }).filter(Boolean);
   }
-  function qualCardCell(x, item, width) {
+  function qualBox(x, item, width) {
     var lines = qualLines(item.value);
-    var children = [p(x, [t(x, upper(item.title), { bold: true, size: 16, color: C.navy, spacing: 14 })], { after: 8 })];
-    if (!lines.length) children.push(p(x, [t(x, '—', { size: 18, color: C.unrated })]));
-    else lines.forEach(function (line) { children.push(p(x, [t(x, '• ' + line, { size: 18, color: C.soft })], { after: 4, line: 200 })); });
-    return cell(x, children, {
-      width: width, vAlign: 'top', margins: { top: 10, bottom: 10, left: 130, right: 130 },
-      borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.gold, 18), right: border(C.line, 4) }
-    });
+    var children = lines.length
+      ? lines.map(function (line, i) {
+        return p(x, [t(x, '• ' + line, { size: 19, color: C.soft })], { after: i === lines.length - 1 ? 0 : 70, line: 264 });
+      })
+      : [p(x, [t(x, '—', { size: 19, color: C.unrated })], { line: 250 })];
+    return boxTable(x, item.title, children, width);
   }
-  function qualGrid(x, items, width) {
-    if (!items || !items.length) return null;
-    var rows = items.map(function (item) {
-      return row(x, [qualCardCell(x, item, width)]);
-    });
-    return table(x, rows, [width]);
+  function ratingBox(x, label, code, width) {
+    var runs = code ? [ratingRun(x, code, 24)] : [t(x, '—', { bold: true, size: 22, color: C.unrated })];
+    return boxTable(x, label, [p(x, runs, { line: 290 })], width, { fill: C.white });
   }
-  function ratingBoxCell(x, label, code, width) {
-    var runs = [];
-    if (code) runs.push(ratingRun(x, code, 22));
-    else runs.push(t(x, '—', { bold: true, size: 22, color: C.unrated }));
-    runs.push(t(x, '  ' + (code ? RATING_SENTENCE[code] : 'Not rated'), { bold: true, size: 22, color: C.navy, font: 'Georgia' }));
-    return cell(x, [
-      p(x, [t(x, upper(label), { bold: true, size: 15, color: C.label, spacing: 14 })], { after: 8 }),
-      p(x, runs, { line: 240 })
-    ], { width: width, fill: C.pale, borders: box(C.line, 4), vAlign: 'top', margins: { top: 10, bottom: 10, left: 120, right: 120 } });
-  }
-  function statement(x, width) {
-    return table(x, [row(x, [cell(x, [
-      p(x, [
-        t(x, 'Statement of understanding.', { bold: true, size: 18, color: C.navy }),
-        t(x, ' I understand this is not corrective action; this is a performance overview based on established expectations and the development actions recorded above.', { size: 18, color: C.soft })
-      ], { line: 205 })
-    ], {
-      width: width, fill: C.white, margins: { top: 8, bottom: 8, left: 110, right: 110 },
-      borders: { top: border(C.line, 4), bottom: border(C.line, 4), left: border(C.navy, 18), right: border(C.line, 4) }
-    })])], [width]);
+  function statementBox(x, width) {
+    return boxTable(x, 'Statement of Understanding', [
+      p(x, [t(x, STATEMENT_TEXT, { size: 19, color: C.soft })], { line: 268 })
+    ], width);
   }
   function signatureTable(x, width) {
-    var widths = [Math.round(width * 0.22), Math.round(width * 0.30), Math.round(width * 0.12), 0];
+    var widths = [Math.round(width * 0.22), Math.round(width * 0.32), Math.round(width * 0.10), 0];
     widths[3] = width - widths[0] - widths[1] - widths[2];
-    var labels = [['Employee signature', 'Date'], ['Manager signature', 'Date'], ['Witness signature', 'Date']];
+    var labels = [['Employee Signature', 'Date'], ['Manager Signature', 'Date'], ['Witness Signature', 'Date']];
+    var labelMargin = { top: 30, bottom: 30, left: 100, right: 80 };
+    var blankMargin = { top: 30, bottom: 30, left: 100, right: 80 };
     var rows = labels.map(function (pair) {
       return row(x, [
-        cell(x, [p(x, [t(x, upper(pair[0]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[0], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 90, right: 80 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 90, right: 80 } }),
-        cell(x, [p(x, [t(x, upper(pair[1]), { bold: true, size: 12, color: C.label, spacing: 10 })])], { width: widths[2], fill: C.pale, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 80, right: 70 } }),
-        cell(x, [p(x, [t(x, ' ')])], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), margins: { top: 10, bottom: 10, left: 80, right: 70 } })
-      ], { height: 240 });
+        cell(x, [p(x, [t(x, pair[0], { bold: true, size: 14, color: C.label })], { line: 230 })], { width: widths[0], fill: C.pale, borders: box(C.line, 4), vAlign: 'center', margins: labelMargin }),
+        cell(x, [p(x, [t(x, ' ', { size: 18 })], { line: 230 })], { width: widths[1], fill: C.dateCell, borders: box(C.line, 4), vAlign: 'center', margins: blankMargin }),
+        cell(x, [p(x, [t(x, pair[1], { bold: true, size: 14, color: C.label })], { line: 230 })], { width: widths[2], fill: C.pale, borders: box(C.line, 4), vAlign: 'center', margins: { top: 30, bottom: 30, left: 90, right: 80 } }),
+        cell(x, [p(x, [t(x, ' ', { size: 18 })], { line: 230 })], { width: widths[3], fill: C.dateCell, borders: box(C.line, 4), vAlign: 'center', margins: { top: 30, bottom: 30, left: 90, right: 80 } })
+      ], { height: 330 });
     });
     return table(x, rows, widths);
   }
@@ -12185,17 +12167,17 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     var cols = report.headers.length;
     var widths = splitWidths(width, cols);
     var headerCells = report.headers.map(function (label, i) {
-      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 14, color: C.white, spacing: 4 })], { line: 190 })], {
-        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 34, bottom: 34, left: 45, right: 45 }
+      return cell(x, [p(x, [t(x, upper(label), { bold: true, size: 14, color: C.white, spacing: 4 })], { line: 200 })], {
+        width: widths[i], fill: C.navy, borders: box('34577D', 4), margins: { top: 48, bottom: 48, left: 55, right: 55 }
       });
     });
     var rows = [row(x, headerCells, { header: true })];
     report.rows.forEach(function (values, rIndex) {
       var cells = [];
       for (var i = 0; i < cols; i++) {
-        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 15, color: C.slate })], { line: 200 })], {
+        cells.push(cell(x, [p(x, [t(x, dash(values[i]), { size: 16, color: C.slate })], { line: 220 })], {
           width: widths[i], fill: rIndex % 2 === 1 ? C.pale : C.white, borders: box(C.line, 4),
-          margins: { top: 26, bottom: 26, left: 45, right: 45 }
+          margins: { top: 40, bottom: 40, left: 55, right: 55 }
         }));
       }
       rows.push(row(x, cells));
@@ -12221,43 +12203,37 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
   }
   function pageOne(x, data, width) {
     var children = [];
-    children.push(brandline(x, 'PERFORMANCE REVIEW', 'Performance review record', data.typeLabel, data.period + ' · Performance record', width));
-    children.push(gap(x, 1));
+    children.push(topLine(x, data));
+    children.push(gap(x, 4));
     children.push(sheetTitle(x, data.title));
-    children.push(deck(x, 'A concise record of performance, coaching and agreed next steps for ' + data.name + '.'));
+    children.push(gap(x, 6));
     children.push(identityTable(x, data, width));
-    children.push(gap(x, 1));
+    children.push(gap(x, 7));
     children.push(band(x, width));
-    children.push(expectBox(x, width));
-    children.push(gap(x, 1));
-    children.push(sectionHead(x, 'Performance scorecard', 'Monthly results by measure. Ratings: EE exceeds, ME meets, BE below expectations.', width));
-    children.push(gap(x, 1));
+    children.push(gap(x, 5));
+    children.push(boxTable(x, 'Summary of Expectations', [
+      p(x, [t(x, 'This review summarizes performance against role expectations, availability, quality, productivity, and the agreed development plan.', { size: 19, color: C.soft })], { line: 264 })
+    ], width));
+    children.push(gap(x, 8));
     children.push(scorecardTable(x, data.period, data.rows, width));
-    children.push(legend(x));
-    children.push(summaryStrip(x, data.counts || {}, width));
-    children.push(gap(x, 1));
-    children.push(sectionHead(x, 'Coaching, commitments and sign-off', 'Observed opportunities and the agreed action plan.', width));
-    children.push(gap(x, 1));
-    var grid = qualGrid(x, data.qualitative || [], width);
-    if (grid) children.push(grid);
-    children.push(gap(x, 1));
-    var widths = splitWidths(width, 2);
-    children.push(table(x, [row(x, [
-      ratingBoxCell(x, 'Overall rating', data.overallRating, widths[0]),
-      ratingBoxCell(x, 'Attendance rating', data.attendanceRating, widths[1])
-    ])], widths));
-    children.push(gap(x, 1));
-    children.push(statement(x, width));
-    children.push(gap(x, 1));
+    children.push(gap(x, 9));
+    (data.qualitative || []).forEach(function (item) {
+      children.push(qualBox(x, item, width));
+      children.push(gap(x, 5));
+    });
+    children.push(ratingBox(x, 'Overall Rating', data.overallRating, width));
+    children.push(gap(x, 5));
+    children.push(ratingBox(x, 'Attendance Rating', data.attendanceRating, width));
+    children.push(gap(x, 6));
+    children.push(statementBox(x, width));
+    children.push(gap(x, 6));
     children.push(signatureTable(x, width));
     return children;
   }
   function reportPage(x, data, report, width) {
     var children = [];
-    children.push(brandline(x, 'PERFORMANCE REVIEW', 'Supporting reports', 'Reporting data', data.name + ' · ' + data.period, width));
-    children.push(gap(x));
-    children.push(sheetTitle(x, report.title));
-    children.push(p(x, [t(x, 'Reporting data for the selected employee and review period.', { size: 17, color: C.muted })], { after: 160 }));
+    children.push(p(x, [t(x, upper(report.title), { bold: true, size: 26, color: C.navy, font: 'Georgia' })], { before: 0, after: 0, line: 290, keepNext: true }));
+    children.push(gap(x, 8));
     children.push(reportTable(x, report, width));
     return children;
   }

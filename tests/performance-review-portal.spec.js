@@ -359,6 +359,18 @@ test.describe("Performance Review Portal", () => {
       expect(await kpi.getAttribute("aria-invalid"), value).not.toBe("true");
       expect(await page.locator("#kpi-value-error-v528").isVisible(), value).toBe(false);
     }
+    // The top Outbound/Inbound row has the monthly/daily aggregation logic. A typed slash value must
+    // survive blur, change and an aggregation repaint instead of snapping back to the old number.
+    const outboundCurrent = page.locator('#page2-sbs-grid tr[data-column-key^="outbound"] .sbs-current-value').first();
+    await outboundCurrent.scrollIntoViewIfNeeded();
+    await outboundCurrent.click();
+    await outboundCurrent.press("Control+A");
+    await page.keyboard.type("42/50");
+    await outboundCurrent.press("Tab");
+    await expect.poll(() => outboundCurrent.inputValue(), { timeout: 5000 }).toBe("42/50");
+    await clickControl(page, "#sbs-aggregation-mode");
+    await page.waitForTimeout(250);
+    expect(await outboundCurrent.inputValue()).toBe("42/50");
     expect(await page.evaluate(() => [...document.querySelectorAll("#toast-container .toast, .toast.error")]
       .filter((t) => /KPI value was restored/i.test(t.textContent || "")).length)).toBe(0);
 
@@ -581,6 +593,7 @@ test.describe("Performance Review Portal", () => {
         nonTabbable: items.filter((el) => el.getAttribute("tabindex") === "-1").length,
         unnamed: items.filter((el) => !(el.getAttribute("aria-label") || el.textContent || "").trim()).map((el) => el.id || el.className),
         itemCount: items.length,
+        powerBiItems: items.filter((el) => /power\s*bi\s*metrics/i.test(el.getAttribute("aria-label") || el.textContent || "")).map((el) => el.id || el.textContent.trim()),
       };
     });
     expect(info.role).toBe("group");
@@ -591,6 +604,8 @@ test.describe("Performance Review Portal", () => {
     expect(info.nonTabbable).toBe(0);
     expect(info.unnamed).toEqual([]);
     expect(info.itemCount).toBeGreaterThan(2);
+    expect(info.powerBiItems).toEqual([]);
+    expect(await page.evaluate(() => Boolean(document.getElementById("btn-powerbi-metrics")))).toBe(false);
 
     // Open with the trigger, then move with ArrowDown and Escape.
     await page.waitForFunction(() => {
@@ -1134,7 +1149,7 @@ test.describe("Performance Review Portal", () => {
     await expect.poll(() => page.evaluate(() => {
       const doc = document.getElementById("page3-actual-review-document");
       return doc ? doc.querySelectorAll(".prd-rating").length : 0;
-    }), { timeout: 8000 }).toBe(9);
+    }), { timeout: 8000 }).toBe(2);
 
     const toHex = (rgb) => {
       const match = String(rgb).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -1149,13 +1164,81 @@ test.describe("Performance Review Portal", () => {
       });
     });
     const previewPills = previewRaw.map((pill) => ({ text: pill.text, bg: toHex(pill.bg), fg: toHex(pill.color) }));
-    const previewSummary = await page.evaluate(() => [...document.querySelectorAll("#page3-actual-review-document .prd-summary-strip div b")].map((el) => el.textContent.trim()));
+    // The KPI table follows the reference paper: a red period banner row, the column header row,
+    // then one colored line per cell (value, short thick arrow and the rating in brackets).
+    const previewKpi = await page.evaluate(() => {
+      const hex = (rgb) => {
+        const m = String(rgb).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        return m ? [m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase() : "";
+      };
+      const doc = document.getElementById("page3-actual-review-document");
+      const headRows = [...doc.querySelectorAll(".prd-kpi-table .prd-kpi-head-row")];
+      return {
+        banners: [...doc.querySelectorAll(".prd-kpi-table th.prd-kpi-period")].map((el) => ({ text: el.textContent.trim(), color: hex(getComputedStyle(el).color), span: el.colSpan })),
+        headerCounts: headRows.map((row) => row.querySelectorAll("th").length),
+        headerHasPeriodColumn: [...doc.querySelectorAll(".prd-kpi-table th")].some((el) => /^period$/i.test(el.textContent.trim())),
+        ratings: [...doc.querySelectorAll(".prd-kpi-table .prd-kpi-rating")].map((el) => ({ text: el.textContent.replace(/\s+/g, " ").trim(), color: hex(getComputedStyle(el).color) })),
+        unrated: [...doc.querySelectorAll(".prd-kpi-table .prd-kpi-unrated")].length,
+      };
+    });
+    expect(previewKpi.banners.length).toBe(2);
+    expect(previewKpi.banners[0].text).toMatch(/^Last month - [A-Z][a-z]+ \d{4}$/);
+    expect(previewKpi.banners[1].text).toMatch(/^This month - [A-Z][a-z]+ \d{4}$/);
+    previewKpi.banners.forEach((banner) => {
+      expect(banner.color).toBe("9C0006");
+      expect(banner.span).toBe(previewKpi.headerCounts[0]);
+    });
+    expect(previewKpi.headerCounts.length).toBe(2);
+    expect(previewKpi.headerCounts[0]).toBeGreaterThanOrEqual(8);
+    expect(previewKpi.headerCounts[1]).toBe(previewKpi.headerCounts[0]);
+    expect(previewKpi.headerHasPeriodColumn).toBe(false);
+    expect(previewKpi.ratings.length).toBe(4);
+    const kpiColor = { EE: "14532D", ME: "713F12", BE: "7F1D1D" };
+    for (const cell of previewKpi.ratings) {
+      const match = cell.text.match(/^(.*?)\s*([▲▼►])\s*\((EE|ME|BE)\)$/);
+      expect(match, cell.text).not.toBeNull();
+      expect(cell.color, cell.text).toBe(kpiColor[match[3]]);
+    }
+    expect(previewKpi.unrated).toBeGreaterThan(0);
+    const previewStructure = await page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      return {
+        topline: doc?.querySelector(".prd-topline")?.textContent.trim() || "",
+        title: doc?.querySelector(".prd-title")?.textContent.trim() || "",
+        boxTitles: [...(doc?.querySelectorAll(".prd-box-title") || [])].map((el) => el.textContent.trim()),
+        statement: doc?.querySelector(".prd-statement .prd-box-body")?.textContent.trim() || "",
+        signatures: [...(doc?.querySelectorAll(".prd-sig-table th") || [])].map((el) => el.textContent.trim()),
+        identities: [...(doc?.querySelectorAll(".prd-identity th") || [])].map((el) => el.textContent.trim()),
+        hasLegend: Boolean(doc?.querySelector(".prd-legend, .prd-summary-strip")),
+        arrows: [...(doc?.querySelectorAll(".prd-kpi-table tbody .prd-trend") || [])].map((el) => el.textContent.trim()),
+      };
+    });
+    expect(previewStructure.topline).toBe("WB Mason | Daytona One on One / End of Month Document");
+    expect(previewStructure.title).toMatch(/End of Month/i);
+    expect(previewStructure.boxTitles).toEqual([
+      "Summary of Expectations",
+      "Opportunities Last Month",
+      "Opportunities This Month",
+      "Ongoing Opportunities",
+      "SMART Action Plan",
+      "Best Practices & Tips",
+      "EOM Employee Voice / Commitment",
+      "Overall Rating",
+      "Attendance Rating",
+      "Statement of Understanding",
+    ]);
+    expect(previewStructure.statement).toBe("I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities using the outlined action plan in this document.");
+    expect(previewStructure.signatures).toEqual(["Employee Signature", "Date", "Manager Signature", "Date", "Witness Signature", "Date"]);
+    expect(previewStructure.identities).toEqual(["Agent Name", "Job Title", "Department", "Manager/Supervisor", "Senior Manager", "Reviewer", "Date", "Review Period"]);
+    expect(previewStructure.hasLegend).toBe(false);
+    expect(previewStructure.arrows.length).toBe(4);
+    previewStructure.arrows.forEach((arrow) => expect(["▲", "▼", "►"]).toContain(arrow));
     const previewScorecard = await page.evaluate(() => {
       const table = document.querySelector("#page3-actual-review-document .prd-kpi-table");
       if (!table) return null;
-      const th = table.querySelector("thead th");
-      const td = table.querySelector("tbody tr:first-child td");
-      const trend = td?.querySelector(".prd-trend");
+      const th = table.querySelector("th:not(.prd-kpi-period)");
+      const td = table.querySelector("td");
+      const trend = table.querySelector(".prd-trend");
       const thStyle = th ? getComputedStyle(th) : null;
       const tdStyle = td ? getComputedStyle(td) : null;
       return {
@@ -1165,7 +1248,7 @@ test.describe("Performance Review Portal", () => {
         cellAlign: tdStyle?.textAlign,
         cellVAlign: tdStyle?.verticalAlign,
         trendFont: trend ? parseFloat(getComputedStyle(trend).fontSize) : 0,
-        kpiWidths: [...table.querySelectorAll("thead th")].slice(1).map((cell) => Math.round(cell.getBoundingClientRect().width)),
+        kpiWidths: [...table.querySelector(".prd-kpi-head-row").querySelectorAll("th")].map((cell) => Math.round(cell.getBoundingClientRect().width)),
         overflow: table.scrollWidth - table.clientWidth,
       };
     });
@@ -1251,30 +1334,42 @@ test.describe("Performance Review Portal", () => {
         current.orient = pg ? (pg.getAttributeNS(ns, "orient") || "portrait") : "portrait";
       }
       if (current.tables.length || sections.length) sections.push(current);
-      const scorecardSection = sections.findIndex((s) => s.tables.some((t) => /Performance scorecard|PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text) && /THIS MONTH/i.test(t.text) && !/OPPORTUNITIES LAST MONTH/i.test(t.text)));
-      const coachingSection = sections.findIndex((s) => s.tables.some((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text) && /SMART ACTION PLAN/i.test(t.text)));
-      const scorecardTable = sections[scorecardSection]?.tables.find((t) => /PERIOD/i.test(t.text) && /LAST MONTH/i.test(t.text));
+      const scorecardSection = sections.findIndex((s) => s.tables.some((t) => /LAST MONTH -/i.test(t.text) && /THIS MONTH -/i.test(t.text) && !/OPPORTUNITIES LAST MONTH/i.test(t.text)));
+      const coachingSection = sections.findIndex((s) => s.tables.some((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text)));
+      const scorecardTable = sections[scorecardSection]?.tables.find((t) => /LAST MONTH -/i.test(t.text) && /THIS MONTH -/i.test(t.text));
       const coachingTable = sections[coachingSection]?.tables.find((t) => /OPPORTUNITIES LAST MONTH/i.test(t.text));
-      const summaryTable = sections[scorecardSection]?.tables.find((t) => /^\d+\s+EXCEEDS\s+\d+\s+MEETS\s+\d+\s+BELOW$/i.test(t.text.trim()));
+      const bodyText = [...bodyEl.getElementsByTagNameNS(ns, "t")].map((t) => t.textContent).join(" ");
       const reportSection = (needle) => sections.findIndex((s) => s.tables.some((t) => t.text.toUpperCase().includes(needle)));
       const scorecardRows = scorecardTable?.node ? [...scorecardTable.node.getElementsByTagNameNS(ns, "tr")] : [];
       const runText = (run) => [...run.getElementsByTagNameNS(ns, "t")].map((node) => node.textContent).join("");
       const runSize = (run) => { const sz = run.getElementsByTagNameNS(ns, "sz")[0]; return sz ? Number(sz.getAttributeNS(ns, "val")) : 0; };
-      const headerRow = scorecardRows[0];
-      const dataRow = scorecardRows[1];
-      const headerRuns = headerRow ? [...headerRow.getElementsByTagNameNS(ns, "r")].filter((run) => runText(run).trim()) : [];
+      const headerRows = [scorecardRows[1], scorecardRows[4]].filter(Boolean);
+      const dataRows = [scorecardRows[2], scorecardRows[5]].filter(Boolean);
+      const headerRuns = headerRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "r")].filter((run) => runText(run).trim()));
       const headerSizes = headerRuns.map(runSize);
       const paragraphAligns = (row) => row ? [...row.getElementsByTagNameNS(ns, "p")].map((para) => {
         const jc = para.getElementsByTagNameNS(ns, "jc")[0];
         return jc ? jc.getAttributeNS(ns, "val") : "";
       }) : [];
-      const headerVAligns = headerRow ? [...headerRow.getElementsByTagNameNS(ns, "tc")].map((tc) => {
+      const headerVAligns = headerRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "tc")].map((tc) => {
         const va = tc.getElementsByTagNameNS(ns, "vAlign")[0];
         return va ? va.getAttributeNS(ns, "val") : "";
-      }) : [];
-      const arrowSizes = scorecardRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "r")]
-        .filter((run) => /^[↑↓→]$/.test(runText(run).trim()))
+      }));
+      const arrowSizes = dataRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "r")]
+        .filter((run) => /^[▲▼►]$/.test(runText(run).trim()))
         .map(runSize));
+      const runColor = (run) => { const c = run.getElementsByTagNameNS(ns, "color")[0]; return c ? String(c.getAttributeNS(ns, "val") || "").toUpperCase() : ""; };
+      const bannerRows = [scorecardRows[0], scorecardRows[3]].filter(Boolean);
+      const scorecardBanners = bannerRows.map((row) => {
+        const tc = row.getElementsByTagNameNS(ns, "tc")[0];
+        const grid = tc ? tc.getElementsByTagNameNS(ns, "gridSpan")[0] : null;
+        const runs = [...row.getElementsByTagNameNS(ns, "r")].filter((run) => runText(run).trim());
+        return { text: runs.map(runText).join("").trim(), color: runs.length ? runColor(runs[0]) : "", span: grid ? Number(grid.getAttributeNS(ns, "val")) : 0 };
+      });
+      const kpiCellTexts = dataRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "tc")].map((tc) => [...tc.getElementsByTagNameNS(ns, "r")].map(runText).join("").replace(/\s+/g, " ").trim()));
+      const kpiRatingRuns = dataRows.flatMap((row) => [...row.getElementsByTagNameNS(ns, "r")]
+        .filter((run) => /^\((EE|ME|BE)\)$/.test(runText(run).trim()))
+        .map((run) => ({ text: runText(run).trim(), color: runColor(run), size: runSize(run) })));
       return {
         pills,
         pillMinSize,
@@ -1282,16 +1377,19 @@ test.describe("Performance Review Portal", () => {
         sectionTableCounts: sections.map((s) => s.tables.length),
         scorecardSection,
         coachingSection,
-        summaryText: summaryTable ? summaryTable.text.trim() : "",
+        bodyText,
         loginReportSection: reportSection("SCHEDULED SHIFT"),
         avayaReportSection: reportSection("ACD CALLS"),
         reportTableCounts: sections.map((s) => s.tables.filter((t) => /SCHEDULED SHIFT|ACD CALLS/.test(t.text.toUpperCase())).length),
         scorecardMinFont: scorecardTable ? scorecardTable.minFont : 0,
         scorecardHeaderSizes: headerSizes,
-        scorecardHeaderAligns: paragraphAligns(headerRow),
+        scorecardHeaderAligns: headerRows.flatMap((row) => paragraphAligns(row)),
         scorecardHeaderVAligns: headerVAligns,
-        scorecardDataAligns: paragraphAligns(dataRow),
+        scorecardDataAligns: dataRows.flatMap((row) => paragraphAligns(row)),
         scorecardArrowSizes: arrowSizes,
+        scorecardBanners,
+        kpiCellTexts,
+        kpiRatingRuns,
         coachingMinFont: coachingTable ? coachingTable.minFont : 0,
       };
     });
@@ -1301,7 +1399,7 @@ test.describe("Performance Review Portal", () => {
       ME: { bg: "F2C96B", fg: "4A3500" },
       BE: { bg: "A83232", fg: "FFFFFF" },
     };
-    expect(previewPills.length).toBe(9);
+    expect(previewPills.length).toBe(2);
     for (const pill of previewPills) {
       expect(pill.bg, `${pill.text} preview background`).toBe(expected[pill.text].bg);
       expect(pill.fg, `${pill.text} preview text color`).toBe(expected[pill.text].fg);
@@ -1313,9 +1411,15 @@ test.describe("Performance Review Portal", () => {
       expect(pill.fg, `${pill.text} DOCX text color`).toBe(expected[pill.text].fg);
     }
     expect(docx.pills).toEqual(previewPills);
-    // The counter counts every KPI table rating pill, including Meets and Last Month ratings.
-    expect(previewSummary).toEqual(["2", "1", "1"]);
-    expect(docx.summaryText).toBe("2 EXCEEDS 1 MEETS 1 BELOW");
+    // The Word document matches the reference form: headings, statement, signatures and arrows.
+    ["SUMMARY OF EXPECTATIONS", "OPPORTUNITIES LAST MONTH", "OPPORTUNITIES THIS MONTH", "ONGOING OPPORTUNITIES", "SMART ACTION PLAN", "BEST PRACTICES & TIPS", "EOM EMPLOYEE VOICE / COMMITMENT", "OVERALL RATING", "ATTENDANCE RATING", "STATEMENT OF UNDERSTANDING"].forEach((heading) => {
+      expect(docx.bodyText.toUpperCase(), heading).toContain(heading);
+    });
+    expect(docx.bodyText).toContain("I understand this is not corrective action; this is an overview of my monthly performance based on set expectations. I agree to work with management to improve on any performance opportunities using the outlined action plan in this document.");
+    expect(docx.bodyText).toContain("WB Mason | Daytona One on One / End of Month Document");
+    ["Employee Signature", "Manager Signature", "Witness Signature", "Review Period", "Manager/Supervisor"].forEach((label) => {
+      expect(docx.bodyText).toContain(label);
+    });
     // The review stays together in one portrait flow; each Dataverse report starts on its own landscape page.
     expect(docx.sectionOrients).toEqual(["portrait", "landscape", "landscape"]);
     expect(docx.scorecardSection).toBe(0);
@@ -1324,16 +1428,35 @@ test.describe("Performance Review Portal", () => {
     expect(docx.avayaReportSection).toBe(2);
     expect(docx.reportTableCounts).toEqual([0, 1, 1]);
     expect(docx.scorecardMinFont).toBeGreaterThanOrEqual(13);
-    expect(docx.scorecardHeaderSizes.length).toBe(11);
+    expect(docx.scorecardHeaderSizes.length).toBe(20);
     expect(Math.min(...docx.scorecardHeaderSizes)).toBeGreaterThanOrEqual(17);
-    expect(docx.scorecardHeaderAligns.length).toBe(11);
+    expect(docx.scorecardHeaderAligns.length).toBe(20);
     expect(docx.scorecardHeaderAligns.every((value) => value === "center")).toBe(true);
-    expect(docx.scorecardHeaderVAligns.length).toBe(11);
+    expect(docx.scorecardHeaderVAligns.length).toBe(20);
     expect(docx.scorecardHeaderVAligns.every((value) => value === "center")).toBe(true);
-    expect(docx.scorecardDataAligns.length).toBeGreaterThanOrEqual(22);
+    expect(docx.scorecardDataAligns.length).toBe(20);
     expect(docx.scorecardDataAligns.every((value) => value === "center")).toBe(true);
-    expect(docx.scorecardArrowSizes.length).toBeGreaterThanOrEqual(20);
+    expect(docx.scorecardArrowSizes.length).toBe(4);
     expect(Math.min(...docx.scorecardArrowSizes)).toBeGreaterThanOrEqual(26);
+    // White-on-navy header rows repeat for each period, and the red banner spans every KPI column.
+    expect(previewKpi.headerCounts[0]).toBe(10);
+    expect(docx.scorecardBanners.length).toBe(2);
+    expect(docx.scorecardBanners[0].text).toMatch(/^Last month - [A-Z][a-z]+ \d{4}$/);
+    expect(docx.scorecardBanners[1].text).toMatch(/^This month - [A-Z][a-z]+ \d{4}$/);
+    docx.scorecardBanners.forEach((banner) => {
+      expect(banner.color).toBe("9C0006");
+      expect(banner.span).toBe(10);
+    });
+    expect(docx.kpiCellTexts.length).toBe(20);
+    docx.kpiCellTexts.forEach((value) => expect(value).not.toBe(""));
+    expect(docx.kpiCellTexts.filter((value) => /\((EE|ME|BE)\)$/.test(value)).length).toBe(4);
+    docx.kpiCellTexts.filter((value) => /\((EE|ME|BE)\)$/.test(value)).forEach((value) => {
+      expect(value).toMatch(/^(.*?)\s*[▲▼►]\s*\((EE|ME|BE)\)$/);
+    });
+    expect(docx.kpiRatingRuns.length).toBe(4);
+    docx.kpiRatingRuns.forEach((run) => {
+      expect(run.color).toBe(kpiColor[run.text.replace(/[()]/g, "")]);
+    });
     expect(docx.coachingMinFont).toBeGreaterThanOrEqual(16);
     expect(docx.pillMinSize).toBeGreaterThanOrEqual(16);
     expect(errors).toEqual([]);

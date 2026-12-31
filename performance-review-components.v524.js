@@ -595,23 +595,29 @@ function seedInput(input,m=mode()){
  const shown=number(input?.value),raw=String(input?.value??'');
  if(isIncompleteNumeric(raw))return{ok:false,reason:'incomplete'};
  if(shown===null){
-  if(isBlankNumeric(raw)){delete input.dataset.dailyValue;delete input.dataset.monthlyValue;delete input.dataset.aggregationMode;return{ok:true,blank:true}}
-  return{ok:false,reason:'invalid'};
+  if(isBlankNumeric(raw)){delete input.dataset.dailyValue;delete input.dataset.monthlyValue;delete input.dataset.aggregationMode;delete input.dataset.kpiCustomText;return{ok:true,blank:true}}
+  // v525.57: KPI value fields accept any text, including values with a slash (for example 42/50).
+  // Keep the text and drop stale numeric datasets so an aggregation repaint cannot bring back an old number.
+  delete input.dataset.dailyValue;delete input.dataset.monthlyValue;delete input.dataset.aggregationMode;
+  input.dataset.kpiCustomText='true';
+  return{ok:false,reason:'text'};
  }
  const days=daysWorked(),daily=precise(m==='total'?shown/days:shown),monthly=precise(m==='total'?shown:shown*days);
+ delete input.dataset.kpiCustomText;
  input.dataset.dailyValue=String(daily);input.dataset.monthlyValue=String(monthly);input.dataset.aggregationMode=m;input.dataset.lastValidValue=raw;
  return{ok:true,daily,monthly};
 }
-function ensureInitialDatasets(){const days=daysWorked(),demoDaily=window.__demoReviewActive===true&&mode()==='daily-average';for(const k of ['inbound','outbound']){const input=current(find(k));if(!input)continue;if(number(input.dataset.dailyValue)!==null&&number(input.dataset.monthlyValue)!==null)continue;const shown=number(input.value);if(shown===null)continue;if(demoDaily){input.dataset.dailyValue=String(precise(shown));input.dataset.monthlyValue=String(precise(shown*days));input.dataset.aggregationMode='daily-average'}else{input.dataset.monthlyValue=String(precise(shown));input.dataset.dailyValue=String(precise(shown/days));input.dataset.aggregationMode='source-total'}input.dataset.kpiDatasetsInitialized='true'}}
+function ensureInitialDatasets(){const days=daysWorked(),demoDaily=window.__demoReviewActive===true&&mode()==='daily-average';for(const k of ['inbound','outbound']){const input=current(find(k));if(!input)continue;if(number(input.dataset.dailyValue)!==null&&number(input.dataset.monthlyValue)!==null)continue;const shown=number(input.value);if(shown===null){if(!isBlankNumeric(input.value))seedInput(input,mode());continue;}if(demoDaily){input.dataset.dailyValue=String(precise(shown));input.dataset.monthlyValue=String(precise(shown*days));input.dataset.aggregationMode='daily-average'}else{input.dataset.monthlyValue=String(precise(shown));input.dataset.dailyValue=String(precise(shown/days));input.dataset.aggregationMode='source-total'}input.dataset.kpiDatasetsInitialized='true'}}
 function normalizeDecimalInput(input){
  const raw=String(input?.value??'');
  if(isBlankNumeric(raw)){seedInput(input,mode());input.value='';input.setAttribute('value','');return{ok:true,blank:true}}
  if(isIncompleteNumeric(raw))return{ok:false,reason:'incomplete'};
  const parsed=number(raw);
- if(parsed===null){const fallback=mode()==='total'?input.dataset.monthlyValue:input.dataset.dailyValue;if(fallback!==undefined&&fallback!=='')input.value=format(Number(fallback));return{ok:false,reason:'invalid'}}
+ // v525.57: custom text such as 42/50 stays exactly as typed. Never replace it with the old number.
+ if(parsed===null){seedInput(input,mode());return{ok:false,reason:'text'}}
  const normalized=format(parsed);input.value=normalized;input.setAttribute('value',normalized);seedInput(input,mode());return{ok:true,value:normalized};
 }
-function paint(next,reason='apply'){normalizeRows();const days=daysWorked();if(window.__demoReviewActive===true&&reason==='toggle'){const cur=mode();for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;const shown=number(el.value);if(shown===null)continue;const daily=cur==='total'?shown/days:shown,monthly=cur==='total'?shown:shown*days;el.dataset.dailyValue=String(precise(daily));el.dataset.monthlyValue=String(precise(monthly));el.dataset.aggregationMode=cur}}if(window.__demoReviewActive!==true||reason==='toggle'||reason==='external'||reason==='api'){for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;let daily=number(el.dataset.dailyValue),monthly=number(el.dataset.monthlyValue);if(daily===null||monthly===null){ensureInitialDatasets();daily=number(el.dataset.dailyValue);monthly=number(el.dataset.monthlyValue)}if(daily===null||monthly===null)continue;el.value=format(next==='total'?monthly:daily);el.setAttribute('value',el.value);el.dataset.aggregationMode=next}}
+function paint(next,reason='apply'){normalizeRows();const days=daysWorked();if(window.__demoReviewActive===true&&reason==='toggle'){const cur=mode();for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;const shown=number(el.value);if(shown===null)continue;const daily=cur==='total'?shown/days:shown,monthly=cur==='total'?shown:shown*days;el.dataset.dailyValue=String(precise(daily));el.dataset.monthlyValue=String(precise(monthly));el.dataset.aggregationMode=cur}}if(window.__demoReviewActive!==true||reason==='toggle'||reason==='external'||reason==='api'){for(const k of ['inbound','outbound']){const el=current(find(k));if(!el)continue;const currentValue=String(el.value??'');if(!isBlankNumeric(currentValue)&&number(currentValue)===null){seedInput(el,next);continue}let daily=number(el.dataset.dailyValue),monthly=number(el.dataset.monthlyValue);if(daily===null||monthly===null){ensureInitialDatasets();daily=number(el.dataset.dailyValue);monthly=number(el.dataset.monthlyValue)}if(daily===null||monthly===null)continue;el.value=format(next==='total'?monthly:daily);el.setAttribute('value',el.value);el.dataset.aggregationMode=next}}
  sessionStorage.setItem(MODE_KEY,next);document.documentElement.dataset.kpiAggregationMode=next;const b=document.getElementById('sbs-aggregation-mode');if(b){const total=next==='total';b.disabled=false;b.setAttribute('aria-pressed',String(total));b.innerHTML=`<i class="fas fa-calculator" aria-hidden="true"></i> ${total?'Use Daily Averages':'Use Monthly Totals'}`;b.title=total?'Showing Monthly Totals. Click to use Daily Averages.':'Showing Daily Averages. Click to use Monthly Totals.'}colorAll();window.KpiPageFamilyV5243?.sync?.();window.dispatchEvent(new CustomEvent('kpi-aggregation-mode-changed',{detail:{mode:next,daysWorked:days,reason}}));return{mode:next,daysWorked:days}}
 function captureActive(){normalizeRows();ensureInitialDatasets();const activeMode=mode();return{mode:activeMode,daysWorked:daysWorked()}}
 function toggle(){captureActive();return paint(mode()==='total'?'daily-average':'total','toggle')}

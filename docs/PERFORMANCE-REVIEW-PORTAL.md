@@ -14,7 +14,7 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.54`.
+- Core script query: `performance-review-core.v524.js?v=525.57`.
 
 ## Sign-in and data
 
@@ -22,7 +22,6 @@ Current labels in the files:
 - The signed-out screen has one action: **Sign In and Verify Report Access**.
 - The portal reads employees, prior reviews, archive items and completed reviews from Dataverse. When signed out, it keeps the working review in this browser only.
 - No review is written to Dataverse until the user completes and submits a review.
-- The **Power BI Metrics** link in the Tools menu opens the manager metrics page.
 
 ## Workflow
 
@@ -54,7 +53,7 @@ Main parts of Step 2:
 - **Last Month vs Current Review** KPI table. Each row has an editable KPI name, last month value, last month rating, this month value, this month rating and a Remove button. The default rows are Optional KPI 1–3 plus the prior review's KPI rows (Outbound Calls, Average Talk Time, % Call Notes, Call Notes Invoices, Availability per Shift, Working Days / Hours, Auxiliary Accuracy, Average Break, Average Lunch, Average Personal).
 - **Toolbar**: View Document Side-by-Side, Skip to This Month values, Add KPI Manually, Use Monthly Totals / Showing Daily Averages, Reset KPI rows, Export KPI Diagnostic (downloads `kpi-diagnostic-YYYY-MM-DD.json`).
 - **Ratings**: **Monthly Performance Rating** (required) and **Attendance Rating** (optional). Values are Exceeds Expectations ▲ (EE), Meets Expectations ▶ (ME) and Below Expectations ▼ (BE).
-- **Value rules**: a KPI value accepts any text, including numbers, times such as `1:42`, percentages such as `95%`, `N/A`, symbols and custom notes. Values are stored and shown as typed; no validation rejects them. The default KPI columns stay in place.
+- **Value rules**: a KPI value accepts any text, including numbers, times such as `1:42`, percentages such as `97%`, `N/A`, symbols, custom notes and values with a slash such as `42/50`. Values are stored and shown as typed; no validation rejects them. The Inbound/Outbound rows also keep typed slash text after blur and after an aggregation repaint. The default KPI columns stay in place.
 - **Feedback fields**: Opportunities Last Month (parsed from the prior review when available), Opportunities This Month, Ongoing Opportunities, SMART Action Plan, Best Practices & Tips, EOM Employee Voice / Commitment.
 - **Back** returns to Step 1. **Continue** validates the required overall rating, then opens Step 3.
 
@@ -66,18 +65,28 @@ Rating pill colors (preview and Word export):
 | ME | Meets expectations | `#F2C96B` | `#4A3500` |
 | BE | Below expectations | `#A83232` | `#FFFFFF` |
 
+KPI scorecard text colors (preview and Word export):
+
+| Code | Arrow | Text color |
+| --- | --- | --- |
+| EE | ▲ | `#14532D` |
+| ME | ► | `#713F12` |
+| BE | ▼ | `#7F1D1D` |
+
 ### Step 3 — Final review
 
-1. Review the **Final review document** preview. It contains the review summary, performance scorecard (KPI table with shaded rating pills), rating legend, overall and attendance rating pills, coaching sections and supporting reports (Avaya Phone Activity Report, Login / Logout Report).
+1. Review the **Final review document** preview. It matches the reference form: top line (`WB Mason | Daytona One on One / End of Month Document`), uppercase title, identity table, centered navy subject band, **Summary of Expectations** box, KPI scorecard table, six feedback boxes (Opportunities Last Month, Opportunities This Month, Ongoing Opportunities, SMART Action Plan, Best Practices & Tips, EOM Employee Voice / Commitment), single-column **Overall Rating** and **Attendance Rating** boxes, **Statement of Understanding** box, signature table and supporting reports (Avaya Phone Activity Report, Login / Logout Report).
 2. Optional actions: **Refresh Preview**, **Download Word Document** (`.docx`), **View Document Side-by-Side**, **Copy**, **Clear**.
 3. Complete the acknowledgement and sign-off, then **Complete & Submit Review**. Submission writes the review to Dataverse and needs a signed-in session.
 4. **Back to Review** returns to Step 2.
 
-The side-by-side viewer keeps its close button inside the viewer panel header (right side on desktop, own row on phones), never floating over the page. The Page 3 preview scorecard keeps a minimum width of 1080 px (96 px per KPI column) and scrolls horizontally in narrow panes so headers and values stay readable. The exported `.docx` uses the same scorecard layout and rating pills as the preview: centered navy headers, centered bold values, larger colored arrows (EE ↑, ME →, BE ↓) and shaded EE/ME/BE rating pills. This includes the scorecard, the legend and the Overall/Attendance rating boxes. The Exceeds / Meets / Below counter below the KPI table counts every rating pill in the KPI table, in both the Last Month and This Month rows.
+The side-by-side viewer keeps its close button inside the viewer panel header (right side on desktop, own row on phones), never floating over the page. The Page 3 preview sheet is up to 1320 px wide, with roomier padding. The KPI table follows the reference paper: for each period a full-width red period banner (`Last month - <month>` and `This month - <month>`), a navy header row of KPI names, then one data row. Each rated cell is one bold colored line with the value, a short thick arrow and the rating in brackets. The header rows repeat for both periods.
+
+The exported `.docx` keeps the same structure and colors as the preview: the same top line, uppercase title, identity table, centered navy subject band, Summary of Expectations box, KPI scorecard table (red period banner rows, repeated navy header rows, centered cells with colored value lines, short thick arrows and the rating in brackets), six feedback boxes, single-column Overall and Attendance rating boxes with shaded EE/ME/BE pills, Statement of Understanding box, signature table and footer.
 
 The Word file keeps the review in one portrait flow, then gives each Dataverse reporting table its own landscape page:
 
-- Page 1 holds the overview, the **Performance scorecard** KPI table with shaded rating pills that match the Page 3 preview colors, the **Coaching, commitments and sign-off** table with the Overall and Attendance rating boxes, the statement and the signature table. The scorecard table uses centered cells with 8.5 pt navy headers, 10 pt bold values, 13 pt colored trend arrows, 9.5 pt rating pills and roomier cell padding. Page margins, gaps and coaching line spacing are kept compact; with long coaching text the statement and signature table can flow to page 2.
+- Page 1 holds the reference-form flow: top line, uppercase title, identity table, centered navy subject band, **Summary of Expectations** box, the KPI scorecard table in the same period-banner style as the preview (red `Last month` / `This month` banner rows that span all KPI columns, repeated navy header rows, centered cells with 9.5 pt bold colored value lines, a 14 pt short thick arrow and the rating in brackets), six feedback boxes, single-column Overall and Attendance rating boxes with shaded pills, the Statement of Understanding box, the signature table and the footer. Page margins, gaps and cell padding are roomy; with long coaching text the statement and signature table can flow to page 2.
 - Each Dataverse reporting table starts on its own landscape page: the Login / Logout Report table and the Avaya Phone Activity Report table.
 
 The header has a **Help** button. Help explains Auth, Metrics, Archive, Saved in this browser, Dataverse, EE/ME/BE and the three steps in plain words. The portal also follows the system reduced-motion setting and removes transitions and animations.
@@ -95,7 +104,6 @@ The header has a **Help** button. Help explains Auth, Metrics, Archive, Saved in
 
 The **Tools** button (bottom right on desktop, top right of the header on phones) opens a menu with:
 
-- Power BI Metrics
 - Reset local data
 - Form text size: A− / A+ / 100% (scales the form and updates the shown percentage)
 - Review archive
@@ -144,7 +152,7 @@ The Playwright suite is `tests/performance-review-portal.spec.js`. It stubs Micr
 bun x playwright test tests/performance-review-portal.spec.js
 ```
 
-Last run (2026-12-30): 23 passed. The suite also checks that the side-by-side close button stays inside the panel header with no floating button, and that preview/DOCX scorecard headers, values and arrows meet the larger size and alignment checks.
+Last run (2026-12-31): 23 passed. The suite also checks that the side-by-side close button stays inside the panel header with no floating button, that the Tools menu has no duplicate Power BI Metrics item, that slash KPI values survive blur and aggregation repaint, and that the preview/DOCX KPI table uses period banners, repeated headers, colored value lines with rating codes and larger arrows in the same colors.
 
 The signed-in checklist in `docs/RATING-CHECKLIST.md` lists the checks that need a real Microsoft session and Dataverse access.
 
