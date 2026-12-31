@@ -385,6 +385,91 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("This Month KPI values stay as typed when Dataverse auto-calculation refreshes", async ({ page }) => {
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+    await page.evaluate(() => {
+      window.__lastCellParseResult = null;
+      window.__kpiFlowHelperRows = [];
+      window.previousReviewSnapshot = { period: "October 2026", metrics: {
+        "Inbound Calls": "45", "Outbound Calls": "120", "Average Talk Time": "04:12",
+        "% Call Notes": "92%", "Call Notes Invoices": "7", "Availability Per Shift": "21 / 19 / 07:45",
+        "AUX Accuracy Average": "95%", "Average Break - 30 Minutes": "00:30",
+        "Average Lunch - 60 Minutes": "01:00", "Average Personal - 10 Minutes": "00:08",
+      } };
+      window.dispatchEvent(new CustomEvent("previous-review-parsed", { detail: {} }));
+      window.__specPanel2EntryAt = performance.now();
+      window.goToPanel2();
+    });
+    await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
+    await revealPanel2(page);
+    await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+    await waitForPortalIdle(page);
+
+    // Dataverse auto-calculation fills the untouched Inbound row.
+    const loaded = await page.evaluate(async () => {
+      window.__v496ResponseData = { period: "2026-11",
+        avayaRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_extincalls: 60, cr714_extoutcalls: 12, cr714_acdcalls: 60, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_extincalls: 58, cr714_extoutcalls: 10, cr714_acdcalls: 58, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+        ],
+        loginRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_hoursworked: "08:00:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_hoursworked: "08:00:00" },
+        ] };
+      const result = await window.loadPage2CurrentMonthV399("test-auto", true);
+      return { applied: result.applied || [], inbound: document.querySelector('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value')?.value || "" };
+    });
+    expect(loaded.applied).toContain("inbound");
+    expect(loaded.inbound).not.toBe("");
+
+    const inbound = page.locator('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value').first();
+    await inbound.scrollIntoViewIfNeeded();
+    await inbound.click();
+    await inbound.press("Control+A");
+    await page.keyboard.type("12345", { delay: 30 });
+    await inbound.press("Tab");
+    await expect.poll(() => inbound.inputValue(), { timeout: 5000 }).toBe("12345");
+
+    // Auto-calculation, mode refresh, persistence repaint and KPI row prep must not replace the typed value.
+    await page.evaluate(async () => {
+      await window.loadPage2CurrentMonthV399("test-reload", true);
+      window.applyKpiModeV456("test-refresh");
+      window.KpiRuntimeAuthorityV52422?.initialize?.("test-repaint");
+      window.dispatchEvent(new Event("page3-rendered"));
+      window.dispatchEvent(new Event("kpi-flow-data-ready"));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(await inbound.inputValue()).toBe("12345");
+    const shape = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('#page2-sbs-grid tbody tr[data-column-key]')].find((r) => (r.dataset.columnKey || "").startsWith("inbound"));
+      const input = row?.querySelector(".sbs-current-value");
+      return { children: [...(row?.children || [])].map((c) => c.tagName), currentInputs: row ? row.querySelectorAll(".sbs-current-value").length : 0, value: input?.value || "", width: input?.getBoundingClientRect().width || 0 };
+    });
+    expect(shape.children.length).toBeGreaterThanOrEqual(5);
+    expect(shape.children.every((tag) => tag === "TD")).toBe(true);
+    expect(shape.currentInputs).toBe(1);
+    expect(shape.value).toBe("12345");
+    expect(shape.width).toBeGreaterThan(60);
+
+    // Any typed text, including negative or long numeric strings, stays exactly as entered.
+    for (const value of ["N/A - 42/50", "-1234567890", "1e12 > 1000000000"]) {
+      await inbound.click();
+      await inbound.press("Control+A");
+      await page.keyboard.type(value, { delay: 15 });
+      await inbound.press("Tab");
+      await expect.poll(() => inbound.inputValue(), { timeout: 5000 }).toBe(value);
+    }
+    expect(await page.locator("#kpi-value-error-v528").isVisible().catch(() => false)).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
   test("Overall rating is required, preview refresh confirms and panel 3 controls work", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);
