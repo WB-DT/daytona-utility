@@ -14,7 +14,9 @@ The Performance Review Portal is a single-page web app for managers. A manager u
 Current labels in the files:
 
 - Build: `v525.42-completed-review-id` (`<html data-build>`).
-- Core script query: `performance-review-core.v524.js?v=525.57`.
+- Core script query: `performance-review-core.v524.js?v=525.59`.
+- Components script query: `performance-review-components.v524.js?v=525.40`.
+- Saved reviews, drafts and Sync script query: `performance-review-v525.js?v=525.39`.
 
 ## Sign-in and data
 

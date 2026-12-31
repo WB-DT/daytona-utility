@@ -386,6 +386,7 @@ test.describe("Performance Review Portal", () => {
   });
 
   test("This Month KPI values stay as typed when Dataverse auto-calculation refreshes", async ({ page }) => {
+    test.setTimeout(60000);
     const errors = [];
     trackErrors(page, errors);
     await stubNetwork(page);
@@ -467,6 +468,71 @@ test.describe("Performance Review Portal", () => {
       await expect.poll(() => inbound.inputValue(), { timeout: 5000 }).toBe(value);
     }
     expect(await page.locator("#kpi-value-error-v528").isVisible().catch(() => false)).toBe(false);
+
+    // A manager-typed value must also survive a full page refresh and later auto-calculation.
+    await inbound.click();
+    await inbound.press("Control+A");
+    await page.keyboard.type("12345", { delay: 20 });
+    await inbound.press("Tab");
+    await expect.poll(() => inbound.inputValue(), { timeout: 5000 }).toBe("12345");
+    await page.waitForTimeout(1700);
+    const savedState = await page.evaluate(async () => {
+      await window.SavedReviewController?.save?.("test-refresh");
+      const drafts = Object.values(window.ReviewDraftsV525?.list?.() || {});
+      const draft = drafts[0];
+      const manager = window.__managerKpiEditAuthorityV52560?.values?.() || {};
+      return {
+        draftFlag: draft?.state?.kpis?.some((k) => /inbound/i.test(k.label) && k.currentManager === true) || false,
+        draftManager: Object.entries(draft?.state?.managerKpiValues || {}).find(([k]) => k.includes("inbound"))?.[1] || "",
+        savedManager: Object.entries(window.__activeSavedReview?.sideBySide?.managerValues || {}).find(([k]) => k.includes("inbound"))?.[1] || "",
+        memory: Object.entries(manager).find(([k]) => k.includes("inbound"))?.[1] || "",
+      };
+    });
+    expect(savedState).toEqual({ draftFlag: true, draftManager: "12345", savedManager: "12345", memory: "12345" });
+
+    await page.evaluate(() => sessionStorage.clear());
+    await page.reload({ waitUntil: "load" });
+    await waitDocumentLoaded(page);
+    await revealAll(page);
+    await expect.poll(() => page.evaluate(() => /Resumed /.test(document.querySelector("#review-draft-toast-v525")?.textContent || "")), { timeout: 15000 }).toBe(true);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      window.__lastCellParseResult = null;
+      window.__kpiFlowHelperRows = [];
+      window.previousReviewSnapshot = { period: "October 2026", metrics: {
+        "Inbound Calls": "45", "Outbound Calls": "120", "Average Talk Time": "04:12",
+        "% Call Notes": "92%", "Call Notes Invoices": "7", "Availability Per Shift": "21 / 19 / 07:45",
+        "AUX Accuracy Average": "95%", "Average Break - 30 Minutes": "00:30",
+        "Average Lunch - 60 Minutes": "01:00", "Average Personal - 10 Minutes": "00:08",
+      } };
+      window.dispatchEvent(new CustomEvent("previous-review-parsed", { detail: {} }));
+      window.__v415KpiRenderer?.refresh?.();
+    });
+    await page.waitForFunction(() => {
+      const input = document.querySelector('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value');
+      return Boolean(input && input.value === "12345" && window.isManagerKpiValueV52560?.(input));
+    }, null, { timeout: 15000 });
+    const afterRefresh = await page.evaluate(async () => {
+      window.__v496ResponseData = { period: "2026-11",
+        avayaRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_extincalls: 60, cr714_extoutcalls: 12, cr714_acdcalls: 60, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_extincalls: 58, cr714_extoutcalls: 10, cr714_acdcalls: 58, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+        ],
+        loginRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_hoursworked: "08:00:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_hoursworked: "08:00:00" },
+        ] };
+      const loaded = await window.loadPage2CurrentMonthV399("test-after-refresh", true);
+      window.applyKpiModeV456("test-after-refresh");
+      window.KpiRuntimeAuthorityV52422?.initialize?.("test-after-refresh");
+      window.dispatchEvent(new Event("page3-rendered"));
+      window.dispatchEvent(new Event("kpi-flow-data-ready"));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const input = document.querySelector('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value');
+      return { value: input?.value || "", manager: window.isManagerKpiValueV52560?.(input) === true, ok: loaded?.ok === true, reason: loaded?.reason || "", applied: loaded?.applied || [], calculatedInbound: loaded?.calculated?.values?.inbound || "" };
+    });
+    expect(afterRefresh).toMatchObject({ value: "12345", manager: true, ok: true, calculatedInbound: "59" });
+    expect(afterRefresh.applied).not.toContain("inbound");
     expect(errors).toEqual([]);
   });
 

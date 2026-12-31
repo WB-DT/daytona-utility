@@ -128,16 +128,20 @@ function rowValue(row, index) {
   return displayed || clean(cell.textContent).replace(/^[—–-]$/, '');
 }
 function captureKpis() {
-  return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row => ({
-    label: clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent),
-    previous: rowValue(row, 1),
-    previousRating: clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase(),
-    current: rowValue(row, 3),
-    currentRating: clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase()
-  })).filter(item => item.label && !/^KPI \/ Measure$/i.test(item.label));
+  return [...document.querySelectorAll('#page2-sbs-grid tbody tr:not(.sbs-loading-row)')].map(row => {
+    const currentControl = row.cells?.[3]?.querySelector('input,textarea');
+    return {
+      label: clean(row.querySelector('.sbs-kpi-label-input')?.value || row.cells?.[0]?.textContent),
+      previous: rowValue(row, 1),
+      previousRating: clean(row.cells?.[2]?.querySelector('select')?.value).toUpperCase(),
+      current: rowValue(row, 3),
+      currentRating: clean(row.cells?.[4]?.querySelector('select')?.value).toUpperCase(),
+      currentManager: !!currentControl && !!window.__managerKpiEditAuthorityV52560?.isOwned?.(currentControl)
+    };
+  }).filter(item => item.label && !/^KPI \/ Measure$/i.test(item.label));
 }
 function captureState() {
-  return { fields: captureFields(), kpis: captureKpis(), panel: activePanel(), capturedAt: new Date().toISOString() };
+  return { fields: captureFields(), kpis: captureKpis(), managerKpiValues: window.__managerKpiEditAuthorityV52560?.values?.() || {}, panel: activePanel(), capturedAt: new Date().toISOString() };
 }
 function applyFields(fields) {
   if (!fields || typeof fields !== 'object') return;
@@ -205,6 +209,7 @@ function applyKpis(kpis, attempt = 0) {
     applyDraftCell(row.cells?.[1], item.previous);
     applyDraftRating(row.cells?.[2]?.querySelector('select'), item.previousRating);
     applyDraftCell(row.cells?.[3], item.current);
+    if (item.currentManager) window.__managerKpiEditAuthorityV52560?.remember?.(row.cells?.[3]?.querySelector('input,textarea'));
     applyDraftRating(row.cells?.[4]?.querySelector('select'), item.currentRating);
   });
   normalizeRatingColors();
@@ -388,6 +393,7 @@ function resumeDraft(key) {
   const kpis = draft.state?.kpis || [];
   const previousIdentity = draftKey(employeeName(), reviewType());
   applyFields(draft.state?.fields || {});
+  try { window.__managerKpiEditAuthorityV52560?.seed?.(draft.state?.managerKpiValues || {}); } catch (_) {}
   if (previousIdentity !== key) {
     // Never show another employee's parsed prior review under this one. The cache restore below
     // (or the archive lookup the app starts on its own) fills it back in.
@@ -702,6 +708,7 @@ async function runSync() {
     try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
     try { sessionStorage.removeItem('performanceReview.manualKpiRatings.v139'); } catch (_) {}
     window.__kpiTrackedEditsV224 = [];
+    try { window.__managerKpiEditAuthorityV52560?.clearCurrent?.(); } catch (_) {}
     window.__sbsUserEditingV99 = false;
     const renderer = window.__v415KpiRenderer;
     try {
@@ -718,6 +725,7 @@ async function runSync() {
     if (key && store.drafts[key]) {
       store.drafts[key].state.kpis = [];
       store.drafts[key].state.fields = captureFields();
+      delete store.drafts[key].state.managerKpiValues;
       writeStore(store);
       renderDraftList();
     }
