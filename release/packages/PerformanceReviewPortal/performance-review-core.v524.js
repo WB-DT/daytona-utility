@@ -2376,9 +2376,22 @@ if(!window.KPIObserverHub){
                           if (mammothLib || typeof mammoth !== 'undefined') {
                               try {
                                   const bufferCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-                                  const res = await (typeof mammoth !== 'undefined' ? mammoth : mammothLib).extractRawText({ arrayBuffer: bufferCopy });
+                                  const mammothApi = typeof mammoth !== 'undefined' ? mammoth : mammothLib;
+                                  const res = await mammothApi.extractRawText({ arrayBuffer: bufferCopy });
+                                  let docxHtml = null;
+                                  if (typeof mammothApi.convertToHtml === 'function') {
+                                      try {
+                                          const htmlRes = await mammothApi.convertToHtml({ arrayBuffer: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+                                          docxHtml = htmlRes && htmlRes.value ? htmlRes.value : null;
+                                      } catch (htmlParseError) {
+                                          console.warn('DOCX table HTML extraction skipped:', htmlParseError);
+                                      }
+                                  }
                                   const cleanedText = cleanupPriorReviewText(res.value);
-                                  window.parseLastMonthMetrics(cleanedText, fileName);
+                                  const docxTableData = docxHtml && typeof window.extractDocxKpiTablesV525 === 'function'
+                                      ? window.extractDocxKpiTablesV525(docxHtml)
+                                      : null;
+                                  window.parseLastMonthMetrics(cleanedText, fileName, docxTableData);
                                   setLastReviewCompletedFromText(cleanedText, fileName);
                               } catch (docxParseError) {
                                   console.error("DOCX Parse Error:", docxParseError);
@@ -4688,15 +4701,27 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
   function normalizeParsedKpiValue(label,value){
     const key=norm(label),original=clean(value),stripped=original.replace(/^\s*[↑→↓▶]\s*/, '').trim(),raw=stripped||original;
     if(/availability|working days|days worked|days present/.test(key)){
-      let m=raw.match(/^(\d{1,3})\s*[\/|\\]\s*(\d{1,3})\s*[\/|\\]\s*(\d{1,3})(?::(\d{1,2}))?(?::(\d{1,2}))?$/);
-      if(m)return `${Number(m[1])} / ${Number(m[2])} / ${String(Number(m[3])).padStart(2,'0')}:${String(Number(m[4]||0)).padStart(2,'0')}${m[5]!==undefined?':'+String(Number(m[5])).padStart(2,'0'):''}`;
-      m=raw.match(/^(\d{6})(?::(\d{1,2}))(?::\d{1,2})?$/);
-      if(m)return `${Number(m[1].slice(0,2))} / ${Number(m[1].slice(2,4))} / ${m[1].slice(4,6)}:${String(Number(m[2])).padStart(2,'0')}`;
+      const hasTime=/\d{1,3}:\d{2}/.test(raw)||/hours?|time|avg|average/.test(key);
+      if(hasTime){
+        let m=raw.match(/^(\d{1,3})\s*[\/|\\]\s*(\d{1,3})\s*[\/|\\]\s*(\d{1,3})(?::(\d{1,2}))?(?::(\d{1,2}))?$/);
+        if(m)return `${Number(m[1])} / ${Number(m[2])} / ${String(Number(m[3])).padStart(2,'0')}:${String(Number(m[4]||0)).padStart(2,'0')}${m[5]!==undefined?':'+String(Number(m[5])).padStart(2,'0'):''}`;
+        m=raw.match(/^(\d{6})(?::(\d{1,2}))(?::\d{1,2})?$/);
+        if(m)return `${Number(m[1].slice(0,2))} / ${Number(m[1].slice(2,4))} / ${m[1].slice(4,6)}:${String(Number(m[2])).padStart(2,'0')}`;
+      }else{
+        const occurrence=raw.replace(/\s*\/\s*/g,' / ').match(/^(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})$/);
+        if(occurrence)return `${Number(occurrence[1])} / ${Number(occurrence[2])} / ${Number(occurrence[3])}`;
+        const days=raw.replace(/\s*\/\s*/g,' / ').match(/^(\d{1,3})\s*\/\s*(\d{1,3})$/);
+        if(days)return `${Number(days[1])} / ${Number(days[2])}`;
+      }
     }
     return raw;
   }
   function canonicalParsedKpiLabel(label){
-    const raw=clean(label),key=norm(raw).replace(/\bpercent\b/g,'').trim();
+    let raw=String(label??'').replace(/\r/g,'\n').split('\n').map(clean).filter(Boolean).join('\n');
+    const mergedAvailability=raw.match(/^availability per shift\s+(total working days\b.*)$/i);
+    if(mergedAvailability)raw=raw.slice(0,raw.length-mergedAvailability[1].length).trim()+'\n'+mergedAvailability[1];
+    if(/\n/.test(raw))return raw;
+    const key=norm(raw).replace(/\bpercent\b/g,'').trim();
     const rules=[
       [/^%\s*call\s*notes?(?:\s*(?:%|percent|accuracy|compliance|rate))?$/i,'% Call Notes'],
       [/^call\s*notes?\s*(?:%|percent|accuracy|compliance|rate)$/i,'% Call Notes'],
@@ -4713,6 +4738,109 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     ];
     for(const [pattern,canonical] of rules)if(pattern.test(raw)||pattern.test(key))return canonical;
     return raw;
+  }
+  function directTableRows(table){
+    const rows=[];
+    const visit=node=>{
+      for(const child of Array.from(node.children||[])){
+        if(child.tagName==='TR')rows.push(child);
+        else if(/^(?:TBODY|THEAD|TFOOT)$/.test(child.tagName))visit(child);
+      }
+    };
+    visit(table);
+    return rows;
+  }
+  function directRowCells(row){return Array.from(row.children||[]).filter(cell=>/^(?:TD|TH)$/.test(cell.tagName));}
+  function docxCellText(cell){
+    const parts=[];
+    const walk=node=>{
+      if(node.nodeType===3){parts.push(node.nodeValue||'');return;}
+      if(node.nodeType!==1)return;
+      const tag=node.tagName.toLowerCase();
+      if(tag==='script'||tag==='style'||tag==='select'||tag==='option')return;
+      if(tag==='br'){parts.push('\n');return;}
+      const block=/^(?:p|div|li|h[1-6]|tr)$/.test(tag);
+      if(block)parts.push('\n');
+      for(const child of Array.from(node.childNodes||[]))walk(child);
+      if(block)parts.push('\n');
+    };
+    walk(cell);
+    const dropdownPlaceholder=/^(?:choose an item\.?|select(?: an? option)?\.?|click or tap here(?: to enter text)?\.?|pick an item\.?)$/i;
+    return parts.join('')
+      .replace(/[\u2060\u200b\ufeff]/g,'')
+      .replace(/[\u25BE\u25BC\u25BD\u2304\u25B4\u25B2]/g,'')
+      .replace(/\r/g,'\n')
+      .split('\n')
+      .map(clean)
+      .filter(line=>line&&!dropdownPlaceholder.test(line))
+      .join('\n');
+  }
+  function extractDocxKpiTablesV525(html){
+    try{
+      if(typeof DOMParser==='undefined')return null;
+      const doc=new DOMParser().parseFromString(String(html||''),'text/html');
+      const isLast=/^(?:last|previous)\s+month\b/i;
+      const isThis=/^(?:this|current)\s+month\b/i;
+      let lastTable=null,currentTable=null;
+      Array.from(doc.querySelectorAll('table')).forEach(table=>{
+        const tableRows=directTableRows(table);
+        for(let i=0;i<tableRows.length;i++){
+          const cells=directRowCells(tableRows[i]);
+          const texts=cells.map(docxCellText);
+          const first=texts.find(Boolean)||'';
+          const isPeriodBand=(isLast.test(first)||isThis.test(first))&&(cells.length<=2||texts.filter(Boolean).length===1);
+          if(!isPeriodBand)continue;
+          let headerIndex=i+1;
+          while(headerIndex<tableRows.length&&!directRowCells(tableRows[headerIndex]).some(cell=>docxCellText(cell)))headerIndex++;
+          if(headerIndex>=tableRows.length)continue;
+          const headerTexts=directRowCells(tableRows[headerIndex]).map(docxCellText);
+          const hasHeaderNames=headerTexts.some(name=>{
+            if(!name||/^(?:n\/?a|na)$/i.test(name.trim()))return false;
+            return looksLikeMetricLabel(name.split('\n')[0]);
+          });
+          if(!hasHeaderNames)continue;
+          let valueIndex=headerIndex+1;
+          while(valueIndex<tableRows.length){
+            const rowTexts=directRowCells(tableRows[valueIndex]).map(docxCellText);
+            if(rowTexts.some(Boolean)&&!rowTexts.filter(Boolean).every(value=>isLast.test(value)||isThis.test(value)))break;
+            valueIndex++;
+          }
+          if(valueIndex>=tableRows.length)continue;
+          const valueTexts=directRowCells(tableRows[valueIndex]).map(docxCellText);
+          if(Math.max(headerTexts.length,valueTexts.length)<2)continue;
+          const metrics={};
+          const count=Math.min(headerTexts.length,valueTexts.length);
+          for(let col=0;col<count;col++){
+            const name=headerTexts[col],value=valueTexts[col];
+            if(!name||!value)continue;
+            if(/^(?:n\/?a|na)$/i.test(name.replace(/\s+/g,' ').trim()))continue;
+            const cleanedName=name.split('\n').map(clean).filter(Boolean).join('\n');
+            if(!cleanedName)continue;
+            const key=canonicalParsedKpiLabel(cleanedName);
+            if(!key||key==='__IGNORE__')continue;
+            const normalized=normalizeParsedKpiValue(key,value);
+            if(!normalized)continue;
+            if(!Object.keys(metrics).some(existing=>norm(existing)===norm(key)))metrics[key]=normalized;
+          }
+          const period=first.replace(/^(?:last|previous|this|current)\s+month\s*[-–—:|]*\s*/i,'').trim();
+          if(Object.keys(metrics).length){
+            const parsed={metrics,period,source:'docx-table'};
+            if(isThis.test(first))currentTable=parsed;
+            else if(!lastTable)lastTable=parsed;
+          }
+          i=valueIndex;
+        }
+      });
+      return lastTable||currentTable;
+    }catch(_){return null;}
+  }
+  window.extractDocxKpiTablesV525=extractDocxKpiTablesV525;
+  function isKpiNameContinuation(previous,next){
+    const p=norm(previous),n=clean(next);
+    if(!p||!n)return false;
+    if(/^availability per shift\b/.test(p)&&/^(?:total working days|days worked|occurrences)\b/i.test(n))return true;
+    if(/^(?:average|avg) (?:personal|break|lunch)/.test(p)&&/^(?:less than or equal to|greater than or equal to|[≤<>]=?)\s*\d+\s*minutes?$/i.test(n))return true;
+    return false;
   }
   function recoverKnownKpiPairs(block,result){
     const labels=block.map((line,index)=>({index,line:clean(line),canonical:canonicalParsedKpiLabel(line)})).filter(item=>item.canonical!=='__IGNORE__')
@@ -4756,6 +4884,11 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       const t=clean(block[i]);
       if(/^(?:N\/?A|NA)$/i.test(t)){slots.push({placeholder:true,key:''});continue;}
       if(metricLineKind(t)!=='label')break;
+      const previous=slots[slots.length-1];
+      if(previous&&!previous.placeholder&&isKpiNameContinuation(previous.key,t)){
+        previous.key=canonicalParsedKpiLabel(previous.key+'\n'+t);
+        continue;
+      }
       const key=canonicalParsedKpiLabel(t);
       if(!key||key==='__IGNORE__')continue;
       if(slots.length&&!slots[slots.length-1].placeholder&&norm(slots[slots.length-1].key)===norm(key))continue;
@@ -4778,13 +4911,14 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
       if(li>=lines.length)break;
       const line=clean(lines[li++]);
       if(slot.placeholder){
+        if(PLACEHOLDER_VALUE_LINE.test(line)||RATING_ONLY_LINE.test(line))continue;
         const same=line.match(/^([A-Za-z][A-Za-z0-9 /()&#.-]{1,55}:)\s*(.+)$/);
         if(same){addCell(same[1],same[2]);continue;}
         if(looksLikeMetricLabel(line)&&!looksLikeMetricValue(line)&&li<lines.length&&looksLikeMetricValue(lines[li])){addCell(line,lines[li++]);continue;}
         addCell('Call Notes Lines Entered',line);
         continue;
       }
-      if(/^availability per shift$/i.test(slot.key)&&li<lines.length&&((isTimeOnly(line)&&isDaysOnly(lines[li]))||(isDaysOnly(line)&&isTimeOnly(lines[li])))){
+      if(/^availability per shift\b/i.test(slot.key)&&li<lines.length&&((isTimeOnly(line)&&isDaysOnly(lines[li]))||(isDaysOnly(line)&&isTimeOnly(lines[li])))){
         addCell(slot.key,line+' '+clean(lines[li++]));
         continue;
       }
@@ -4870,7 +5004,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     return /opportunities\s+last\s+month/i.test(label) ? normalizeParsedOpportunityText(extracted) : extracted;
   }
 
-  window.parseLastMonthMetrics=function(rawText,fileName){
+  window.parseLastMonthMetrics=function(rawText,fileName,docxTableData){
     if(!rawText) return window.previousReviewSnapshot;
     const lines=linesFromFlowText(rawText);
     const previousHeader=/^(?:last|previous)\s+(month|quarter)\b/i;
@@ -4879,10 +5013,13 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const thisIndex=lines.findIndex((x,i)=>i>lastIndex&&currentHeader.test(x));
     const stopIndex=lines.findIndex((x,i)=>i>(thisIndex>-1?thisIndex:lastIndex)&&/^(?:(?:last|previous)\s+(?:month|quarter)\s+(?:daily|monthly)|opportunities\s+(?:last|previous)\s+(?:month|quarter))/i.test(x));
     const headerLabels=lastIndex>-1?metricHeaderLabelsBefore(lines,lastIndex):[];
-    const metrics=lastIndex>-1 ? parseMetricBlock(lines,lastIndex,thisIndex>-1?thisIndex:(stopIndex>-1?stopIndex:lines.length),headerLabels) : {};
+    const rawMetrics=lastIndex>-1 ? parseMetricBlock(lines,lastIndex,thisIndex>-1?thisIndex:(stopIndex>-1?stopIndex:lines.length),headerLabels) : {};
+    const tableMetrics=docxTableData&&docxTableData.metrics&&typeof docxTableData.metrics==='object'?docxTableData.metrics:null;
+    const metrics=tableMetrics&&Object.keys(tableMetrics).length?Object.assign({},tableMetrics):rawMetrics;
     addLegacyAliases(metrics);
     const header=lines[lastIndex]||'', headerMatch=header.match(previousHeader);
-    let previousPeriod=headerMatch?clean(header.slice(headerMatch[0].length).replace(/^[\s\-–—:|]+/,'').replace(/^[(\[]+|[)\]]+$/g,'')):'';
+    let previousPeriod=docxTableData&&docxTableData.period?clean(docxTableData.period):'';
+    if(!previousPeriod)previousPeriod=headerMatch?clean(header.slice(headerMatch[0].length).replace(/^[\s\-–—:|]+/,'').replace(/^[(\[]+|[)\]]+$/g,'')):'';
     if(!previousPeriod&&lastIndex>-1){
       for(let i=lastIndex+1;i<Math.min(lines.length,lastIndex+4);i++){
         const t=clean(lines[i]);
@@ -4902,7 +5039,7 @@ function __legacyV439BuildSummaryPreview() { queueMicrotask(()=>removeDuplicateK
     const snapshot={
       fileName:fileName||'', rawText:String(rawText), previousPeriod, periodKind, metrics,
       opportunities:parsedOpportunities,opportunitiesLastMonth:parsedOpportunities,
-      parserAudit:{version:'v524109-opportunities-direct-apply',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false,opportunitiesFound:!!parsedOpportunities,opportunitiesLength:parsedOpportunities.length}
+      parserAudit:{version:'v525.62-docx-table-kpi-names',source:tableMetrics&&Object.keys(tableMetrics).length?'docx-table':'raw-text',labelCount:Object.keys(metrics).length,valueBoundary:lastIndex>-1?true:false,opportunitiesFound:!!parsedOpportunities,opportunitiesLength:parsedOpportunities.length}
     };
     window.previousReviewSnapshot=snapshot;
     window.previousReviewOpportunitiesLastMonth=parsedOpportunities;
@@ -6778,10 +6915,18 @@ function splitValueRating(raw){
  return {value,rating};
 }
 function normalizeKpiLabel(raw){
- let label=normalizeLabelSymbols(String(raw??'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean).join(' '))
+ const sourceLines=String(raw??'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const cleanLine=line=>normalizeLabelSymbols(line)
   .replace(/\s+([/:,;])/g,'$1').replace(/([/:])\s+/g,'$1 ')
   .replace(/\s+(?:less|greater) than or equal to\s*$/i,'')
   .replace(/\s*[<>]=?\s*$/,'').trim();
+ if(sourceLines.length>1){
+  const multiline=sourceLines.map(cleanLine).filter(Boolean).join('\n');
+  if(/\n/.test(multiline))return multiline;
+ }
+ let label=cleanLine(sourceLines.join(' '));
+ const mergedAvailability=label.match(/^(Availability Per Shift)\s+(Total Working Days\b.*)$/i);
+ if(mergedAvailability)return mergedAvailability[1]+'\n'+cleanLine(mergedAvailability[2]);
  const displayRules=[
   [/^#?\s*of chats$/i,'# of Chats'],
   [/^avg daily chats$/i,'Avg Daily Chats'],
@@ -6814,9 +6959,10 @@ function normalizeParsedValue(label,raw){
    else base=numbers[0];
   }
  }else if(/availability per shift|working days|days worked/i.test(compactLabel)){
-  const normalized=base.replace(/\s*\/\s*/g,' / '),duration=normalized.match(/(\d{1,3}:\d{2}(?::\d{2})?)/),days=normalized.match(/(\d{1,3})\s*\/\s*(\d{1,3})/);
+  const normalized=base.replace(/\s*\/\s*/g,' / '),duration=normalized.match(/(\d{1,3}:\d{2}(?::\d{2})?)/),days=normalized.match(/(\d{1,3})\s*\/\s*(\d{1,3})/),occurrence=normalized.match(/^(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*(\d{1,3})$/);
   if(duration&&days){const time=duration[1].split(':');base=`${+days[1]} / ${+days[2]} / ${+time[0]}:${String(+time[1]).padStart(2,'0')}${time[2]!==undefined?':'+String(+time[2]).padStart(2,'0'):''}`;}
   else if(duration)base=duration[1];
+  else if(occurrence)base=`${+occurrence[1]} / ${+occurrence[2]} / ${+occurrence[3]}`;
   else if(days)base=`${+days[1]} / ${+days[2]}`;
   else base=normalized;
  }else{
@@ -6922,7 +7068,7 @@ let lastRenderedSignature='';
 // KPI keeps its listeners, rating paint and any in-flight edit across a re-render.
 function copyKpiRowStateV524100(source,target){
  const from=[...source.querySelectorAll('input,select,textarea')],to=[...target.querySelectorAll('input,select,textarea')];
- from.forEach((el,index)=>{const into=to[index];if(!into)return;if('value' in into)into.value=el.value;for(const name of Object.keys(el.dataset))if(into.dataset[name]!==el.dataset[name])into.dataset[name]=el.dataset[name]});
+ from.forEach((el,index)=>{const into=to[index];if(!into)return;if('value' in into)into.value=el.value;for(const name of Object.keys(el.dataset))if(into.dataset[name]!==el.dataset[name])into.dataset[name]=el.dataset[name];if(!el.dataset.kpiMultilineLabel&&into.dataset.kpiMultilineLabel)delete into.dataset.kpiMultilineLabel});
 }
 // v524.101: the rebuild reuses the row nodes, but replaceChildren detaches them first, so the browser
 // blurs the focused cell and the caret is lost. Remember which field was being edited and where its
@@ -6979,6 +7125,7 @@ function render(force=false,reason='auto'){
  let optionalIndex=0;
  const pieces=rows.map(r=>{
   const originalLabel=normalizeKpiLabel(r.label),key=r.extra?('optional-kpi-'+(++optionalIndex)):canonical(originalLabel),label=labelEdits.has(key)?labelEdits.get(key):originalLabel,parsed=normalizeParsedValue(label,r.prior),currentRaw=normalizeParsedValue(label,currentValueForPage2(label));
+  const multilineLabel=/\n/.test(label),inputLabel=multilineLabel?label.replace(/\s*\n+\s*/g,' '):label;
   // v61: Parsed is previous-review history only. This Month is sourced from Power BI-backed live fields or a deliberate user edit.
   let currentValue=valueEdits.has(key)?valueEdits.get(key):currentRaw.value;
   if(key==='availability-per-shift'&&currentValue&&!/(?:^|\/)\s*[—-]\s*(?:\/|$)/.test(currentValue))valueEdits.set(key,currentValue);
@@ -6986,12 +7133,12 @@ function render(force=false,reason='auto'){
   const parsedRating=ratingEdits.has('parsed:'+key)?ratingEdits.get('parsed:'+key):parsed.rating;
   const currentRating=ratingEdits.has('current:'+key)?ratingEdits.get('current:'+key):(comparisonRating(label,parsed.value,currentValue)||currentRatingFor(label)||currentRaw.rating);
   return {key,html:'<tr data-column-key="'+esc(key)+'">'+
-   '<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(label)+'" placeholder="'+esc(r.placeholder||'KPI / Measure')+'" aria-label="Editable KPI or measure" data-label-key="'+esc(key)+'"></td>'+
-   '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Last Month value" aria-label="Last Month value for '+esc(label)+'" data-previous-key="'+esc(key)+'"></td>'+
-   '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'" aria-label="Last Month rating for '+esc(label)+'">'+options(parsedRating)+'</select></td>'+
-   '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="This Month value" aria-label="This Month value for '+esc(label)+'" data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
-   '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'" aria-label="This Month rating for '+esc(label)+'">'+options(currentRating)+'</select></td>'+
-   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(label)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>'};
+   '<td class="sbs-kpi-label"><input type="text" class="sbs-kpi-label-input" value="'+esc(inputLabel)+'" placeholder="'+esc(r.placeholder||'KPI / Measure')+'" aria-label="Editable KPI or measure" data-label-key="'+esc(key)+'"'+(multilineLabel?' data-kpi-multiline-label="'+label.split('\n').map(esc).join('&#10;')+'" title="'+esc(inputLabel)+'"':'')+'></td>'+
+   '<td><input type="text" class="sbs-parsed-value sbs-parsed-value-input" value="'+esc(previousValue)+'" placeholder="Last Month value" aria-label="Last Month value for '+esc(inputLabel)+'" data-previous-key="'+esc(key)+'"></td>'+
+   '<td><select class="sbs-parsed-rating" data-rating-key="parsed:'+esc(key)+'" aria-label="Last Month rating for '+esc(inputLabel)+'">'+options(parsedRating)+'</select></td>'+
+   '<td><input class="sbs-current-value" type="text" value="'+esc(currentValue)+'" placeholder="This Month value" aria-label="This Month value for '+esc(inputLabel)+'" data-value-key="'+esc(key)+'" autocomplete="off"></td>'+
+   '<td><select class="sbs-current-rating" data-rating-key="current:'+esc(key)+'" aria-label="This Month rating for '+esc(inputLabel)+'">'+options(currentRating)+'</select></td>'+
+   '<td class="sbs-remove-cell"><button type="button" class="sbs-remove-row" data-remove-key="'+esc(key)+'" aria-label="'+(r.extra?'Remove optional KPI':'Remove '+esc(inputLabel)+' row')+'" title="Remove this row"><i class="fas fa-trash-alt" aria-hidden="true"></i><span class="sbs-remove-text">'+(r.extra?'Remove optional KPI':'Remove')+'</span></button></td></tr>'};
  });
  const existing=new Map([...body.children].map(row=>[row.dataset.columnKey,row]).filter(item=>item[0]));
  const holder=document.createElement('tbody');
@@ -7012,7 +7159,7 @@ function render(force=false,reason='auto'){
  }
  body.querySelectorAll(':scope > tr:not([data-kpi-wired])').forEach(row=>{
   row.dataset.kpiWired='true';
-  const label=row.querySelector('[data-label-key]');if(label)label.addEventListener('input',()=>{labelEdits.set(label.dataset.labelKey,label.value);syncPage3Row(row,'label',label.value)},{passive:true});
+  const label=row.querySelector('[data-label-key]');if(label)label.addEventListener('input',()=>{delete label.dataset.kpiMultilineLabel;label.removeAttribute('title');labelEdits.set(label.dataset.labelKey,label.value);syncPage3Row(row,'label',label.value)},{passive:true});
   const previous=row.querySelector('[data-previous-key]');if(previous)previous.addEventListener('input',()=>{previousValueEdits.set(previous.dataset.previousKey,previous.value);syncPage3Row(row,'previous',previous.value)},{passive:true});
   const value=row.querySelector('[data-value-key]');if(value)value.addEventListener('input',()=>{
    valueEdits.set(value.dataset.valueKey,value.value);
@@ -9492,8 +9639,14 @@ function valueFor(label,m,period){const n=norm(label);
 
 function detailMetrics(detail){return detail?.metrics||detail?.data?.metrics||window.__latestPbiMetrics||window.currentMonthMetrics||window.pbiCache?.metrics||{};}
 function periodOf(detail){return detail?.queryPeriod||detail?.data?.period||detail?.period||window.__latestDataverseDailyData?.period||window.pbiCache?.period||'';}
+function managerOwned(el){
+ if(!el)return false;
+ if(el.dataset?.userTyped==='true'||el.dataset?.currentSource==='manager'||el.dataset?.managerEdited==='true'||el.dataset?.userEdited==='true')return true;
+ try{if(window.isManagerKpiValueV52560?.(el)||window.__managerKpiEditAuthorityV52560?.isOwned?.(el))return true}catch(_){}
+ return false;
+}
 function setControl(el,value){
- if(!el||!good(value))return false;const next=clean(value),old=clean(el.value??el.textContent);if(old===next)return true;
+ if(!el||!good(value)||managerOwned(el))return false;const next=clean(value),old=clean(el.value??el.textContent);if(old===next)return true;
  if('value' in el){el.value=next;el.setAttribute('value',next);el.dataset.cachedKpiValue='true';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}
  else el.textContent=next;return true;
 }
@@ -9503,7 +9656,7 @@ function populateTable(table,m,period){
  const rows=[...table.querySelectorAll('tbody tr:not(.sbs-loading-row)')];let available=0,filled=0,missing=[];
  rows.forEach(row=>{const label=labelFor(row),value=valueFor(label,m,period);if(!good(value)){missing.push(label);return;}available++;
   const target=row.querySelector('.sbs-current-value,input[data-kpi-field="currentValue"],input[data-v207-role="currentValue"],td:nth-child(4) input,td:nth-child(4) [contenteditable="true"],td:nth-child(4)');
-  if(setControl(target,value))filled++;
+  if(managerOwned(target)||setControl(target,value))filled++;
  });return {rows:rows.length,available,filled,missing};
 }
 function mirrorPage3(m,period){
@@ -11657,7 +11810,8 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
     document.querySelectorAll('#page2-sbs-grid tbody tr[data-column-key]').forEach(function (row) {
       var key = row.dataset.columnKey || '';
       if (!key || seen.has(key)) return;
-      var label = (controlValue(row, '.sbs-kpi-label-input') || controlValue(row, '.sbs-kpi-label')).trim();
+      var labelInput = row.querySelector('.sbs-kpi-label-input');
+      var label = String(labelInput?.dataset?.kpiMultilineLabel || controlValue(row, '.sbs-kpi-label-input') || controlValue(row, '.sbs-kpi-label')).trim();
       if (!label) return;
       var previous = cleanValue(controlValue(row, '.sbs-parsed-value-input') || controlValue(row, '.sbs-parsed-value'));
       var current = cleanValue(controlValue(row, '.sbs-current-value'));
@@ -12107,7 +12261,12 @@ window.__PERFORMANCE_REVIEW_CACHE_DATABASES=Object.freeze(databases);window.Save
         margins: { top: 78, bottom: 78, left: 130, right: 130 }
       })], { cantSplit: true }));
       var headers = rows.map(function (item, i) {
-        return cell(x, [p(x, [t(x, upper(item.label), { bold: true, size: 17, color: C.white })], { line: 215, align: 'center' })], {
+        var labelLines = String(item.label || '').replace(/\r/g, '').split('\n').map(upper).filter(Boolean);
+        if (!labelLines.length) labelLines = [upper(item.label)];
+        var headerRuns = labelLines.map(function (line, lineIndex) {
+          return new x.TextRun({ text: line, bold: true, size: 17, color: C.white, font: 'Segoe UI', break: lineIndex ? 1 : undefined });
+        });
+        return cell(x, [p(x, headerRuns, { line: 215, align: 'center' })], {
           width: widths[i], fill: C.navy, borders: box('34577D', 4), vAlign: 'center',
           margins: { top: 70, bottom: 70, left: 30, right: 30 }
         });

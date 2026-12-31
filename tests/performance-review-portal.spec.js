@@ -536,6 +536,129 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Adjusted default KPI values persist across pages and in the DOCX", async ({ page }) => {
+    test.setTimeout(90000);
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+    await page.evaluate(() => {
+      window.__lastCellParseResult = null;
+      window.__kpiFlowHelperRows = [];
+      window.previousReviewSnapshot = { period: "October 2026", metrics: {
+        "Inbound Calls": "45", "Outbound Calls": "120", "Average Talk Time": "04:12",
+        "% Call Notes": "92%", "Call Notes Invoices": "7", "Availability Per Shift": "21 / 19 / 07:45",
+        "AUX Accuracy Average": "95%", "Average Break - 30 Minutes": "00:30",
+        "Average Lunch - 60 Minutes": "01:00", "Average Personal - 10 Minutes": "00:08",
+      } };
+      window.dispatchEvent(new CustomEvent("previous-review-parsed", { detail: {} }));
+      window.__specPanel2EntryAt = performance.now();
+      window.goToPanel2();
+    });
+    await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
+    await revealPanel2(page);
+    await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+    await waitForPortalIdle(page);
+
+    // Fill default KPI rows from Dataverse, then cache the same metrics the page-change
+    // populator reads. This is the path that used to overwrite adjusted values.
+    await page.evaluate(async () => {
+      window.__v496ResponseData = { period: "2026-11",
+        avayaRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_extincalls: 60, cr714_extoutcalls: 12, cr714_acdcalls: 60, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_extincalls: 58, cr714_extoutcalls: 10, cr714_acdcalls: 58, cr714_acdtime: "03:00:00", cr714_staffedtime: "08:00:00", cr714_timeinbreak: "00:30:00", cr714_timeinlunch: "01:00:00", cr714_timeinpersonalmisc: "00:10:00" },
+        ],
+        loginRows: [
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-05", cr714_hoursworked: "08:00:00" },
+          { cr714_agentname: "Avery Abbott", cr714_reportdate: "2026-11-06", cr714_hoursworked: "08:00:00" },
+        ] };
+      await window.loadPage2CurrentMonthV399("test-page-switch-auto", true);
+      const metrics = { period: "2026-11", daysWorked: 2, daysPresent: 2, averageHours: 8, totalWorkingDays: 20,
+        outboundCalls: 11, inboundCalls: 59, averageTalkTimeMinutes: "3:00", averageBreakMinutes: 0.5,
+        averageLunchMinutes: 1, averagePersonalMinutes: 0.17, availabilityPercent: 100 };
+      window.__latestPbiMetrics = metrics;
+      window.currentMonthMetrics = metrics;
+      window.pbiCache = Object.assign(window.pbiCache || {}, { period: "2026-11", metrics });
+      window.__latestDataverseDailyData = Object.assign({}, window.__latestDataverseDailyData || {}, { period: "2026-11", metrics });
+    });
+    await page.waitForTimeout(700);
+
+    const edit = async (selector, value) => {
+      const field = page.locator(selector).first();
+      await field.scrollIntoViewIfNeeded();
+      await field.click();
+      await field.press("Control+A");
+      await page.keyboard.type(value, { delay: 20 });
+      await field.press("Tab");
+      await page.waitForTimeout(250);
+    };
+    await edit('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value', "12345");
+    await edit('#page2-sbs-grid tr[data-column-key^="outbound"] .sbs-current-value', "777");
+    await edit('#page2-sbs-grid tr[data-column-key^="outbound"] .sbs-parsed-value-input', "888");
+    await edit('#page2-sbs-grid tr[data-column-key^="average break"] .sbs-current-value', "00:45");
+    await edit('#page2-sbs-grid tr[data-column-key^="average talk time"] .sbs-kpi-label-input', "Adjusted Talk Time");
+
+    const values = () => page.evaluate(() => ({
+      inbound: document.querySelector('#page2-sbs-grid tr[data-column-key^="inbound"] .sbs-current-value')?.value || "",
+      outbound: document.querySelector('#page2-sbs-grid tr[data-column-key^="outbound"] .sbs-current-value')?.value || "",
+      outboundPrevious: document.querySelector('#page2-sbs-grid tr[data-column-key^="outbound"] .sbs-parsed-value-input')?.value || "",
+      breakValue: document.querySelector('#page2-sbs-grid tr[data-column-key^="average break"] .sbs-current-value')?.value || "",
+      talkLabel: document.querySelector('#page2-sbs-grid tr[data-column-key^="average talk time"] .sbs-kpi-label-input')?.value || "",
+    }));
+    const expected = { inbound: "12345", outbound: "777", outboundPrevious: "888", breakValue: "00:45", talkLabel: "Adjusted Talk Time" };
+    expect(await values()).toEqual(expected);
+
+    await page.locator("#eom-overall-rating").selectOption("meets");
+    await page.locator("#eom-attendance-rating").selectOption("meets");
+    await page.waitForTimeout(200);
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll("#page3-actual-review-document .prd-kpi-table").length), { timeout: 15000 }).toBe(1);
+    await expect.poll(() => page.evaluate(() => document.getElementById("page3-actual-review-document")?.innerText || ""), { timeout: 15000 }).toContain("12345");
+    expect(await values()).toEqual(expected);
+    const step3Text = () => page.evaluate(() => document.getElementById("page3-actual-review-document")?.innerText.replace(/\s+/g, " ") || "");
+    await expect.poll(step3Text, { timeout: 10000 }).toContain("12345");
+    expect(await step3Text()).toContain("777");
+    expect(await step3Text()).toContain("00:45");
+    expect(await step3Text()).toContain("ADJUSTED TALK TIME");
+
+    // Return to Step 2 and go forward again: the cached metrics must not overwrite the edits.
+    await clickControl(page, "#btn-back-to-panel2");
+    await page.waitForTimeout(900);
+    expect(await values()).toEqual(expected);
+    await clickControl(page, "#btn-next-panel2");
+    await page.waitForTimeout(1200);
+    expect(await values()).toEqual(expected);
+    expect(await step3Text()).toContain("12345");
+    expect(await step3Text()).toContain("777");
+
+    // Word export uses the same adjusted default rows.
+    const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
+    await clickControl(page, "#btn-export-review-docx");
+    await downloadPromise;
+    await expect.poll(() => page.evaluate(() => window.__reviewDocxBlob instanceof Blob && window.__reviewDocxBlob.size > 0), { timeout: 30000 }).toBe(true);
+    const docx = await page.evaluate(async () => {
+      const blob = window.__reviewDocxBlob;
+      const zip = await window.JSZip.loadAsync(blob);
+      const file = zip.file("word/document.xml");
+      const xml = file ? await file.async("string") : "";
+      const doc = new DOMParser().parseFromString(xml, "application/xml");
+      const ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      const tableText = (tbl) => [...tbl.getElementsByTagNameNS(ns, "t")].map((t) => t.textContent).join(" ").replace(/\s+/g, " ");
+      const scorecard = [...doc.getElementsByTagNameNS(ns, "tbl")].map(tableText).find((text) => /last month -/i.test(text) && /this month -/i.test(text)) || "";
+      return { scorecard };
+    });
+    expect(docx.scorecard).toContain("12345");
+    expect(docx.scorecard).toContain("777");
+    expect(docx.scorecard).toContain("888");
+    expect(docx.scorecard).toContain("00:45");
+    expect(docx.scorecard).toMatch(/ADJUSTED TALK TIME/i);
+    expect(errors).toEqual([]);
+  });
+
   test("Overall rating is required, preview refresh confirms and panel 3 controls work", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);
@@ -1880,6 +2003,176 @@ test.describe("Performance Review Portal", () => {
     expect(info.thisMonthRating).toBe(`This Month rating for ${info.label}`);
     expect(await page.locator("#panel-2 #page2-sbs-grid tbody tr[data-column-key] .sbs-parsed-value-input").first().getAttribute("placeholder")).toBe(info.placeholders[0]);
     expect(await page.locator("#panel-2 #page2-sbs-grid tbody tr[data-column-key] .sbs-current-value").first().getAttribute("placeholder")).toBe(info.placeholders[1]);
+  });
+
+  test("DOCX KPI parser preserves KPI name line breaks and ignores NA dropdown columns", async ({ page }) => {
+    await stubNetwork(page);
+    await gotoPortal(page);
+    const result = await page.evaluate(() => {
+      const headers = [
+        "Projects/Opps Assigned", "Projects/Opps Completed", "NA", "Oldest Project Date", "Accuracy/Revisions",
+        "Availability Per Shift\nTotal Working Days/Days Worked/ Occurrences for the month",
+        "AUX Issues for the Month", "Average Break - 30 Minutes", "Average Lunch - 60 Minutes", "Average Personal ≤ 10 Minutes"
+      ];
+      const values = ["↑ 24", "↑ 0%", "N/A", "ME", "↑ 0", "21/17/2", "→ 11", "→ 08:49", "→ 53:49", "↑ 00:00"];
+      const headerHtml = headers.map((header) => `<td>${header.split("\n").map((line) => `<p>${line}</p>`).join("")}</td>`).join("");
+      const valueHtml = values.map((value, index) => index === 2
+        ? `<td><select><option>N/A</option><option>Choose an item.</option></select></td>`
+        : `<td><p>${value}</p></td>`).join("");
+      const html = `<html><body><table><tbody>
+        <tr><td colspan="10"><p>Last month - Sep 2026</p></td></tr>
+        <tr>${headerHtml}</tr>
+        <tr>${valueHtml}</tr>
+        <tr><td colspan="10"><p>This month - Oct 2026</p></td></tr>
+        <tr>${headerHtml}</tr>
+        <tr>${valueHtml}</tr>
+      </tbody></table></body></html>`;
+      const rawText = [
+        "Last month - Sep 2026",
+        ...headers.flatMap((header) => header.split("\n")),
+        ...values,
+        "This month - Oct 2026",
+        ...headers.flatMap((header) => header.split("\n")),
+        ...values,
+        "Opportunities Last Month: Sep."
+      ].join("\n");
+      const mergedRaw = rawText.replace("Availability Per Shift\nTotal Working Days/Days Worked/ Occurrences for the month", "Availability Per Shift Total Working Days/Days Worked/ Occurrences for the month");
+      const table = window.extractDocxKpiTablesV525(html);
+      const tableSnap = window.parseLastMonthMetrics("Last month - Sep 2026\nThis month - Oct 2026", "EOM_TestUser_Oct2026.docx", table);
+      const rawSnap = window.parseLastMonthMetrics(rawText, "EOM_TestUser_Oct2026.docx");
+      const mergedSnap = window.parseLastMonthMetrics(mergedRaw, "EOM_TestUser_Oct2026.docx");
+      return {
+        table,
+        tableMetrics: tableSnap.metrics,
+        rawMetrics: rawSnap.metrics,
+        mergedMetrics: mergedSnap.metrics,
+        tableSource: tableSnap.parserAudit.source,
+      };
+    });
+    const multilineKey = "Availability Per Shift\nTotal Working Days/Days Worked/ Occurrences for the month";
+    for (const metrics of [result.tableMetrics, result.rawMetrics, result.mergedMetrics]) {
+      expect(Object.keys(metrics)).toHaveLength(9);
+      expect(metrics[multilineKey]).toBe("21 / 17 / 2");
+      expect(metrics["Projects/Opps Assigned"]).toBe("24");
+      expect(metrics["Projects/Opps Completed"]).toBe("0%");
+      expect(metrics["Oldest Project Date"]).toBe("ME");
+      expect(metrics["Accuracy/Revisions"]).toBe("0");
+      expect(metrics["AUX Issues for the Month"]).toBe("11");
+      expect(metrics["Average Break"]).toBe("08:49");
+      expect(metrics["Average Lunch"]).toBe("53:49");
+      expect(metrics["Average Personal"]).toBe("00:00");
+      expect(Object.keys(metrics).some((key) => /call notes lines entered/i.test(key))).toBe(false);
+      expect(Object.keys(metrics).some((key) => /^n\/?a$/i.test(key))).toBe(false);
+      expect(Object.values(metrics).some((value) => /02:00/.test(value))).toBe(false);
+    }
+    expect(result.table.source).toBe("docx-table");
+    expect(result.tableMetrics).toEqual(result.rawMetrics);
+    expect(result.tableMetrics).toEqual(result.mergedMetrics);
+    expect(result.tableSource).toBe("docx-table");
+  });
+
+  test("Parsed multiline KPI names keep line breaks in Step 2, Page 3 and the DOCX", async ({ page }) => {
+    test.setTimeout(90000);
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+    await page.evaluate(() => {
+      const tableHtml = `<table><tbody>
+        <tr><td colspan="10"><p>Last month - Sep 2026</p></td></tr>
+        <tr>
+          <td><p>Projects/Opps Assigned</p></td><td><p>Projects/Opps Completed</p></td><td><p>NA</p></td><td><p>Oldest Project Date</p></td><td><p>Accuracy/Revisions</p></td>
+          <td><p>Availability Per Shift</p><p>Total Working Days/Days Worked/ Occurrences for the month</p></td>
+          <td><p>AUX Issues for the Month</p></td><td><p>Average Break - 30 Minutes</p></td><td><p>Average Lunch - 60 Minutes</p></td><td><p>Average Personal ≤ 10 Minutes</p></td>
+        </tr>
+        <tr><td><p>↑ 24</p></td><td><p>↑ 0%</p></td><td><p>N/A</p></td><td><p>ME</p></td><td><p>↑ 0</p></td><td><p>21/17/2</p></td><td><p>→ 11</p></td><td><p>→ 08:49</p></td><td><p>→ 53:49</p></td><td><p>↑ 00:00</p></td></tr>
+      </tbody></table>`;
+      const parsed = window.extractDocxKpiTablesV525(tableHtml);
+      window.__lastCellParseResult = null;
+      window.__kpiFlowHelperRows = [];
+      window.__sideBySideLabelEdits?.clear?.();
+      window.previousReviewSnapshot = { fileName: "EOM_TestUser_Oct2026.docx", previousPeriod: "Sep 2026", metrics: parsed.metrics };
+      window.dispatchEvent(new CustomEvent("previous-review-parsed", { detail: window.previousReviewSnapshot }));
+      window.__specPanel2EntryAt = performance.now();
+      window.goToPanel2();
+    });
+    await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 5, null, { timeout: 45000 });
+    await revealPanel2(page);
+    await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+    await waitForPortalIdle(page);
+
+    const step2 = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#page2-sbs-grid tbody tr[data-column-key]")];
+      const row = rows.find((tr) => /availability/i.test(tr.querySelector(".sbs-kpi-label-input")?.value || ""));
+      const input = row?.querySelector(".sbs-kpi-label-input");
+      return {
+        labels: rows.map((tr) => tr.querySelector(".sbs-kpi-label-input")?.value || ""),
+        inputValue: input?.value || "",
+        multiline: input?.dataset.kpiMultilineLabel || "",
+        previous: row?.querySelector(".sbs-parsed-value-input")?.value || "",
+      };
+    });
+    expect(step2.multiline).toMatch(/^Availability Per Shift\nTotal Working Days\s*\/\s*Days Worked\s*\/\s*Occurrences for the month$/);
+    expect(step2.inputValue).not.toContain("\n");
+    expect(step2.inputValue).toContain("Availability Per Shift");
+    expect(step2.previous).toBe("21 / 17 / 2");
+    expect(step2.labels.some((label) => /call notes lines entered/i.test(label))).toBe(false);
+    expect(step2.labels.some((label) => /^n\/?a$/i.test(label))).toBe(false);
+
+    await page.locator("#eom-overall-rating").selectOption("meets");
+    await page.locator("#eom-attendance-rating").selectOption("meets");
+    await clickControl(page, "#btn-next-panel2");
+    await expect.poll(() => page.evaluate(() => document.querySelectorAll("#page3-actual-review-document .prd-kpi-table").length), { timeout: 15000 }).toBe(1);
+    await expect.poll(() => page.evaluate(() => {
+      const row = [...document.querySelectorAll("#page3-connected-kpi-host tr[data-column-key]")].find((tr) => /availability/i.test(tr.querySelector(".sbs-kpi-label-input")?.value || ""));
+      return row?.querySelector("td.sbs-kpi-label")?.classList.contains("kpi-label-long-v532") || false;
+    }), { timeout: 10000 }).toBe(true);
+
+    const step3 = await page.evaluate(() => {
+      const doc = document.getElementById("page3-actual-review-document");
+      const th = [...doc.querySelectorAll(".prd-kpi-head-row th")].find((el) => /Availability Per Shift/i.test(el.textContent || ""));
+      const row = [...document.querySelectorAll("#page3-connected-kpi-host tr[data-column-key]")].find((tr) => /availability/i.test(tr.querySelector(".sbs-kpi-label-input")?.value || ""));
+      const cell = row?.querySelector("td.sbs-kpi-label");
+      return {
+        headerText: th?.textContent || "",
+        headerWhiteSpace: th ? getComputedStyle(th).whiteSpace : "",
+        overlayLabel: cell?.getAttribute("data-kpi-fullname-v532") || "",
+        hostMultiline: row?.querySelector(".sbs-kpi-label-input")?.dataset.kpiMultilineLabel || "",
+        previous: row?.querySelector(".sbs-parsed-value-input")?.value || "",
+      };
+    });
+    expect(step3.headerText).toMatch(/Availability Per Shift\nTotal Working Days/);
+    expect(step3.headerWhiteSpace).toBe("pre-line");
+    expect(step3.overlayLabel).toMatch(/Availability Per Shift\nTotal Working Days/);
+    expect(step3.hostMultiline).toMatch(/Availability Per Shift\nTotal Working Days/);
+    expect(step3.previous).toBe("21 / 17 / 2");
+
+    const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
+    await clickControl(page, "#btn-export-review-docx");
+    await downloadPromise;
+    await expect.poll(() => page.evaluate(() => window.__reviewDocxBlob instanceof Blob && window.__reviewDocxBlob.size > 0), { timeout: 30000 }).toBe(true);
+    const docx = await page.evaluate(async () => {
+      const blob = window.__reviewDocxBlob;
+      const zip = await window.JSZip.loadAsync(blob);
+      const file = zip.file("word/document.xml");
+      const xml = file ? await file.async("string") : "";
+      const doc = new DOMParser().parseFromString(xml, "application/xml");
+      const ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      return [...doc.getElementsByTagNameNS(ns, "tc")]
+        .filter((cell) => /AVAILABILITY PER SHIFT/i.test(cell.textContent || ""))
+        .map((cell) => ({ text: cell.textContent || "", breaks: cell.getElementsByTagNameNS(ns, "br").length }));
+    });
+    expect(docx.length).toBeGreaterThanOrEqual(2);
+    for (const cell of docx) {
+      expect(cell.text).toMatch(/AVAILABILITY PER SHIFT/i);
+      expect(cell.text).toMatch(/TOTAL WORKING DAYS/i);
+      expect(cell.breaks).toBeGreaterThan(0);
+    }
+    expect(errors).toEqual([]);
   });
 
   test("Reduced motion removes transitions and animations", async ({ page }) => {
