@@ -846,6 +846,127 @@ test.describe("Performance Review Portal", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Reset KPI rows restores parsed October values and keeps live values, labels and ratings", async ({ page }) => {
+    test.setTimeout(90000);
+    const errors = [];
+    trackErrors(page, errors);
+    await stubNetwork(page);
+    const s = await staging();
+    await gotoPortal(page);
+    await page.evaluate(s.SETUP);
+    await revealAll(page);
+    await ensurePeriodAndDate(page);
+    await page.evaluate(() => {
+      const pairs = [
+        { label: "Projects/Opps Assigned", value: "" },
+        { label: "Projects/Opps Completed", value: "" },
+        { label: "Oldest Project Date", value: "ME" },
+        { label: "Accuracy/Revisions", value: "↑ 0" },
+        { label: "Availability Per Shift\nTotal Working Days/Days Worked/ Occurrences for the month", value: "23/23/0" },
+        { label: "AUX Issues for the Month", value: "" },
+        { label: "Average Break - 30 Minutes", value: "→ 00:04" },
+        { label: "Average Lunch - 60 Minutes", value: "→ 00:53" },
+        { label: "Average Personal ≤ 10 Minutes", value: "↑ 00:00" }
+      ].map((pair) => ({ ...pair, preserveBlank: true }));
+      const selected = { heading: "This month - Oct 2026", page: 1, pairs };
+      window.__kpiFlowHelperRows = [];
+      window.previousReviewSnapshot = { fileName: "EOM_AnsleeLaRoche_Oct2026.docx", metrics: {} };
+      window.__sideBySideLabelEdits?.clear?.();
+      window.__sideBySidePreviousValueEdits?.clear?.();
+      window.__sideBySideValueEdits?.clear?.();
+      window.__sideBySideRatingEdits?.clear?.();
+      window.__removedSideBySideKeys?.clear?.();
+      window.__lastCellParseResult = { periods: [selected], selectedThisMonthTable: selected, selectedBottomTable: selected, selectedPage: 1, cells: pairs };
+      window.dispatchEvent(new CustomEvent("previous-review-pdf-this-month", { detail: window.__lastCellParseResult }));
+      window.__specPanel2EntryAt = performance.now();
+      window.goToPanel2();
+    });
+    await page.waitForFunction(() => document.querySelectorAll("tr[data-column-key]").length >= 9, null, { timeout: 45000 });
+    await revealPanel2(page);
+    await page.waitForFunction(() => window.__productionFixesReadyV530 === true, null, { timeout: 15000 });
+    await waitForPortalIdle(page);
+
+    const before = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#page2-sbs-grid tbody tr[data-column-key]")];
+      const rowFor = (pattern) => rows.find((row) => new RegExp(pattern, "i").test(row.querySelector(".sbs-kpi-label-input")?.value || ""));
+      const setCurrent = (pattern, value) => {
+        const input = rowFor(pattern)?.querySelector(".sbs-current-value");
+        if (!input) return;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      setCurrent("Availability Per Shift", "21 / 18 / 8:46");
+      setCurrent("Average Break", "1:28");
+      setCurrent("Average Lunch", "50:58");
+      setCurrent("Average Personal", "0:00");
+      const availability = rowFor("Availability Per Shift");
+      const previous = availability?.querySelector(".sbs-parsed-value-input");
+      if (previous) {
+        previous.value = "99 / 99 / 99";
+        previous.dispatchEvent(new Event("input", { bubbles: true }));
+        previous.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      const labels = rows.map((row) => row.querySelector(".sbs-kpi-label-input")?.value || "");
+      if (availability) availability.dataset.testResetTarget = "availability";
+      rowFor("Accuracy\\s*/\\s*Revisions")?.querySelector(".sbs-remove-row")?.click();
+      return { rowCount: rows.length, labels };
+    });
+    expect(before.rowCount).toBe(9);
+    const availabilityRow = page.locator('#page2-sbs-grid tbody tr[data-test-reset-target="availability"]');
+    await availabilityRow.locator(".sbs-parsed-rating").selectOption("ME");
+    await availabilityRow.locator(".sbs-current-rating").selectOption("EE");
+    expect(await page.evaluate(() => {
+      const row = document.querySelector('#page2-sbs-grid tbody tr[data-test-reset-target="availability"]');
+      return {
+        previous: row?.querySelector(".sbs-parsed-rating")?.value || "",
+        current: row?.querySelector(".sbs-current-rating")?.value || ""
+      };
+    })).toEqual({ previous: "ME", current: "EE" });
+    const labelsBefore = before.labels;
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await clickControl(page, "#sbs-restore-rows");
+    await expect.poll(() => page.evaluate(() => {
+      const box = document.getElementById("review-draft-toast-v525");
+      return box ? { text: box.textContent, shown: box.classList.contains("show") } : null;
+    }), { timeout: 15000 }).toEqual({ text: "KPI rows reset to the original parsed values.", shown: true });
+    await page.waitForTimeout(600);
+
+    const after = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#page2-sbs-grid tbody tr[data-column-key]")];
+      const info = rows.map((row) => ({
+        key: row.dataset.columnKey || "",
+        label: row.querySelector(".sbs-kpi-label-input")?.value || "",
+        multiline: row.querySelector(".sbs-kpi-label-input")?.dataset.kpiMultilineLabel || "",
+        previous: row.querySelector(".sbs-parsed-value-input")?.value || "",
+        current: row.querySelector(".sbs-current-value")?.value || "",
+        previousRating: row.querySelector(".sbs-parsed-rating")?.value || "",
+        currentRating: row.querySelector(".sbs-current-rating")?.value || ""
+      }));
+      const byKey = Object.fromEntries(info.map((row) => [row.key, row]));
+      return { info, byKey };
+    });
+    expect(after.info).toHaveLength(9);
+    expect(after.info.map((row) => row.label).sort()).toEqual([...labelsBefore].sort());
+    expect(after.byKey["availability per shift total working days days worked occurrences for the month"]).toMatchObject({
+      previous: "23 / 23 / 0",
+      current: "21 / 18 / 8:46",
+      previousRating: "ME",
+      currentRating: "EE"
+    });
+    expect(after.byKey["availability per shift total working days days worked occurrences for the month"].multiline).toMatch(/^Availability Per Shift\nTotal Working Days/);
+    expect(after.byKey["average break 30 minutes"]).toMatchObject({ label: "Average Break - 30 Minutes", previous: "00:04", current: "1:28" });
+    expect(after.byKey["average lunch 60 minutes"]).toMatchObject({ label: "Average Lunch - 60 Minutes", previous: "00:53", current: "50:58" });
+    expect(after.byKey["average personal less than or equal to 10 minutes"]).toMatchObject({ previous: "00:00", current: "0:00" });
+    expect(after.byKey["accuracy revisions"]).toMatchObject({ label: "Accuracy/ Revisions", previous: "0" });
+    for (const key of ["projects opps assigned", "projects opps completed", "oldest project date", "aux issues for the month"]) {
+      expect(after.byKey[key]?.previous || "").toBe("");
+    }
+    expect(JSON.stringify(after.info.map((row) => row.previous))).not.toContain("21 / 17 / 2");
+    expect(errors).toEqual([]);
+  });
+
   test("Tools menu has a group role, named items and arrow key navigation", async ({ page }) => {
     const errors = [];
     trackErrors(page, errors);

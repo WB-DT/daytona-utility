@@ -7133,6 +7133,24 @@ function selectedRows(){
  }
  return {selected,rows:rows.filter(r=>!removed.has(canonical(r.label)))};
 }
+function parsedPriorRowsForResetV52564(){
+ const result=window.__lastCellParseResult||{},selected=result.selectedThisMonthTable||chooseThisMonthTable(result.periods);
+ let rows=[];
+ if(selected?.pairs?.length)rows=dedupePairs(selected.pairs).map(x=>({label:x.label,prior:x.value}));
+ else{
+  const flow=(window.__kpiFlowHelperRows||[]).filter(r=>clean(r?.label)&&clean(r?.value));
+  const source=flow.length?flow:Object.entries(window.previousReviewSnapshot?.metrics||{}).map(([label,value])=>({label,value}));
+  rows=dedupePairs(source.map(x=>({label:clean(x.label),value:clean(x.value)}))).map(x=>({label:x.label,prior:x.value}));
+ }
+ const map={};
+ rows.forEach(r=>{
+  const label=normalizeKpiLabel(r.label),key=canonical(label);if(!key)return;
+  const parsed=normalizeParsedValue(label,r.prior);
+  map[key]={key,label,value:parsed.value,rating:parsed.rating};
+ });
+ return map;
+}
+window.__kpiParsedPriorRowsV52564=parsedPriorRowsForResetV52564;
 let lastRenderedSignature='';
 // v524.100: write freshly rendered values onto a row node that is already on screen, so the same
 // KPI keeps its listeners, rating paint and any in-flight edit across a re-render.

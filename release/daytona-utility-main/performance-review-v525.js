@@ -696,6 +696,76 @@ function pruneKpiRowsToBaseline() {
   if (removed) normalizeRatingColors();
   return removed;
 }
+function resetRowKey(row) { return clean(row?.dataset?.columnKey || row?.dataset?.kpiId || '').toLowerCase(); }
+function resetMapSet(name, key, value) {
+  const map = window[name] || (window[name] = new Map());
+  if (typeof map.set === 'function') map.set(key, value); else map[key] = value;
+}
+function resetMapDelete(name, key) {
+  const map = window[name]; if (!map) return;
+  if (typeof map.delete === 'function') map.delete(key); else delete map[key];
+}
+function copyControlDataset(el) {
+  const out = {};
+  if (el?.dataset) Object.keys(el.dataset).forEach(k => { out[k] = el.dataset[k]; });
+  return out;
+}
+function controlTextValue(el) {
+  if (!el) return '';
+  return 'value' in el ? String(el.value ?? '') : String(el.textContent ?? '');
+}
+function snapshotResetRows() {
+  const rows = new Map();
+  document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
+    if (row.classList.contains('sbs-loading-row')) return;
+    const key = resetRowKey(row); if (!key) return;
+    const label = row.querySelector('.sbs-kpi-label-input');
+    const previous = row.querySelector('.sbs-parsed-value-input,.sbs-parsed-value');
+    const current = row.querySelector('.sbs-current-value');
+    const previousRating = row.querySelector('.sbs-parsed-rating');
+    const currentRating = row.querySelector('.sbs-current-rating');
+    rows.set(key, {
+      manual: row.dataset.manualKpi === 'true' || row.dataset.customKpi === 'true',
+      label: { value: controlTextValue(label), title: label?.title || '', dataset: copyControlDataset(label) },
+      previous: { value: controlTextValue(previous), dataset: copyControlDataset(previous) },
+      current: { value: controlTextValue(current), dataset: copyControlDataset(current) },
+      previousRating: { value: clean(previousRating?.value).toUpperCase(), dataset: copyControlDataset(previousRating) },
+      currentRating: { value: clean(currentRating?.value).toUpperCase(), dataset: copyControlDataset(currentRating) }
+    });
+  });
+  return rows;
+}
+function applyControlSnapshot(el, snapshot) {
+  if (!el || !snapshot) return;
+  const value = String(snapshot.value ?? '');
+  if ('value' in el) {
+    el.value = value;
+    if (value) el.setAttribute('value', value); else el.removeAttribute('value');
+  }
+  if (el.dataset) {
+    Object.keys(el.dataset).forEach(k => { delete el.dataset[k]; });
+    Object.entries(snapshot.dataset || {}).forEach(([k, v]) => { if (v !== undefined && v !== null) el.dataset[k] = String(v); });
+  }
+  if (snapshot.title !== undefined) el.title = snapshot.title;
+}
+function applyParsedPrevious(row, key, parsed) {
+  const previous = row.querySelector('.sbs-parsed-value-input,.sbs-parsed-value');
+  if (!previous) return;
+  const value = String(parsed?.value ?? '');
+  if ('value' in previous) {
+    previous.value = value;
+    if (value) previous.setAttribute('value', value); else previous.removeAttribute('value');
+  } else {
+    previous.textContent = value || '—';
+  }
+  if (previous.dataset) {
+    previous.dataset.userEdited = 'false';
+    delete previous.dataset.userTyped;
+    delete previous.dataset.currentSource;
+  }
+  if (value) resetMapSet('__sideBySidePreviousValueEdits', key, value);
+  else resetMapDelete('__sideBySidePreviousValueEdits', key);
+}
 async function runSync() {
   if (syncBusy) return;
   syncBusy = true;
@@ -703,10 +773,19 @@ async function runSync() {
   if (button) button.disabled = true;
   try {
     if (kpiDirty() && !window.confirm('Reset will restore the original parsed KPI values, restore removed rows, and discard the changes saved for this review. Continue?')) return;
+    const parsedPrior = (typeof window.__kpiParsedPriorRowsV52564 === 'function' ? window.__kpiParsedPriorRowsV52564() : {}) || {};
+    const rowsBeforeReset = snapshotResetRows();
+    rowsBeforeReset.forEach((snapshot, key) => {
+      const ownedCurrent = snapshot.current.dataset.currentSource === 'manager' || snapshot.current.dataset.userTyped === 'true';
+      if (ownedCurrent) {
+        snapshot.keepCurrent = false;
+        resetMapDelete('__sideBySideValueEdits', key);
+      }
+    });
     window.__sbsUserRemovedAllRowsV529 = false;
     window.__removedSideBySideKeys?.clear?.();
-    try { window.clearManualKpiRatingsV139?.(); } catch (_) {}
-    try { sessionStorage.removeItem('performanceReview.manualKpiRatings.v139'); } catch (_) {}
+    window.__sideBySidePreviousValueEdits?.clear?.();
+    window.__sideBySideLabelEdits?.clear?.();
     window.__kpiTrackedEditsV224 = [];
     try { window.__managerKpiEditAuthorityV52560?.clearCurrent?.(); } catch (_) {}
     window.__sbsUserEditingV99 = false;
@@ -717,7 +796,52 @@ async function runSync() {
       else if (typeof window.__v416Aggregation?.refresh === 'function') await window.__v416Aggregation.refresh();
     } catch (error) { console.warn('[v525 sync]', error); }
     await new Promise(resolve => setTimeout(resolve, 250));
-    restoreBaseline();
+    applyingBaseline = true;
+    try {
+      document.querySelectorAll(KPI_ROW_SELECTOR).forEach(row => {
+        if (row.classList.contains('sbs-loading-row')) return;
+        const key = resetRowKey(row); if (!key) return;
+        const snapshot = rowsBeforeReset.get(key);
+        const parsed = parsedPrior[key];
+        if (snapshot) {
+          const label = row.querySelector('.sbs-kpi-label-input');
+          if (label) applyControlSnapshot(label, snapshot.label);
+        }
+        if (snapshot?.manual) {
+          applyControlSnapshot(row.querySelector('.sbs-parsed-value-input,.sbs-parsed-value'), snapshot.previous);
+        } else if (parsed) {
+          applyParsedPrevious(row, key, parsed);
+        }
+        if (snapshot && snapshot.keepCurrent !== false) {
+          const current = row.querySelector('.sbs-current-value');
+          if (current) {
+            const renderedValue = controlTextValue(current);
+            applyControlSnapshot(current, snapshot.current);
+            const restoredValue = String(snapshot.current.value ?? '');
+            if (restoredValue && restoredValue !== renderedValue) resetMapSet('__sideBySideValueEdits', key, restoredValue);
+            else if (!restoredValue) resetMapDelete('__sideBySideValueEdits', key);
+          }
+        }
+        if (snapshot) {
+          const previousRating = row.querySelector('.sbs-parsed-rating');
+          const currentRating = row.querySelector('.sbs-current-rating');
+          if (previousRating) {
+            applyControlSnapshot(previousRating, snapshot.previousRating);
+            window.SBSRatingController?.paint?.(previousRating, snapshot.previousRating.value);
+            resetMapSet('__sideBySideRatingEdits', 'parsed:' + key, snapshot.previousRating.value);
+          }
+          if (currentRating) {
+            applyControlSnapshot(currentRating, snapshot.currentRating);
+            window.SBSRatingController?.paint?.(currentRating, snapshot.currentRating.value);
+            resetMapSet('__sideBySideRatingEdits', 'current:' + key, snapshot.currentRating.value);
+          }
+        }
+      });
+    } finally {
+      applyingBaseline = false;
+    }
+    kpiEdited = false;
+    captureBaseline(true);
     pruneKpiRowsToBaseline();
     [120, 500, 1200, 2400, 3400].forEach(delay => setTimeout(pruneKpiRowsToBaseline, delay));
     const store = readStore();
