@@ -1,10 +1,11 @@
 # Local app skills
 
 Local working copy of the app workflow skills for this project.
-Imported from the Freebuff account on 2026-12-15. Power BI skills were added on 2026-12-16 from the sibling `pbi-agent-skills` catalog. There are 26 skills.
+Imported from the Freebuff account on 2026-12-15. Power BI skills were added on 2026-12-16 from the sibling `pbi-agent-skills` catalog. The `agent-command` entry point was added on 2026-12-31. There are 27 committed skill folders (36 in the full local working copy).
 
 ## Workflow order
 
+0. `agent-command` — single entry point for a start-to-finish run: routes roles and skills, looks up missing agents, saves state for chats/models/branches, and exports the separate Copilot pack under `agent-packs/copilot/`.
 1. `html-app-team` — main workflow for build, change, test or review of an HTML app (Stages 0–10).
 2. Release loop: `app-release-director` calls `app-security-pass`, `app-perf-pass`, `app-horde-lead`, `app-fix-order`, `app-regression-pass` and `app-release-packager`.
 3. Persona passes called by `app-horde-lead`: `app-horde-newbie`, `app-horde-power`, `app-horde-chaos`, `app-horde-a11y`, `app-horde-mobile`.

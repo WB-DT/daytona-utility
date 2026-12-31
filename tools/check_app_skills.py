@@ -23,6 +23,7 @@ SKILLS = ROOT / ".agents" / "skills"
 TOOLS = ROOT / "tools"
 
 EXPECTED = [
+    "agent-command",
     "app-a11y-audit",
     "app-fix-order",
     "app-horde-a11y",
