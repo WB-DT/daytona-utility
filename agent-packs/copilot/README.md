@@ -134,3 +134,5 @@ Each role reads `.github/skills/agent-command/references/roles.md` for its full 
 ## Keep in sync
 
 The source of truth for the shared skill is `.agents/skills/agent-command/` in this repo. Run `tools/package_agent_command.py` after editing it. It copies the skill and replaces `.agents/skills/` paths with `.github/skills/` for the Copilot pack, then installs the pack under this repo's `.github/`. `--check` reports drift and validates the pack and the installed copy.
+
+Repeatable checks: `uv run --no-project python -I tests/test_agent_command.py` runs the helper lifecycle in a temporary git repo and tests pack/installed sync in a temporary copy, then checks this repo's pack.

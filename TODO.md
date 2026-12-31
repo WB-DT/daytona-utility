@@ -111,3 +111,12 @@
 - [ ] Decide whether the temporary Test rep filter should stay visible to Rep accounts (it lets any signed-in user browse all reps' rows client-side).
 - [x] Final accessibility pass: labelled main landmark ("Performance review workspace"); Playwright confirms labelled main landmark and Step 3 heading order; suite 16 passed; test report updated and published.
 - [x] Re-ran five horde passes on production; updated reports (7 fixed, NB-02 not reproduced, open Low NB-01/AY-03/AY-04/MB-04); production Playwright 16 passed; published.
+
+## Agent command entry point (2026-12-31)
+- [x] Added Freebuff `agent-command` skill with the role map, start-to-finish workflow, model-tier switch prompts, state/handoff rules and `CARD.md`.
+- [x] Added `.agents/skills/agent-command/scripts/agent_state.py` for `.agent-runs/<run-id>/` parameters, history, plan, checks and git branch/HEAD/dirty snapshots.
+- [x] Packaged seven Copilot custom agents plus the mirrored skill and instructions under `agent-packs/copilot/`.
+- [x] Added `tools/package_agent_command.py` sync/check; smoke-tested the helper in a temporary git repo; pack check passes.
+- [x] Installed the Copilot pack under `.github/` (`agents/`, `skills/agent-command/`, `copilot-instructions.md`); the sync tool now checks the pack and the installed copy.
+- [x] Published agent-command in commit `12839f54` to `origin/main`; raw GitHub files return 200 and GitHub Pages serves the skill and pack README. Copilot CLI loaded `Agent Command` and reported the resumed run state/drift; live helper validate/resume and roundtable checks pass.
+- [x] Added repeatable `tests/test_agent_command.py`: helper lifecycle in a temporary git repo and pack/installed sync in a temporary copy (3 tests pass).
