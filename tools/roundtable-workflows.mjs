@@ -89,6 +89,7 @@ function normalizeWorkflow(raw, index = 0) {
     title: cleanLine(raw.title || 'Untitled request', 160) || 'Untitled request',
     severity: ['high', 'medium', 'low'].includes(raw.severity) ? raw.severity : 'medium',
     app: cleanLine(raw.app || '', 60),
+    projectId: cleanLine(raw.projectId || '', 100),
     from: cleanLine(raw.from || 'Teammate', 60) || 'Teammate',
     session: cleanLine(raw.session || '', 60),
     status,
@@ -162,6 +163,7 @@ export function decorateWorkflow(workflow) {
     title: workflow.title,
     severity: workflow.severity,
     app: workflow.app,
+    projectId: workflow.projectId,
     from: workflow.from,
     session: workflow.session,
     status: workflow.status,
@@ -228,6 +230,11 @@ function reminderDateKey(value) {
 export function matchTrackerProject(request, apps = []) {
   const list = (Array.isArray(apps) ? apps : []).filter(app => app && typeof app.id === 'string' && app.id);
   if (!list.length || !request) return null;
+  const linkedId = trackerLabel(request.projectId || '');
+  if (linkedId) {
+    const linked = list.find(app => trackerLabel(app.id) === linkedId);
+    if (linked) return linked;
+  }
   const appText = trackerLabel(request.app);
   const titleText = trackerLabel(request.title);
   const appById = id => list.find(app => trackerLabel(app.id) === trackerLabel(id)) || null;
@@ -362,7 +369,7 @@ export function attachWorkflowSummary(state, { apps = [], now = Date.now() } = {
   let internalWorkflowsThisWeek = 0;
   for (const workflow of workflows) {
     if (!workflow) continue;
-    const app = matchTrackerProject({ app: workflow.app, title: workflow.title }, projects);
+    const app = matchTrackerProject({ app: workflow.app, title: workflow.title, projectId: workflow.projectId }, projects);
     if (app) withWorkflow.add(app.id);
     const stamp = Date.parse(workflow.updatedAt || workflow.completedAt || workflow.createdAt || '');
     if (Number.isFinite(stamp) && stamp >= startMs && stamp < endMs) {
@@ -443,6 +450,7 @@ function createWorkflow(request, nowIso) {
     title: cleanLine(request.title || 'Untitled request', 160) || 'Untitled request',
     severity: ['high', 'medium', 'low'].includes(request.severity) ? request.severity : 'medium',
     app: cleanLine(request.app || '', 60),
+    projectId: cleanLine(request.projectId || '', 100),
     from: cleanLine(request.from || 'Teammate', 60) || 'Teammate',
     session: cleanLine(request.session || '', 60),
     status: 'active',
@@ -599,12 +607,15 @@ export function syncWorkflows({ filePath, requests = [], now = Date.now() } = {}
       changed = true;
     } else {
       byRequest.delete(request.id);
+      const projectId = cleanLine(request.projectId || '', 100);
       if (workflow.title !== cleanLine(request.title || workflow.title, 160)
         || workflow.severity !== (['high', 'medium', 'low'].includes(request.severity) ? request.severity : workflow.severity)
-        || workflow.app !== cleanLine(request.app || '', 60)) {
+        || workflow.app !== cleanLine(request.app || '', 60)
+        || workflow.projectId !== projectId) {
         workflow.title = cleanLine(request.title || workflow.title, 160) || workflow.title;
         workflow.severity = ['high', 'medium', 'low'].includes(request.severity) ? request.severity : workflow.severity;
         workflow.app = cleanLine(request.app || '', 60);
+        workflow.projectId = projectId;
         workflow.updatedAt = nowIso;
         changed = true;
       }

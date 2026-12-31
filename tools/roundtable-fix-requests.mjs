@@ -131,6 +131,7 @@ function normalizeRequest(raw, index = 0) {
     title,
     details: cleanFixText(raw.details || raw.description || '', 2000),
     app: cleanFixLine(raw.app || raw.project || '', 60),
+    projectId: cleanFixLine(raw.projectId || raw.project_id || '', 100),
     from: cleanFixLine(raw.from || raw.requestedBy || 'Teammate', 60) || 'Teammate',
     session: cleanFixLine(raw.session || 'shared', 60) || 'shared',
     status,
@@ -361,6 +362,7 @@ export function applyFixRequestAction(filePath, rawAction, input = {}) {
       title,
       details: input.details ?? input.description ?? '',
       app: input.app ?? input.project ?? '',
+      projectId: input.projectId ?? input.project_id ?? '',
       from: input.from ?? input.requestedBy ?? 'Teammate',
       session: input.session ?? 'shared',
       status: 'open'
@@ -411,11 +413,15 @@ export function applyFixRequestAction(filePath, rawAction, input = {}) {
       }
       if (input.details !== undefined) { next.details = cleanFixText(input.details, 2000); changed = true; }
       if (input.app !== undefined) { next.app = cleanFixLine(input.app, 60); changed = true; }
+      if (input.projectId !== undefined || input.project_id !== undefined) {
+        next.projectId = cleanFixLine(input.projectId ?? input.project_id ?? '', 100);
+        changed = true;
+      }
       if (input.severity !== undefined || input.priority !== undefined) {
         next.severity = normalizeFixSeverity(input.severity ?? input.priority);
         changed = true;
       }
-      if (!changed) throw new FixRequestError('Add a title, details, app or severity to edit.');
+      if (!changed) throw new FixRequestError('Add a title, details, project, app or severity to edit.');
       request = next;
     }
     requests[targetIndex] = request;

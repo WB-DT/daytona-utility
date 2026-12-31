@@ -236,9 +236,10 @@ try {
       { id: 'fix-rem-4', status: 'open', title: 'Workforce open', app: 'Workforce', completedAt: null }
     ];
     const remindersMissing = buildTrackerReminders({ requests: reminderRequests, apps: reminderApps, todayKey: '2026-12-30' });
-    check('tracker reminder matches projects by name or alias and skips unmatched or open requests',
+    check('tracker reminder matches projects by linked id, name or alias and skips unmatched or open requests',
       matchTrackerProject({ app: 'ACT' }, reminderApps)?.id === 'act-managers'
       && matchTrackerProject({ app: 'Performance Review Portal' }, reminderApps)?.id === 'performance-review'
+      && matchTrackerProject({ app: 'Round table', projectId: 'workforce', title: 'Portal note' }, reminderApps)?.id === 'workforce'
       && matchTrackerProject({ app: 'Round table', title: 'Round table update' }, reminderApps) === null
       && remindersMissing.has('fix-rem-1') && remindersMissing.get('fix-rem-1')?.appId === 'workforce'
       && remindersMissing.get('fix-rem-1')?.appName === 'Workforce Project' && remindersMissing.get('fix-rem-1')?.reason === 'missing'
@@ -293,6 +294,20 @@ try {
       && usageSummary.withoutActivityCount === 3
       && usageSummary.projectsWithoutActivityThisWeek?.map(item => item.id).join(',') === 'performance-review,act-managers,bevlytiq-sales-hub',
       JSON.stringify(usageSummary));
+    const linkedUsageSummary = attachWorkflowSummary({
+      id: 'workflows',
+      workflows: [
+        { id: 'wf-link-1', app: 'Round table', projectId: 'workforce', title: 'Mentions ACT', updatedAt: '2026-12-30T11:00:00' },
+        { id: 'wf-link-2', app: 'Round table', title: 'Internal work', updatedAt: '2026-12-30T11:05:00' }
+      ]
+    }, { apps: usageApps, now: new Date('2026-12-30T12:00:00') }).usageSummary || {};
+    check('workflow summary uses linked project ids before app names',
+      linkedUsageSummary.usedThisWeek === 2
+      && linkedUsageSummary.projectWorkflowsThisWeek === 1
+      && linkedUsageSummary.internalWorkflowsThisWeek === 1
+      && linkedUsageSummary.usedProjectIds?.join(',') === 'workforce'
+      && linkedUsageSummary.withoutActivityCount === 3,
+      JSON.stringify(linkedUsageSummary));
   }
   scratchDir = join(tempRoot, 'test-results', scratchId);
   const port = await freePort();
@@ -529,7 +544,8 @@ try {
     const unknownFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'missing-fix' }) });
     const badFixAction = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'explode', id: 'fix-high-old' }) });
     const malformedFix = await fetch(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' });
-    check('fix request API rejects invalid input', badFixSeverity.status === 400 && badFixTitle.status === 400 && badFixId.status === 400 && unknownFix.status === 404 && badFixAction.status === 400 && malformedFix.status === 400, JSON.stringify({ severity: badFixSeverity.status, title: badFixTitle.status, id: badFixId.status, unknown: unknownFix.status, action: badFixAction.status, malformed: malformedFix.status }));
+    const unknownProjectFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'add', severity: 'low', title: 'Bad project', projectId: 'missing-project' }) });
+    check('fix request API rejects invalid input', badFixSeverity.status === 400 && badFixTitle.status === 400 && badFixId.status === 400 && unknownFix.status === 404 && badFixAction.status === 400 && malformedFix.status === 400 && unknownProjectFix.status === 400 && /Unknown monitored project/.test(unknownProjectFix.body?.error || ''), JSON.stringify({ severity: badFixSeverity.status, title: badFixTitle.status, id: badFixId.status, unknown: unknownFix.status, action: badFixAction.status, malformed: malformedFix.status, project: unknownProjectFix.status, projectError: unknownProjectFix.body?.error }));
 
     const claimedFix = await getJson(`${base}/api/fix-requests`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', id: 'fix-high-old', by: 'Buffy' }) });
     const claimNote = (await getJson(`${base}/api/team-hub`)).body.notes.find(note => note.id === claimedFix.body.entry?.id);
@@ -1256,8 +1272,15 @@ try {
     const fixDialogBefore = await page.evaluate(() => ({ open: document.getElementById('fix-request-dialog')?.open === true, inlineForm: Boolean(document.querySelector('#fix-requests #fix-request-form')) }));
     await page.locator('#fix-request-open').click();
     await page.waitForFunction(() => document.getElementById('fix-request-dialog')?.open === true, null, { timeout: 5000 });
-    const fixDialogOpen = await page.evaluate(() => ({ open: document.getElementById('fix-request-dialog')?.open === true, modal: document.getElementById('fix-request-dialog')?.matches(':modal') === true, focus: document.activeElement?.id || '', formInside: Boolean(document.querySelector('#fix-request-dialog #fix-request-form')) }));
-    check('fix request button opens the new-request modal with the title focused', fixDialogBefore.open === false && fixDialogBefore.inlineForm === false && fixDialogOpen.open && fixDialogOpen.modal && fixDialogOpen.focus === 'fix-request-title' && fixDialogOpen.formInside, JSON.stringify({ fixDialogBefore, fixDialogOpen }));
+    const fixDialogOpen = await page.evaluate(() => ({
+      open: document.getElementById('fix-request-dialog')?.open === true,
+      modal: document.getElementById('fix-request-dialog')?.matches(':modal') === true,
+      focus: document.activeElement?.id || '',
+      formInside: Boolean(document.querySelector('#fix-request-dialog #fix-request-form')),
+      projectOptions: [...(document.getElementById('fix-request-project')?.options || [])].map(option => [option.value, option.textContent || '']),
+      appInput: Boolean(document.getElementById('fix-request-app'))
+    }));
+    check('fix request button opens the new-request modal with the title focused and a monitored-project picker', fixDialogBefore.open === false && fixDialogBefore.inlineForm === false && fixDialogOpen.open && fixDialogOpen.modal && fixDialogOpen.focus === 'fix-request-title' && fixDialogOpen.formInside && fixDialogOpen.projectOptions.length === 4 && fixDialogOpen.projectOptions[0]?.[0] === '' && fixDialogOpen.projectOptions[0]?.[1] === 'Internal or unassigned' && fixDialogOpen.projectOptions.some(option => option[0] === 'act-managers' && option[1] === 'ACT + Manager Console') && fixDialogOpen.appInput === false, JSON.stringify({ fixDialogBefore, fixDialogOpen }));
 
     await page.locator('#fix-request-add').click();
     await page.waitForFunction(() => document.getElementById('fix-requests-error')?.hidden === false, null, { timeout: 5000 });
@@ -1265,21 +1288,23 @@ try {
     check('fix request form validates an empty title inline and keeps focus', fixValidation.errorHidden === false && fixValidation.error.includes('Add a short title') && fixValidation.focus === 'fix-request-title' && fixValidation.count === fixServerBeforeUi.requests.length && fixValidation.dialogOpen, JSON.stringify(fixValidation));
 
     await page.locator('#fix-request-severity').selectOption('high');
-    await page.locator('#fix-request-app').fill('ACT');
+    await page.locator('#fix-request-project').selectOption('act-managers');
     await page.locator('#fix-request-title').fill('UI high fix <img src=x onerror=window.__fixUiXss=1>');
     await page.locator('#fix-request-details').fill('Details from UI');
     await page.locator('#fix-request-from').fill('UI Tester');
     await page.locator('#fix-request-add').click();
-    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && document.getElementById('fix-request-dialog')?.open === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].some(node => (node.textContent || '').startsWith('New fix request [HIGH] UI high fix')), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.getElementById('fix-request-title')?.value === '' && document.getElementById('fix-request-project')?.value === '' && document.getElementById('fix-request-add')?.disabled === false && document.getElementById('fix-request-dialog')?.open === false && [...document.querySelectorAll('#fix-requests-list .fix-request')].some(node => (node.querySelector('.fix-request-title')?.textContent || '') === 'UI high fix') && [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].some(node => (node.textContent || '').startsWith('New fix request [HIGH] UI high fix')), null, { timeout: 8000 });
     const fixServerAfterUi = (await getJson(`${base}/api/fix-requests`)).body;
     const uiFix = fixServerAfterUi.requests.find(item => item.title === 'UI high fix');
     const uiFixId = uiFix?.id || '';
     const uiSession = await page.evaluate(() => window.RoundTable.getTeamHubSessionId());
-    const fixAdded = await page.evaluate(() => ({
+    const fixAdded = await page.evaluate(id => ({
       ids: [...document.querySelectorAll('#fix-requests-list .fix-request')].map(node => node.dataset.requestId || ''),
       titleValue: document.getElementById('fix-request-title')?.value || '',
       detailsValue: document.getElementById('fix-request-details')?.value || '',
-      appValue: document.getElementById('fix-request-app')?.value || '',
+      projectValue: document.getElementById('fix-request-project')?.value || '',
+      cardProjectId: document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`)?.dataset.projectId || '',
+      cardMeta: document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"] .fix-request-meta`)?.textContent || '',
       button: document.getElementById('fix-request-add')?.textContent || '',
       errorHidden: document.getElementById('fix-requests-error')?.hidden,
       dialogOpen: document.getElementById('fix-request-dialog')?.open === true,
@@ -1287,8 +1312,8 @@ try {
       hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-text')?.textContent || '',
       hubFrom: [...document.querySelectorAll('#team-hub-notes .team-hub-note')].find(note => (note.querySelector('.team-hub-note-text')?.textContent || '').startsWith('New fix request [HIGH] UI high fix'))?.querySelector('.team-hub-note-from')?.textContent || '',
       xss: window.__fixUiXss
-    }));
-    check('fix request composer adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.appValue === '' && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.dialogOpen === false && fixAdded.focus === 'fix-request-open' && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
+    }), uiFixId);
+    check('fix request composer links the picked project, adds a high request, updates the queue and posts to Team Hub', Boolean(uiFix) && uiFix.severity === 'high' && uiFix.app === 'ACT + Manager Console' && uiFix.projectId === 'act-managers' && uiFix.from === 'UI Tester' && uiFix.details === 'Details from UI' && uiFix.session === uiSession && fixServerAfterUi.counts.highOpen === 4 && fixServerAfterUi.counts.active === 6 && fixAdded.ids.join(',') === fixServerAfterUi.requests.map(item => item.id).join(',') && fixAdded.ids.indexOf(uiFixId) === 3 && fixAdded.titleValue === '' && fixAdded.detailsValue === '' && fixAdded.projectValue === '' && fixAdded.cardProjectId === 'act-managers' && fixAdded.cardMeta.startsWith('ACT + Manager Console · ') && fixAdded.button === 'Add fix request' && fixAdded.errorHidden === true && fixAdded.dialogOpen === false && fixAdded.focus === 'fix-request-open' && fixAdded.hubFirst === `New fix request [HIGH] UI high fix (ACT + Manager Console) — Details from UI [${uiFixId}]` && fixAdded.hubFrom === 'UI Tester' && fixAdded.xss === undefined, JSON.stringify({ uiFix, fixAdded }));
 
     await page.locator(`#fix-requests-list .fix-request[data-request-id="${uiFixId}"] button[data-fix-action="done"]`).click();
     await page.waitForFunction(id => document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`)?.classList.contains('is-done'), uiFixId, { timeout: 8000 });
@@ -1298,7 +1323,7 @@ try {
       const item = document.querySelector(`#fix-requests-list .fix-request[data-request-id="${id}"]`);
       return { status: item?.querySelector('.fix-request-status')?.textContent || '', button: item?.querySelector('button[data-fix-action]')?.dataset.fixAction || '', hubFirst: [...document.querySelectorAll('#team-hub-notes .team-hub-note-text')].map(node => node.textContent || '').find(text => text.startsWith('Fixed fix request [HIGH] UI high fix')) || '' };
     }, uiFixId);
-    check('fix request card marks done, updates counts and posts the fix note', uiFixDone?.status === 'done' && uiFixDone.completedAt && uiFixDone.resolution.includes('Marked done') && fixDoneState.counts.done === 2 && fixDoneView.status.startsWith('Done') && fixDoneView.button === 'reopen' && fixDoneView.hubFirst.startsWith('Fixed fix request [HIGH] UI high fix (ACT) — Marked done'), JSON.stringify({ uiFixDone, fixDoneView }));
+    check('fix request card marks done, updates counts and posts the fix note', uiFixDone?.status === 'done' && uiFixDone.completedAt && uiFixDone.resolution.includes('Marked done') && fixDoneState.counts.done === 2 && fixDoneView.status.startsWith('Done') && fixDoneView.button === 'reopen' && fixDoneView.hubFirst.startsWith('Fixed fix request [HIGH] UI high fix (ACT + Manager Console) — Marked done'), JSON.stringify({ uiFixDone, fixDoneView }));
 
     const reminderToday = localDateKey(new Date());
     const actTrackerPath = join(tempRoot, 'test-results', 'act-managers', 'roundtable', 'tracker.json');

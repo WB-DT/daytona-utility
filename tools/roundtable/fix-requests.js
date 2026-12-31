@@ -33,7 +33,7 @@
       counts: state?.counts || null,
       requests: list.map(item => [
         item.id, item.updatedAt, item.status, item.severity, item.title, item.details,
-        item.app, item.from, item.claimedBy, item.resolution, item.completedAt
+        item.app, item.projectId, item.from, item.claimedBy, item.resolution, item.completedAt
       ])
     });
   }
@@ -94,6 +94,7 @@
     item.dataset.requestId = request.id;
     item.dataset.severity = request.severity;
     item.dataset.status = request.status;
+    if (request.projectId) item.dataset.projectId = request.projectId;
 
     const head = makeNode('div', 'fix-request-head');
     const severity = makeNode('span', `fix-request-severity is-${request.severity}`, SEVERITY_LABELS[request.severity] || 'Medium');
@@ -104,7 +105,11 @@
     item.append(head);
 
     const metaParts = [];
-    if (request.app) metaParts.push(request.app);
+    const linkedApp = Array.isArray(RT.state?.apps)
+      ? RT.state.apps.find(app => app && app.id === request.projectId)
+      : null;
+    const projectLabel = request.app || linkedApp?.name || '';
+    if (projectLabel) metaParts.push(projectLabel);
     if (request.from) metaParts.push(`from ${request.from}`);
     const created = relativeTime(request.ts) || clockTime(request.ts);
     if (created) metaParts.push(created);
@@ -195,7 +200,11 @@
     const title = String(els.title?.value || '').trim();
     const severity = String(els.severity?.value || 'medium').toLowerCase();
     const details = String(els.details?.value || '').trim();
-    const app = String(els.app?.value || '').trim();
+    const apps = Array.isArray(RT.state?.apps) ? RT.state.apps : [];
+    const selectedProjectId = String(els.project?.value || '');
+    const project = apps.find(app => app && app.id === selectedProjectId) || null;
+    const projectId = project ? project.id : '';
+    const app = project ? String(project.name || project.id).trim() : '';
     const from = String(els.from?.value || '').trim();
     if (!title) {
       showError('Add a short title so the agent knows what to fix.');
@@ -215,10 +224,10 @@
     }
     try {
       const session = typeof RT.getTeamHubSessionId === 'function' ? RT.getTeamHubSessionId() : 'shared';
-      await postRequest({ action: 'add', severity, title, details, app, from: from || 'Teammate', session });
+      await postRequest({ action: 'add', severity, title, details, app, projectId, from: from || 'Teammate', session });
       if (els.title) els.title.value = '';
       if (els.details) els.details.value = '';
-      if (els.app) els.app.value = '';
+      if (els.project) els.project.value = '';
       showError('');
       closeDialog();
     } catch (error) {
@@ -258,22 +267,31 @@
     }
   }
 
-  function populateAppOptions() {
-    if (!els.appOptions) return;
+  function populateProjectOptions() {
+    if (!els.project) return;
     const apps = Array.isArray(RT.state?.apps) ? RT.state.apps : [];
-    els.appOptions.replaceChildren();
+    const current = els.project.value;
+    els.project.replaceChildren();
+    const internal = document.createElement('option');
+    internal.value = '';
+    internal.textContent = 'Internal or unassigned';
+    els.project.appendChild(internal);
     apps.forEach(app => {
-      if (!app || !app.id || app.id === 'all' || !app.name || app.name === app.id) return;
+      if (!app || !app.id || app.id === 'all') return;
+      const name = String(app.name || app.id).trim();
+      if (!name) return;
       const option = document.createElement('option');
-      option.value = app.name;
-      els.appOptions.appendChild(option);
+      option.value = app.id;
+      option.textContent = name;
+      els.project.appendChild(option);
     });
+    els.project.value = [...els.project.options].some(option => option.value === current) ? current : '';
   }
 
   function openDialog(opener) {
     if (!els.dialog) return;
     dialogOpener = opener || document.activeElement;
-    populateAppOptions();
+    populateProjectOptions();
     showError('');
     if (typeof els.dialog.showModal === 'function') {
       if (!els.dialog.open) els.dialog.showModal();
@@ -302,8 +320,7 @@
       dialog: document.getElementById('fix-request-dialog'),
       form: document.getElementById('fix-request-form'),
       severity: document.getElementById('fix-request-severity'),
-      app: document.getElementById('fix-request-app'),
-      appOptions: document.getElementById('fix-request-app-options'),
+      project: document.getElementById('fix-request-project'),
       title: document.getElementById('fix-request-title'),
       details: document.getElementById('fix-request-details'),
       from: document.getElementById('fix-request-from'),

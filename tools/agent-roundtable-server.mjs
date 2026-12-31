@@ -1843,6 +1843,21 @@ const server = createServer(async (request, response) => {
     }
     try {
       const body = await readJsonBody(request, 30000);
+      if (body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'projectId')) {
+        const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+        if (projectId) {
+          const project = sortedDiscoveredApps().find(item => item.id === projectId);
+          if (!project) {
+            sendJson(response, 400, { error: `Unknown monitored project "${projectId}".` });
+            return;
+          }
+          body.projectId = project.id;
+          body.app = displayNameFor(project.id, project.meta);
+        } else {
+          body.projectId = '';
+          body.app = '';
+        }
+      }
       const result = applyFixRequestAction(fixRequestsFilePath(), body.action || body.type || '', body);
       const entry = postFixRequestFeedNote(result.feed, result.action, result.request);
       const state = readFixRequestsState();
