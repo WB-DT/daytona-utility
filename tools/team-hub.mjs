@@ -63,7 +63,9 @@ Commands:
       --severity <level>  high, medium or low (default: medium)
       --title <text>      Short title (required; --text also works)
       --details <text>    Full detail (optional)
-      --app <name>        Related app or project (optional)
+      --project <id>      Monitored project id; links the request and sets its app name (optional)
+      --project-id <id>   Same as --project
+      --app <name>        Free-text app name for internal or unassigned work (optional)
       --from <name>       Who asked for the fix (default: Teammate)
       --session <id>      Chat/session id (default: shared)
   request-claim   Mark the next fix request in progress
@@ -109,7 +111,8 @@ Files (safe to read directly, write carefully from other tools):
 Examples:
   node tools/team-hub.mjs post --from "Buffy" --role "Coordinator" --text "Reporting app build started." --session main --project reporting-suite
   node tools/team-hub.mjs presence --id qa-chat --label "QA chat" --role "QA" --status active --summary "Running the horde pass"
-  node tools/team-hub.mjs request-add --severity high --title "Save drops the manager note" --details "Steps to reproduce..." --app act --from "QA"
+  node tools/team-hub.mjs request-add --severity high --title "Save drops the manager note" --details "Steps to reproduce..." --project act-managers --from "QA"
+  node tools/team-hub.mjs request-add --severity low --title "Internal round-table fix" --app "Round table" --from "QA"
   node tools/team-hub.mjs request-claim --id <id> --by "Buffy"`;
   console.log(text);
   process.exit(exitCode);
@@ -214,6 +217,25 @@ function fixRequestsFile() {
   return join(HUB_DIR, FIX_REQUESTS_FILE);
 }
 
+function monitoredProjects() {
+  const projects = [];
+  try {
+    for (const entry of readdirSync(RESULTS_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'team-hub') continue;
+      const roundtableDir = join(RESULTS_DIR, entry.name, 'roundtable');
+      if (!existsSync(roundtableDir)) continue;
+      const meta = readJson(join(roundtableDir, 'app.json'), {});
+      if (meta && typeof meta === 'object' && meta.teamHub === true) continue;
+      const displayName = meta && typeof meta === 'object' ? cleanLine(meta.displayName || '', 100) : '';
+      const fallback = entry.name.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+      projects.push({ id: entry.name, name: displayName || fallback || entry.name });
+    }
+  } catch {
+    // Keep the projects found so far when the results folder cannot be read.
+  }
+  return projects.sort((a, b) => a.id.localeCompare(b.id));
+}
+
 function conversationSavingsFile() {
   return join(HUB_DIR, CONVERSATION_SAVINGS_FILE);
 }
@@ -248,13 +270,29 @@ function runFixRequestAction(command, args) {
     'request-reopen': 'reopen', 'reopen-request': 'reopen', 'fix-request-reopen': 'reopen'
   };
   const action = actionMap[command];
+  const projectRef = cleanLine(args.project ?? args['project-id'] ?? args.projectId ?? args.project_id ?? '', 100);
+  let linkedProject = null;
+  if (action === 'add' && projectRef) {
+    const projects = monitoredProjects();
+    linkedProject = projects.find(project => project.id === projectRef) || null;
+    if (!linkedProject) {
+      const known = projects.map(project => project.id).join(', ') || 'none';
+      throw new Error(`Unknown monitored project "${projectRef}". Use one of: ${known}.`);
+    }
+  }
+  const actionArgs = { ...args };
+  delete actionArgs.project;
+  delete actionArgs['project-id'];
+  delete actionArgs.projectId;
+  delete actionArgs.project_id;
   const result = applyFixRequestAction(fixRequestsFile(), action, {
-    ...args,
+    ...actionArgs,
     title: args.title ?? args.text,
     details: args.details ?? args.description,
     resolution: args.note ?? args.resolution,
     by: args.by ?? args.from,
-    from: action === 'add' ? (args.from ?? args.requestedBy) : args.from
+    from: action === 'add' ? (args.from ?? args.requestedBy) : args.from,
+    ...(linkedProject ? { projectId: linkedProject.id, app: linkedProject.name } : {})
   });
   const entry = postNoteEntry({ ...result.feed, source: 'cli' });
   appendLog({

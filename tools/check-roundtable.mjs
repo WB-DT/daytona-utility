@@ -588,6 +588,26 @@ try {
     const nextExpected = (await getJson(`${base}/api/fix-requests`)).body.counts.nextId;
     check('fix request CLI lists active priority order and next request', cliFixList.status === 0 && cliFixListJson.requests?.length > 0 && cliFixListJson.requests.every(item => item.status !== 'done') && cliFixListJson.requests[0]?.id === 'fix-high-old' && cliFixAll.status === 0 && cliFixAllJson.requests?.some(item => item.id === cliFixId && item.status === 'done') && cliNext.status === 0 && cliNextJson.request?.id === nextExpected && cliNextJson.request?.id === 'fix-high-old', JSON.stringify({ status: cliFixList.status, active: cliFixListJson.requests?.map(item => item.id), allDone: cliFixAllJson.requests?.filter(item => item.status === 'done').map(item => item.id), next: cliNextJson.request?.id, nextExpected }));
 
+    const projectCliRoot = join(tempRoot, 'cli-project-check');
+    mkdirSync(join(projectCliRoot, 'tools', 'roundtable'), { recursive: true });
+    mkdirSync(join(projectCliRoot, 'test-results', 'act-managers', 'roundtable'), { recursive: true });
+    for (const rel of ['team-hub.mjs', 'roundtable-tracker.mjs', 'roundtable-fix-requests.mjs', 'roundtable-workflows.mjs', 'team-hub-conversations.mjs']) {
+      cpSync(join(ROOT, 'tools', rel), join(projectCliRoot, 'tools', rel));
+    }
+    cpSync(join(ROOT, 'tools', 'roundtable', 'tracker-rules.js'), join(projectCliRoot, 'tools', 'roundtable', 'tracker-rules.js'));
+    writeFileSync(join(projectCliRoot, 'test-results', 'act-managers', 'roundtable', 'app.json'), JSON.stringify({ id: 'act-managers', displayName: 'ACT + Manager Console' }));
+    const runProjectCli = (...cliArgs) => spawnSync(process.execPath, [join(projectCliRoot, 'tools', 'team-hub.mjs'), ...cliArgs], { cwd: projectCliRoot, encoding: 'utf8' });
+    const projectCliQueuePath = join(projectCliRoot, 'test-results', 'team-hub', 'roundtable', 'fix-requests.json');
+    const cliLinkedRaw = runProjectCli('request-add', '--severity', 'medium', '--title', 'Linked CLI fix', '--details', 'Project link from CLI', '--project', 'act-managers', '--from', 'CLI Bot', '--session', 'cli-linked');
+    let cliLinked = {};
+    try { cliLinked = JSON.parse(cliLinkedRaw.stdout); } catch { cliLinked = {}; }
+    const cliLinkedSaved = existsSync(projectCliQueuePath) ? JSON.parse(readFileSync(projectCliQueuePath, 'utf8')) : {};
+    const cliLinkedRequest = (cliLinkedSaved.requests || []).find(item => item.id === cliLinked.request?.id);
+    check('fix request CLI links a monitored project by id and sets its app name', cliLinkedRaw.status === 0 && cliLinked.request?.projectId === 'act-managers' && cliLinked.request?.app === 'ACT + Manager Console' && (cliLinked.entry?.text || '').includes('(ACT + Manager Console)') && cliLinkedRequest?.projectId === 'act-managers' && cliLinkedRequest?.app === 'ACT + Manager Console', JSON.stringify({ status: cliLinkedRaw.status, stderr: cliLinkedRaw.stderr, request: cliLinked.request, entry: cliLinked.entry, saved: cliLinkedRequest }));
+    const cliBadProjectRaw = runProjectCli('request-add', '--severity', 'low', '--title', 'Bad CLI project', '--project-id', 'missing-project');
+    const cliBadSaved = existsSync(projectCliQueuePath) ? JSON.parse(readFileSync(projectCliQueuePath, 'utf8')) : {};
+    check('fix request CLI rejects an unknown monitored project id', cliBadProjectRaw.status !== 0 && /Unknown monitored project "missing-project"/.test(cliBadProjectRaw.stderr || '') && /act-managers/.test(cliBadProjectRaw.stderr || '') && (cliBadSaved.requests || []).length === (cliLinkedSaved.requests || []).length, JSON.stringify({ status: cliBadProjectRaw.status, stderr: cliBadProjectRaw.stderr, before: (cliLinkedSaved.requests || []).length, after: (cliBadSaved.requests || []).length }));
+
     // Automated workflows: every fix request becomes a five-stage workflow driven by request state.
     const wfPath = join(tempRoot, 'test-results', 'team-hub', 'roundtable', 'workflows.json');
     const wfAdded = addedFix.body.workflows?.workflows?.find(item => item.requestId === addedFixId);
