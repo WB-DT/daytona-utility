@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Publishes the local round-table snapshot to the roundtable-updates branch on
 // GitHub every 5 minutes (override with ROUNDTABLE_PUBLISH_BRANCH). Each
-// snapshot commit is built on top of the current origin/roundtable-updates tip
-// (or origin/main when the branch does not exist yet) with a temporary index
-// and pushed without force. The publisher never commits to main and never moves
-// local branches or the index, so developer commits and pushes on main are not
-// interrupted. If the update branch moves before the push lands, the snapshot
-// commit is rebuilt on the new tip and retried.
+// snapshot is one fresh commit whose parent is the current origin/main tip and
+// whose tree is origin/main plus the local roundtable-published snapshot. The
+// branch is replaced with a lease-protected force push, so the branch rules and
+// app files stay current and its history stays one commit deep. The publisher
+// never commits to main and never moves local branches or the index, so
+// developer commits and pushes on main are not interrupted. If main or the
+// update branch moves before the push lands, the snapshot commit is rebuilt and
+// retried.
 // Usage:
 //   node tools/roundtable-publish.mjs [--once] [--dry-run] [--port 4417]
 import { execFileSync } from 'node:child_process';
@@ -120,30 +122,57 @@ function snapshotFiles() {
   return files.concat(media);
 }
 
-// Returns the commit that the next snapshot commit builds on: the update
-// branch tip when the branch exists, otherwise the current main tip.
-function remoteBase() {
+// Fetches the current main tip and, when it exists, the current update branch
+// tip. The branch tip is the expected value for the force-with-lease push.
+function remoteTips() {
   const branchRef = `refs/heads/${BRANCH}`;
-  if (git(['ls-remote', '--heads', 'origin', branchRef]).trim()) {
-    git(['fetch', 'origin', `+${branchRef}:refs/remotes/origin/${BRANCH}`, '--quiet']);
-    return git(['rev-parse', `refs/remotes/origin/${BRANCH}`]).trim();
+  const listed = git(['ls-remote', '--heads', 'origin', 'refs/heads/main', branchRef]);
+  const refs = new Map();
+  for (const line of listed.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (sha && ref) refs.set(ref, sha);
   }
+  if (!refs.get('refs/heads/main')) throw new Error('origin/main not found');
   git(['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--quiet']);
-  return git(['rev-parse', 'refs/remotes/origin/main']).trim();
+  const main = git(['rev-parse', 'refs/remotes/origin/main']).trim();
+  let branch = '';
+  if (refs.has(branchRef)) {
+    git(['fetch', 'origin', `+${branchRef}:refs/remotes/origin/${BRANCH}`, '--quiet']);
+    branch = git(['rev-parse', `refs/remotes/origin/${BRANCH}`]).trim();
+  }
+  return { main, branch };
 }
 
-// Builds a snapshot commit whose parent is the fetched update branch tip.
-// Returns '' when the remote tree already matches the snapshot.
-function buildSnapshotCommit(remote, files, message, indexEnv) {
-  git(['read-tree', remote], { env: indexEnv });
+function remoteMainTip() {
+  const out = git(['ls-remote', '--heads', 'origin', 'refs/heads/main']).trim();
+  return out ? out.split(/\s+/)[0] : '';
+}
+
+// Builds one snapshot commit on top of base (origin/main). The snapshot folder
+// from main is dropped before the current local snapshot is added, so media
+// that main still tracks does not leak into the update branch tree. Returns ''
+// when the branch tip is already a single commit on base with this tree.
+function buildSnapshotCommit(base, branchTip, files, message, indexEnv) {
+  git(['read-tree', base], { env: indexEnv });
+  git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', 'roundtable-published'], { env: indexEnv });
   for (const file of files) {
     const blob = git(['hash-object', '-w', '--no-filters', file.path]).trim();
     git(['update-index', '--add', '--cacheinfo', `100644,${blob},${file.repoPath}`], { env: indexEnv });
   }
   const tree = git(['write-tree'], { env: indexEnv }).trim();
-  const remoteTree = git(['rev-parse', `${remote}^{tree}`]).trim();
-  if (tree === remoteTree) return '';
-  return git(['commit-tree', tree, '-p', remote, '-m', message]).trim();
+  if (branchTip) {
+    const branchTree = git(['rev-parse', `${branchTip}^{tree}`]).trim();
+    const parents = git(['rev-list', '--parents', '-n', '1', branchTip]).trim().split(/\s+/).slice(1);
+    if (tree === branchTree && parents.length === 1 && parents[0] === base) return '';
+  }
+  return git(['commit-tree', tree, '-p', base, '-m', message]).trim();
+}
+
+function pushSnapshot(commit, expectedBranchTip) {
+  const ref = `refs/heads/${BRANCH}`;
+  // A lease makes the replacement safe: reject the push if another writer moved
+  // the branch after it was fetched. An empty expected value requires no branch.
+  git(['push', `--force-with-lease=${ref}:${expectedBranchTip}`, 'origin', `${commit}:${ref}`]);
 }
 
 function wait(ms) {
@@ -165,22 +194,26 @@ async function publishSnapshot(snapshot) {
   let lastReason = '';
   try {
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
-      let remote = '';
+      let tips = null;
       try {
-        remote = remoteBase();
+        tips = remoteTips();
       } catch (e) {
         lastReason = 'fetch failed: ' + (e?.message || e);
       }
-      if (remote) {
+      if (tips) {
         try {
           rmSync(indexEnv.GIT_INDEX_FILE, { force: true });
-          const commit = buildSnapshotCommit(remote, files, message, indexEnv);
+          const commit = buildSnapshotCommit(tips.main, tips.branch, files, message, indexEnv);
           if (!commit) return { ok: true, changed: false };
-          try {
-            git(['push', 'origin', `${commit}:refs/heads/${BRANCH}`]);
-            return { ok: true, changed: true };
-          } catch (e) {
-            lastReason = 'push failed: ' + (e?.message || e);
+          if (remoteMainTip() !== tips.main) {
+            lastReason = 'origin/main moved before push; retrying on the new main tip';
+          } else {
+            try {
+              pushSnapshot(commit, tips.branch);
+              return { ok: true, changed: true };
+            } catch (e) {
+              lastReason = 'push failed: ' + (e?.message || e);
+            }
           }
         } catch (e) {
           lastReason = 'commit failed: ' + (e?.message || e);

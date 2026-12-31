@@ -14,16 +14,32 @@
   const AGENT_BY_ID = new Map(AGENTS.map(agent => [agent.id, agent]));
   const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:4417' : '';
   const PUBLISHED_BRANCH = 'roundtable-updates';
+  const GITHUB_PAGES = /github\.io$/i.test(location.hostname || '');
+  const PUBLISHED_POLL_MS = 45000;
+  const SNAPSHOT_STALE_MS = 15 * 60 * 1000;
   // Online snapshots live on the roundtable-updates branch, not on main.
   function publishedUrl(path) {
     const clean = String(path || '').replace(/^\/+/, '');
-    const githubPages = /github\.io$/i.test(location.hostname || '');
     const owner = (location.hostname || '').split('.')[0];
     const repo = (location.pathname || '').split('/').filter(Boolean)[0] || '';
-    if (githubPages && owner && repo) {
+    if (GITHUB_PAGES && owner && repo) {
       return `https://raw.githubusercontent.com/${owner}/${repo}/${PUBLISHED_BRANCH}/roundtable-published/${clean}`;
     }
     return `./roundtable-published/${clean}`;
+  }
+  function snapshotStatus(meta, now = Date.now()) {
+    const publishedAt = meta && typeof meta.publishedAt === 'string' ? meta.publishedAt : '';
+    const date = new Date(publishedAt);
+    if (!publishedAt || Number.isNaN(date.getTime())) {
+      return { publishedAt: '', label: 'Snapshot publish time unavailable', title: '', stale: true };
+    }
+    const label = `Published ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    return {
+      publishedAt: date.toISOString(),
+      label,
+      title: date.toLocaleString(),
+      stale: Math.max(0, now - date.getTime()) > SNAPSHOT_STALE_MS
+    };
   }
   const trackerRules = window.RoundTableTracker || {};
   const talkFilterRules = window.RoundTableTalkFilters || {};
@@ -43,7 +59,7 @@
   const state = {
     paused: false,
     offline: false,
-    pollMs: 1500,
+    pollMs: GITHUB_PAGES ? PUBLISHED_POLL_MS : 1500,
     pollTimer: null,
     appId: null,
     apps: [],
@@ -86,6 +102,7 @@
     trackerDialogBase: null,
     trackerSaving: false,
     pollSeq: 0,
+    snapshotPublishedAt: '',
     hordeSignature: '',
     appStatsSignature: '',
     logPathShown: ''
@@ -138,6 +155,8 @@
     pollMeta: document.getElementById('poll-meta'),
     liveRegion: document.getElementById('live-region'),
     banner: document.getElementById('server-banner'),
+    snapshotMeta: document.getElementById('snapshot-meta'),
+    snapshotBanner: document.getElementById('snapshot-banner'),
     trackerMonth: document.getElementById('tracker-month'),
     trackerPrev: document.getElementById('tracker-prev'),
     trackerNext: document.getElementById('tracker-next'),
@@ -389,7 +408,7 @@
   }
 
   Object.assign(RT, {
-    AGENTS, AGENT_BY_ID, API_BASE, PUBLISHED_BRANCH, publishedUrl, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
+    AGENTS, AGENT_BY_ID, API_BASE, PUBLISHED_BRANCH, PUBLISHED_POLL_MS, SNAPSHOT_STALE_MS, GITHUB_PAGES, publishedUrl, snapshotStatus, reducedMotion, INITIAL_WINDOW, ARCHIVE_PAGE, LIVE_FRESH_MS,
     SPEAKER_NAMES, SVG_NS, TRACKER_METRICS, trackerRules, talkFilterRules, state, el,
     clamp, relativeTime, liveUpdateFresh, clockTime, agentName, agentInitial, messageAuthor, messageInitial, dateKeyLocal, monthKeyLocal, isMonthKey, monthLabel, shiftMonth, longDateLabel, shortDateLabel, monthDayList, round2, formatMoney, formatHours, formatCount, emptyTracker, trackerFor,
     hubNoteTag, hubProjectKey, hubProjectTagMatches, hubProjectForTag, currentHubScope, hubNoteInScope, hubNotesInScope, hubProjectLabel, hubScopeTotalCount, hubScopeHasMore,

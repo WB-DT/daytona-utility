@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Isolated checks for the round-table snapshot publisher:
-// 1. update branch is missing -> branch starts from the main tip, snapshot is pushed, main is unchanged
-// 2. update branch moves during the first push attempt -> publisher retries on the new branch tip
-// 3. local main has an unpushed commit and dirty files -> snapshot goes to the update branch, local main and work stay as they are
+// 1. update branch is missing -> one snapshot commit is created directly on the main tip, main is unchanged
+// 2. update branch moves during the first push attempt -> lease rejects it and the publisher retries on main
+// 3. local main has an unpushed commit and dirty files -> branch uses remote main, local main and work stay as they are
 // 4. staged change on a snapshot file -> publisher still publishes and keeps the staged change
-// plus media cleanup, missing screenshot warning, and the 20 MB size limit.
+// plus branch tree freshness, media cleanup, missing screenshot warning, and the 20 MB size limit.
 // Runs in a temporary git repo with a stub round-table API server, so the live repo is not touched.
 // Each run uses its own temp folder and a free port, so parallel runs do not collide.
 // Run from any folder: node tools/check-roundtable-publish.mjs
@@ -41,7 +41,9 @@ function subject(cwd, ref) {
   return git(cwd, ['log', '-1', '--format=%s', ref]).trim();
 }
 function write(dir, name, text) {
-  writeFileSync(join(dir, name), text, 'utf8');
+  const path = join(dir, name);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text, 'utf8');
 }
 function readText(path) {
   return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
@@ -86,15 +88,16 @@ function pushOther(message, files) {
   return rev(other, 'HEAD');
 }
 
-// Checks that the update branch tip is a snapshot commit on expectedParent and that the stub state reached it.
+// Checks that the update branch tip is one snapshot commit directly on expectedParent (current main) and that the stub state reached it.
 function checkRemoteSnapshot(prefix, expectedParent, expectedCount) {
   const tip = originTrim(['rev-parse', BRANCH]);
   const parent = originTrim(['rev-parse', `${BRANCH}~1`]);
   const title = originTrim(['log', '-1', '--format=%s', BRANCH]);
+  const branchAboveMain = originTrim(['rev-list', '--count', `${expectedParent}..${BRANCH}`]);
   check(
-    `${prefix}: update branch tip is a snapshot on the expected commit`,
-    /^chore\(roundtable\): publish snapshot /.test(title) && parent === expectedParent,
-    `${title} @ ${parent} (want parent ${expectedParent})`,
+    `${prefix}: update branch tip is a single snapshot commit on the expected commit`,
+    /^chore\(roundtable\): publish snapshot /.test(title) && parent === expectedParent && branchAboveMain === '1',
+    `${title} @ ${parent} (want parent ${expectedParent}; commits above main ${branchAboveMain})`,
   );
   const state = JSON.parse(originGit(['show', `${BRANCH}:roundtable-published/state.json`]));
   check(`${prefix}: snapshot carries state count ${expectedCount}`, state.count === expectedCount, JSON.stringify(state));
@@ -173,12 +176,17 @@ try {
 
   // Case 1: update branch is missing; another session pushes to main.
   write(work, 'keep.txt', 'dirty local\n');
-  const otherCommit = pushOther('other session commit', { 'README.md': 'other session\n', 'other-file.txt': 'new\n' });
+  const otherCommit = pushOther('other session commit', {
+    'README.md': 'other session\n',
+    'other-file.txt': 'new\n',
+    'roundtable-published/media/demo/main-stale.png': 'old main media\n',
+  });
   stateCount = 1;
   let run = await runPublisher();
   check('new branch: publisher exits 0', run.status === 0, run.stderr);
   check('new branch: origin/main keeps the other session commit', originTrim(['rev-parse', 'main']) === otherCommit, originTrim(['rev-parse', 'main']));
   let tip = checkRemoteSnapshot('new branch', otherCommit, 1);
+  check('new branch: branch drops main\'s stale snapshot media', originGit(['ls-tree', '--name-only', BRANCH, 'roundtable-published/media/demo/main-stale.png']) === '');
   check('new branch: local main is not moved', rev(work, 'HEAD') === baseCommit, rev(work, 'HEAD'));
   check('new branch: index is untouched', git(work, ['diff', '--cached', '--name-only']) === '');
   check('new branch: unrelated dirty file is kept', readFileSync(join(work, 'keep.txt'), 'utf8') === 'dirty local\n');
@@ -220,8 +228,8 @@ try {
     subject(other, 'HEAD') === 'concurrent session commit' && rev(other, 'HEAD^') === prevTip,
     `${subject(other, 'HEAD')} @ ${rev(other, 'HEAD^')}`,
   );
-  tip = checkRemoteSnapshot('race', raceCommit, 2);
-  check('race: snapshot contains the competing commit change', originGit(['show', `${BRANCH}:race.txt`]) === 'race\n');
+  tip = checkRemoteSnapshot('race', otherCommit, 2);
+  check('race: branch drops the competing branch-only file', originGit(['ls-tree', '--name-only', BRANCH, 'race.txt']) === '');
   check('race: origin/main is unchanged', originTrim(['rev-parse', 'main']) === otherCommit, originTrim(['rev-parse', 'main']));
   check('race: local main is not moved', rev(work, 'HEAD') === baseCommit, rev(work, 'HEAD'));
   checkLocalSnapshot('race', 2);
@@ -237,9 +245,10 @@ try {
   stateCount = 3;
   run = await runPublisher();
   check('local work: publisher exits 0', run.status === 0, run.stderr);
-  const branchParent3 = tip;
-  tip = checkRemoteSnapshot('local work', branchParent3, 3);
+  tip = checkRemoteSnapshot('local work', remoteCommit3, 3);
   check('local work: origin/main keeps the remote session commit', originTrim(['rev-parse', 'main']) === remoteCommit3, originTrim(['rev-parse', 'main']));
+  check('local work: branch app file comes from remote main', originGit(['show', `${BRANCH}:README.md`]) === 'remote rewrite\n');
+  check('local work: branch drops the previous branch-only file', originGit(['ls-tree', '--name-only', BRANCH, 'race.txt']) === '');
   check('local work: local main stays on the local commit', rev(work, 'HEAD') === localCommit, rev(work, 'HEAD'));
   check('local work: local commit is not pushed', !isAncestor(work, [], localCommit, tip));
   check(
@@ -256,8 +265,7 @@ try {
   stateCount = 4;
   run = await runPublisher();
   check('staged snapshot: publisher exits 0', run.status === 0, run.stderr);
-  const branchParent4 = tip;
-  tip = checkRemoteSnapshot('staged snapshot', branchParent4, 4);
+  tip = checkRemoteSnapshot('staged snapshot', remoteCommit3, 4);
   check('staged snapshot: local main stays on the local commit', rev(work, 'HEAD') === localCommit, rev(work, 'HEAD'));
   check('staged snapshot: staged change is kept', git(work, ['show', ':roundtable-published/state.json']) === '{"staged":true}\n');
   check('staged snapshot: origin/main is unchanged', originTrim(['rev-parse', 'main']) === remoteCommit3, originTrim(['rev-parse', 'main']));
@@ -275,17 +283,43 @@ try {
   check('media-cleanup: warns on missing screenshot', run.stderr.includes('missing screenshot file'), run.stderr);
   check('media-cleanup: referenced file is copied', existsSync(join(work, 'roundtable-published', 'media', 'demo', 'exists.png')));
   check('media-cleanup: stale file is removed', !existsSync(join(work, 'roundtable-published', 'media', 'demo', 'stale.png')));
-  const branchParent5 = tip;
-  tip = checkRemoteSnapshot('media-cleanup', branchParent5, 5);
+  tip = checkRemoteSnapshot('media-cleanup', remoteCommit3, 5);
+  check('media-cleanup: stale local file is not in the snapshot branch', originGit(['ls-tree', '--name-only', BRANCH, 'roundtable-published/media/demo/stale.png']) === '');
   check('media-cleanup: snapshot branch carries the referenced file', originGit(['show', `${BRANCH}:roundtable-published/media/demo/exists.png`]) === 'img');
+  check('media-cleanup: branch does not keep main\'s stale media', originGit(['ls-tree', '--name-only', BRANCH, 'roundtable-published/media/demo/main-stale.png']) === '');
 
   // Online app served from main reads snapshot details from the update branch.
   const coreSource = readText(join(ROOT, 'tools', 'roundtable', 'core.js'));
   const roomSource = readText(join(ROOT, 'tools', 'roundtable', 'room.js'));
   const talkSource = readText(join(ROOT, 'tools', 'roundtable', 'talk.js'));
+  const htmlSource = readText(join(ROOT, 'agent-roundtable.html'));
   check('online app: points at the update branch', coreSource.includes(`'${BRANCH}'`) && coreSource.includes('raw.githubusercontent.com'));
-  check('online app: reads snapshot state from the update branch', (roomSource.match(/publishedUrl\('state\.json'\)/g) || []).length >= 1 && !roomSource.includes('./roundtable-published/state.json'));
+  check('online app: reads snapshot state from the update branch', (roomSource.match(/fetchPublishedState\(\)/g) || []).length >= 3 && !roomSource.includes('./roundtable-published/state.json'));
   check('online app: reads snapshot media from the update branch', talkSource.includes('publishedUrl(') && !talkSource.includes('./roundtable-published/media/'));
+  const onlinePollMs = Number((coreSource.match(/PUBLISHED_POLL_MS\s*=\s*(\d+)/) || [])[1]);
+  check(
+    'online app: GitHub Pages polls every 30-60 seconds',
+    onlinePollMs >= 30000 && onlinePollMs <= 60000 && coreSource.includes('pollMs: GITHUB_PAGES ? PUBLISHED_POLL_MS : 1500'),
+    `poll ms: ${onlinePollMs}`,
+  );
+  check(
+    'online app: GitHub Pages keeps its poll interval after state loads',
+    roomSource.includes("!isGitHubPages && typeof payload.pollMs === 'number' && payload.pollMs > 0"),
+  );
+  check(
+    'online app: published snapshot poll uses one stable cached URL',
+    roomSource.includes("return fetch(publishedUrl('state.json'), { cache: 'default' });") && !roomSource.includes("publishedUrl('state.json')}?"),
+  );
+  check(
+    'online app: reads snapshot publish time from meta.json',
+    roomSource.includes("fetch(publishedUrl('meta.json'), { cache: 'default' })") && roomSource.includes('fetchPublishedMeta()'),
+  );
+  check(
+    'online app: shows snapshot publish time and an old-snapshot warning',
+    htmlSource.includes('id="snapshot-meta"') && htmlSource.includes('id="snapshot-banner"')
+      && coreSource.includes('SNAPSHOT_STALE_MS = 15 * 60 * 1000') && roomSource.includes('The snapshot is old.')
+      && roomSource.includes('The publisher may have stopped.'),
+  );
 
   // Case: 20 MB size limit failure.
   mkdirSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots'), { recursive: true });

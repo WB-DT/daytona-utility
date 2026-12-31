@@ -3,7 +3,7 @@
   'use strict';
 
   const {
-    AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime, publishedUrl,
+    AGENTS, API_BASE, ARCHIVE_PAGE, INITIAL_WINDOW, agentName, avatarSvg, buildAllProjectsApp, clamp, clockTime, publishedUrl, snapshotStatus,
     currentHubScope, emptyTracker, formatCount, hubNotesInScope, hubScopeHasMore, hubScopeTotalCount, messageAuthor, monthKeyLocal,
     reducedMotion, relativeTime, renderHordeRoster, withHubTalk, setAttr, setClass, setText, state, el, trackerFor, talkFilterRules
   } = RT;
@@ -659,7 +659,7 @@
     if (typeof RT.updateFixRequests === 'function') RT.updateFixRequests(payload);
     if (typeof RT.updateWorkflows === 'function') RT.updateWorkflows(payload);
     if (typeof RT.updateWatcherInbox === 'function') RT.updateWatcherInbox(payload);
-    if (typeof payload.pollMs === 'number' && payload.pollMs > 0) state.pollMs = payload.pollMs;
+    if (!isGitHubPages && typeof payload.pollMs === 'number' && payload.pollMs > 0) state.pollMs = payload.pollMs;
     state.apps = Array.isArray(payload.apps) ? payload.apps : [];
 
     const activeOnEmpty = document.activeElement;
@@ -890,16 +890,50 @@
     state.pollTimer = setTimeout(poll, state.pollMs);
   }
 
+  function fetchPublishedState() {
+    // Keep the snapshot URL stable so the browser can use raw GitHub's
+    // 5-minute cache instead of fetching a fresh copy on every poll.
+    return fetch(publishedUrl('state.json'), { cache: 'default' });
+  }
+
+  function fetchPublishedMeta() {
+    return fetch(publishedUrl('meta.json'), { cache: 'default' });
+  }
+
+  function updateSnapshotStatus(meta) {
+    if (!isGitHubPages) return;
+    const status = snapshotStatus(meta);
+    state.snapshotPublishedAt = status.publishedAt;
+    setText(el.snapshotMeta, status.label);
+    setAttr(el.snapshotMeta, 'title', status.title || '');
+    setClass(el.snapshotMeta, status.stale ? 'snapshot-meta is-stale' : 'snapshot-meta');
+    if (el.snapshotMeta.hidden) el.snapshotMeta.hidden = false;
+    const warning = !status.publishedAt
+      ? 'The snapshot publish time is unavailable. The publisher may have stopped.'
+      : status.stale
+        ? `The snapshot is old. ${status.label}. The publisher may have stopped.`
+        : '';
+    setText(el.snapshotBanner, warning);
+    if (el.snapshotBanner.hidden !== !warning) el.snapshotBanner.hidden = !warning;
+  }
+
   async function poll() {
     if (state.paused) return;
     const pollToken = ++state.pollSeq;
     try {
       let payload;
+      let publishedMeta = null;
       if (isGitHubPages) {
         // Published (GitHub Pages) copy: read the snapshot from the roundtable-updates branch.
-        const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
+        const [pub, metaResponse] = await Promise.all([
+          fetchPublishedState(),
+          fetchPublishedMeta().catch(() => null),
+        ]);
         if (!pub.ok) throw new Error(`Server returned ${pub.status}`);
         payload = await pub.json();
+        if (metaResponse && metaResponse.ok) {
+          try { publishedMeta = await metaResponse.json(); } catch {}
+        }
       } else {
         const response = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: 'no-store' });
         if (response.ok) {
@@ -907,7 +941,7 @@
         } else if (isLocalServer) {
           throw new Error(`Server returned ${response.status}`);
         } else {
-          const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
+          const pub = await fetchPublishedState();
           if (!pub.ok) throw new Error(`Server returned ${response.status}`);
           payload = await pub.json();
         }
@@ -915,13 +949,14 @@
       if (pollToken !== state.pollSeq) return;
       setOffline(false);
       applyState(payload);
+      if (isGitHubPages) updateSnapshotStatus(publishedMeta);
     } catch (error) {
       if (isLocalServer) {
         if (pollToken === state.pollSeq) setOffline(true);
       } else {
         // Last resort: try the published snapshot directly.
         try {
-          const pub = await fetch(`${publishedUrl('state.json')}?t=${Date.now()}`, { cache: 'no-store' });
+          const pub = await fetchPublishedState();
           if (pub.ok) {
             const payload = await pub.json();
             if (pollToken === state.pollSeq) { setOffline(false); applyState(payload); }
@@ -945,7 +980,8 @@
       setText(el.liveLabel, 'Paused');
       setText(el.pollMeta, 'paused');
     } else {
-      setText(el.liveLabel, `Live · every ${(state.pollMs / 1000).toFixed(1)} s`);
+      const seconds = state.pollMs / 1000;
+      setText(el.liveLabel, `Live · every ${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`);
     }
     setAttr(el.liveToggle, 'title', state.paused ? 'Resume polling local folders' : 'Pause polling local folders');
   }

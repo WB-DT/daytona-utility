@@ -866,6 +866,30 @@ try {
     page.on('request', request => { if (request.url().includes('/api/team-hub/notes')) archiveRequests.push(request.url()); });
     await waitReady(page);
     check('page uses shared tracker rules', await page.evaluate(() => Boolean(window.RoundTableTracker) && window.RoundTable.trackerRules === window.RoundTableTracker && window.RoundTableTracker.normalizeTrackerEntry({ notes: ' a\r\nb ' }).notes === 'a\nb'));
+    const snapshotStatusChecks = await page.evaluate(() => {
+      const now = Date.parse('2026-12-31T12:00:00.000Z');
+      const status = ageMin => window.RoundTable.snapshotStatus({ publishedAt: new Date(now - ageMin * 60000).toISOString() }, now);
+      const fresh = status(5);
+      const stale = status(16);
+      const missing = window.RoundTable.snapshotStatus(null, now);
+      return {
+        staleMs: window.RoundTable.SNAPSHOT_STALE_MS,
+        fresh,
+        stale,
+        missing,
+        metaHidden: document.getElementById('snapshot-meta')?.hidden === true,
+        bannerHidden: document.getElementById('snapshot-banner')?.hidden === true
+      };
+    });
+    check(
+      'snapshot publish time shows fresh, stale and unavailable states',
+      snapshotStatusChecks.staleMs === 15 * 60000
+        && snapshotStatusChecks.fresh.label.startsWith('Published ') && !snapshotStatusChecks.fresh.stale
+        && snapshotStatusChecks.stale.stale
+        && snapshotStatusChecks.missing.stale && !snapshotStatusChecks.missing.publishedAt && snapshotStatusChecks.missing.label.includes('unavailable')
+        && snapshotStatusChecks.metaHidden && snapshotStatusChecks.bannerHidden,
+      JSON.stringify(snapshotStatusChecks)
+    );
     check('default All projects scope shows 18 seats and 3 groups', await page.locator('.horde-member').count() === 18 && await page.locator('.horde-group').count() === 3 && await page.locator('.app-switch[data-app="all"]').getAttribute('aria-pressed') === 'true');
     const statRows = await page.locator('#app-stats-body tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
     const footRow = await page.locator('#app-stats-foot tr').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('th,td')].map(cell => cell.textContent.replace(/\s+/g, ' ').trim())));
