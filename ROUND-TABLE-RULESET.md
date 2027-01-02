@@ -45,13 +45,25 @@ The round-table app, the local server, and any assistant work must follow it.
   be unique.
 - Live logs and trackers stay local under `test-results/<app>/roundtable/`
   (`feed.json`, `live-log.jsonl`, `tracker.json`).
+- Reviewer reports (`test-results/<app>/final-agents/*.md`) and tracker updates
+  (`test-results/<app>/roundtable/tracker.json`) must stay backed up under the
+  tracked `roundtable-backup/` folder with its `manifest.json`. Backup keeps an
+  entry when the local source file is missing; never prune the backup on a
+  cleanup. Run `node tools/roundtable-backup.mjs` after adding or changing a
+  report or tracker, and `node tools/roundtable-backup.mjs --restore` (add
+  `--from-branch` to pull from the `roundtable-updates` branch first) to bring
+  missing local data back. Restore keeps existing local files unless `--force`
+  is given.
 - The snapshot publisher publishes snapshot commits (`roundtable-published/`
-  state and media) to the `roundtable-updates` branch, not `main`, so `main`
-  stays free for developer commits and pushes. Each snapshot is one fresh
-  commit on top of the current `origin/main` tip, with the `origin/main` tree
-  plus the snapshot; the branch is replaced with a lease-protected force push
-  so rules and app files stay current and branch history stays one commit deep.
-  Run the publisher after code changes and online data updates.
+  state and media, plus the tracked `roundtable-backup/` copy) to the
+  `roundtable-updates` branch, not `main`, so `main` stays free for developer
+  commits and pushes. Each snapshot is one fresh commit on top of the current
+  `origin/main` tip, with the `origin/main` tree plus the snapshot; the branch
+  is replaced with a lease-protected force push so rules and app files stay
+  current and branch history stays one commit deep. Before each publish the
+  publisher refreshes the backup from local files and restores missing local
+  reports and trackers, so a cleanup cannot empty the round table. Run the
+  publisher after code changes and online data updates.
 - The online app served from `main` (GitHub Pages) reads its snapshot details
   and media from the `roundtable-updates` branch tree. Do not point it back at
   `roundtable-published/` on `main`.

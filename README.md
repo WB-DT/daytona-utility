@@ -183,6 +183,17 @@ The script copies the page, tools, and project `roundtable/` folders to a tempor
 
 The local app shelf starts a publisher that publishes a round-table snapshot every 5 minutes to the `roundtable-updates` branch on GitHub (`ROUNDTABLE_PUBLISH_BRANCH` overrides the branch name). Each snapshot is one fresh commit on top of the current `origin/main` tip. Its tree is `origin/main` plus the current `roundtable-published` snapshot, so the branch rules and app files stay current and the branch history stays one commit deep. The publisher replaces the branch with a lease-protected force push and does not commit to `main` or move local branches, so developer commits and pushes on `main` are not interrupted. The GitHub Pages app served from `main` reads snapshot state and media from the `roundtable-updates` branch tree. On GitHub Pages the page checks for a new snapshot every 45 seconds, using one stable snapshot URL so the browser can use raw GitHub's 5-minute cache instead of fetching a fresh copy on every poll. The page shows the snapshot publish time from `meta.json` and shows a warning when the snapshot is older than 15 minutes.
 
+The round table keeps a tracked backup of reviewer reports (`test-results/<app>/final-agents/*.md`) and tracker updates (`test-results/<app>/roundtable/tracker.json`) under `roundtable-backup/`, with a `manifest.json` hash list. Each published snapshot commit carries this backup. Before every publish the publisher recovers missing local files from the backup (local copy first, then the `roundtable-updates` branch), refreshes the backup from current local files, and restores any missing local report or tracker. A local cleanup cannot erase a backup entry: missing source files stay in the backup. Run the backup or restore step by hand when needed:
+
+```
+node tools/roundtable-backup.mjs
+node tools/roundtable-backup.mjs --restore
+node tools/roundtable-backup.mjs --restore --from-branch
+node tools/roundtable-backup.mjs --restore --force
+```
+
+`--restore` copies missing reports and trackers back from the backup and keeps existing local files. `--force` overwrites existing local files with the backup copy. `--from-branch` first pulls backup files that are missing locally from the `roundtable-updates` branch.
+
 Progress reporting runs in the background every 5 minutes:
 
 ```
@@ -211,9 +222,9 @@ The watcher posts as `buffy-watch` with new live-log progress, active work and T
 - **Day detail:** the **Day** filter in the day-by-day card shows one date. In All projects it lists one row per project for that date with separate Edit/Log actions; in a single project it shows that project's row. Month totals and charts stay on the full month.
 - Current primary app reports: all six ACT reports load with a result summary, findings, check counts, and evidence (44 of 44 checks, 15 fixed, 0 open combined across the six reports). The Performance Review Portal final seat reports show 32 fixed and 0 open findings; C-07, C-08 and P-06 closed on 2026-12-16, and live-test notes are not counted as open. The new reporting app role reports show 28 unique locally checkable findings fixed and 0 open. Historical feed entries cover Dec 10–16 for all three projects (48, 17 and 42 feed notes, plus live-log updates), with replies between all six reviewers and Buffy. Current full-history tracker totals: 64 work items, 138 bug fixes, 2 AI integrations, 1,529 checks, 37 hours saved, and $1,850 saved across 11 project-days on 6 logged dates (Dec 10, 11, 14, 15, 16 and 17). Per app: ACT 16 work / 39 fixes / 0 AI / 245 checks / 13 h / $650 (3 days); Workforce 9 / 21 / 1 / 107 / 3 h / $150 (2 days); Performance Review Portal 25 / 74 / 0 / 758 / 21 h / $1,050 (4 days); Action Tracker 14 / 4 / 1 / 419 / 0 h / $0 (2 days); Reporting Suite and TOP SECRET have no tracker entries yet. The new PerformanceReviewReporting manager workspace has six role reports (`ui`, `ux`, `security`, `data-engineer`, `horde`, `dev`) with 28 unique locally checkable findings fixed and 0 open; live-test notes remain notes only. Its before/after screenshots are `test-results/performance-review/roundtable/screenshots/reporting-before.png` and `reporting-after.png`.
 - Selecting a reviewer seat shows that reviewer's current report result summary with check count, fixed and open totals, and evidence count. It refreshes when the report file changes. Selecting a table-talk note replaces Table talk with a before/after storyboard for that note; Back or Escape returns to the list and the note.
-- Seat reports: `test-results/<project>/final-agents/<seat>.md` and matching `probe.json` files.
+- Seat reports: `test-results/<project>/final-agents/<seat>.md` and matching `probe.json` files. These reports are backed up under `roundtable-backup/test-results/<project>/final-agents/`.
 - Project talk and live log: `test-results/<project>/roundtable/feed.json` and `live-log.jsonl`.
-- Trackers: `test-results/<project>/roundtable/tracker.json` (one file per project; a project without a file shows zeros until its first save).
+- Trackers: `test-results/<project>/roundtable/tracker.json` (one file per project; a project without a file shows zeros until its first save). Trackers are backed up under `roundtable-backup/test-results/<project>/roundtable/tracker.json`.
 - Primary app metadata: `test-results/act-managers/roundtable/app.json`.
 
 Log a running update while work happens:

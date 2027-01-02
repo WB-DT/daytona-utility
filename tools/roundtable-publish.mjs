@@ -2,13 +2,17 @@
 // Publishes the local round-table snapshot to the roundtable-updates branch on
 // GitHub every 5 minutes (override with ROUNDTABLE_PUBLISH_BRANCH). Each
 // snapshot is one fresh commit whose parent is the current origin/main tip and
-// whose tree is origin/main plus the local roundtable-published snapshot. The
-// branch is replaced with a lease-protected force push, so the branch rules and
-// app files stay current and its history stays one commit deep. The publisher
-// never commits to main and never moves local branches or the index, so
-// developer commits and pushes on main are not interrupted. If main or the
-// update branch moves before the push lands, the snapshot commit is rebuilt and
-// retried.
+// whose tree is origin/main plus the local roundtable-published snapshot and
+// the tracked roundtable-backup copy. The branch is replaced with a
+// lease-protected force push, so the branch rules and app files stay current
+// and its history stays one commit deep. Each snapshot carries the tracked
+// roundtable-backup copies of reviewer reports and tracker updates. Before
+// publishing, the publisher recovers missing local reports and trackers from
+// that backup and refreshes the backup from current local files, so a cleanup
+// like the Dec 30 one cannot empty the round table. The publisher never
+// commits to main and never moves local branches or the index, so developer
+// commits and pushes on main are not interrupted. If main or the update branch
+// moves before the push lands, the snapshot commit is rebuilt and retried.
 // Usage:
 //   node tools/roundtable-publish.mjs [--once] [--dry-run] [--port 4417]
 import { execFileSync } from 'node:child_process';
@@ -16,6 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { backupRoundTable, listBackupFiles, pullBranchBackup, restoreRoundTable } from './roundtable-backup.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -26,6 +31,7 @@ const PORT = portIdx >= 0 && Number(argv[portIdx + 1]) > 0 ? Number(argv[portIdx
 const BRANCH = (process.env.ROUNDTABLE_PUBLISH_BRANCH || 'roundtable-updates').trim() || 'roundtable-updates';
 const PUBLISH_DIR = join(ROOT, 'roundtable-published');
 const MEDIA_DIR = join(PUBLISH_DIR, 'media');
+const BACKUP_DIR = join(ROOT, 'roundtable-backup');
 const SNAPSHOT_FILES = ['state.json', 'team-hub.json', 'meta.json'];
 const PUSH_ATTEMPTS = 3;
 const MEDIA_SIZE_LIMIT_BYTES = 20 * 1024 * 1024;
@@ -119,7 +125,22 @@ function snapshotFiles() {
     .map(name => ({ path: join(PUBLISH_DIR, name), repoPath: `roundtable-published/${name}` }));
   const media = [];
   collectMediaFiles(MEDIA_DIR, PUBLISH_DIR, media);
-  return files.concat(media);
+  const backup = listBackupFiles(BACKUP_DIR).map(file => ({ path: file.path, repoPath: `roundtable-backup/${file.rel}` }));
+  return files.concat(media, backup);
+}
+
+// Keeps the tracked backup current. Missing local reports or trackers are first
+// recovered from the backup branch (or the local backup copy), then current
+// local files refresh the backup, and finally missing local files are restored
+// so a cleanup cannot empty the round table.
+function syncBackup() {
+  let pulled = null;
+  try {
+    pulled = pullBranchBackup({ root: ROOT, branch: BRANCH, backupRoot: BACKUP_DIR });
+  } catch {}
+  const backup = backupRoundTable({ root: ROOT, backupRoot: BACKUP_DIR });
+  const restored = restoreRoundTable({ root: ROOT, backupRoot: BACKUP_DIR });
+  return { pulled, backup, restored };
 }
 
 // Fetches the current main tip and, when it exists, the current update branch
@@ -229,6 +250,10 @@ async function publishSnapshot(snapshot) {
 
 async function publishOnce() {
   const started = Date.now();
+  const synced = syncBackup();
+  if (synced.restored.restored > 0) {
+    console.log(`[${new Date().toISOString()}] restored ${synced.restored.restored} round-table file(s) from the tracked backup`);
+  }
   let snapshot;
   try {
     snapshot = await fetchState();

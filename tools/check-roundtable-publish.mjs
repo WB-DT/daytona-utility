@@ -139,6 +139,7 @@ try {
   mkdirSync(join(work, 'tools'), { recursive: true });
   mkdirSync(join(work, 'roundtable-published'), { recursive: true });
   copyFileSync(join(ROOT, 'tools', 'roundtable-publish.mjs'), join(work, 'tools', 'roundtable-publish.mjs'));
+  copyFileSync(join(ROOT, 'tools', 'roundtable-backup.mjs'), join(work, 'tools', 'roundtable-backup.mjs'));
   write(work, 'roundtable-published/state.json', '{"count":0}\n');
   write(work, 'roundtable-published/team-hub.json', '{"teams":[]}\n');
   write(work, 'roundtable-published/meta.json', '{"publishedAt":"2026-01-01T00:00:00.000Z","port":0}\n');
@@ -330,6 +331,80 @@ try {
   check('media-size: publisher exits non-zero', run.status !== 0, `status=${run.status}`);
   check('media-size: logs exceeds limit', run.stderr.includes('exceeds limit') || run.stdout.includes('exceeds limit'), run.stderr + run.stdout);
   check('media-size: update branch tip is unchanged', originTrim(['rev-parse', BRANCH]) === tip, originTrim(['rev-parse', BRANCH]));
+
+  // Case: tracked backup protects reviewer reports and tracker updates from cleanup.
+  mediaScenario = 0;
+  rmSync(join(work, 'test-results', 'demo', 'roundtable', 'screenshots', 'big.png'), { force: true });
+  mkdirSync(join(work, 'test-results', 'demo', 'final-agents'), { recursive: true });
+  mkdirSync(join(work, 'test-results', 'demo', 'roundtable'), { recursive: true });
+  write(work, 'test-results/demo/final-agents/newbie.md', '# Newbie report\n\n15 of 15 checks passed.\n');
+  write(work, 'test-results/demo/roundtable/tracker.json', '{"schema":1,"days":{"2026-12-31":{"work":9}}}\n');
+  stateCount = 7;
+  run = await runPublisher();
+  check('backup: publisher exits 0', run.status === 0, run.stderr);
+  tip = checkRemoteSnapshot('backup', remoteCommit3, 7);
+  check(
+    'backup: branch carries the reviewer report backup',
+    originGit(['show', `${BRANCH}:roundtable-backup/test-results/demo/final-agents/newbie.md`]) === '# Newbie report\n\n15 of 15 checks passed.\n',
+    JSON.stringify(originGit(['show', `${BRANCH}:roundtable-backup/test-results/demo/final-agents/newbie.md`])),
+  );
+  check(
+    'backup: branch carries the tracker backup',
+    originGit(['show', `${BRANCH}:roundtable-backup/test-results/demo/roundtable/tracker.json`]).includes('"work":9'),
+  );
+  const backupManifest = JSON.parse(originGit(['show', `${BRANCH}:roundtable-backup/manifest.json`]));
+  check(
+    'backup: manifest lists one report and one tracker',
+    backupManifest.counts?.reports === 1 && backupManifest.counts?.trackers === 1 && backupManifest.files?.['test-results/demo/final-agents/newbie.md']?.sha256?.length === 64,
+    JSON.stringify(backupManifest),
+  );
+
+  // A cleanup deletes local reports, trackers and the local backup copy.
+  rmSync(join(work, 'test-results', 'demo', 'final-agents'), { recursive: true, force: true });
+  rmSync(join(work, 'test-results', 'demo', 'roundtable', 'tracker.json'), { force: true });
+  rmSync(join(work, 'roundtable-backup'), { recursive: true, force: true });
+  stateCount = 8;
+  run = await runPublisher();
+  check('cleanup: publisher exits 0', run.status === 0, run.stderr);
+  check('cleanup: publisher logs the restore', /restored \d+ round-table file/.test(run.stdout), run.stdout + run.stderr);
+  check(
+    'cleanup: local reviewer report is restored from the tracked backup',
+    existsSync(join(work, 'test-results/demo/final-agents/newbie.md')) && readText(join(work, 'test-results/demo/final-agents/newbie.md')) === '# Newbie report\n\n15 of 15 checks passed.\n',
+    existsSync(join(work, 'test-results/demo/final-agents/newbie.md')) ? readText(join(work, 'test-results/demo/final-agents/newbie.md')) : 'missing',
+  );
+  check(
+    'cleanup: local tracker is restored from the tracked backup',
+    existsSync(join(work, 'test-results/demo/roundtable/tracker.json')) && JSON.parse(readText(join(work, 'test-results/demo/roundtable/tracker.json'))).days?.['2026-12-31']?.work === 9,
+    existsSync(join(work, 'test-results/demo/roundtable/tracker.json')) ? readText(join(work, 'test-results/demo/roundtable/tracker.json')) : 'missing',
+  );
+  check(
+    'cleanup: branch backup keeps the report after local cleanup',
+    originGit(['show', `${BRANCH}:roundtable-backup/test-results/demo/final-agents/newbie.md`]) === '# Newbie report\n\n15 of 15 checks passed.\n',
+  );
+  tip = checkRemoteSnapshot('cleanup', remoteCommit3, 8);
+
+  // Standalone restore keeps newer local files unless --force is given.
+  write(work, 'test-results/demo/final-agents/newbie.md', '# Edited report\n');
+  const restore = args => execFileSync(process.execPath, [join(work, 'tools', 'roundtable-backup.mjs'), ...args], { cwd: work, env, encoding: 'utf8' });
+  const keptOutput = restore(['--restore']);
+  check('restore: default keeps an existing local report', readText(join(work, 'test-results/demo/final-agents/newbie.md')) === '# Edited report\n' && keptOutput.includes('1 kept'), keptOutput);
+  const forceOutput = restore(['--restore', '--force']);
+  check('restore: --force restores the backed-up report', readText(join(work, 'test-results/demo/final-agents/newbie.md')) === '# Newbie report\n\n15 of 15 checks passed.\n' && forceOutput.includes('1 overwritten'), forceOutput);
+  rmSync(join(work, 'test-results/demo/final-agents', 'newbie.md'), { force: true });
+  const missingOutput = restore(['--restore']);
+  check('restore: missing local report comes back from backup', existsSync(join(work, 'test-results/demo/final-agents/newbie.md')) && missingOutput.includes('1 restored'), missingOutput);
+  rmSync(join(work, 'test-results/demo/final-agents', 'newbie.md'), { force: true });
+  const backupOutput = execFileSync(process.execPath, [join(work, 'tools', 'roundtable-backup.mjs')], { cwd: work, env, encoding: 'utf8' });
+  check('backup: missing local report does not delete the backup entry', existsSync(join(work, 'roundtable-backup/test-results/demo/final-agents/newbie.md')) && backupOutput.includes('1 kept from backup only'), backupOutput);
+  rmSync(join(work, 'roundtable-backup'), { recursive: true, force: true });
+  const branchOutput = restore(['--restore', '--from-branch']);
+  check(
+    'restore: --from-branch pulls backup and restores the missing report',
+    existsSync(join(work, 'test-results/demo/final-agents/newbie.md'))
+      && existsSync(join(work, 'roundtable-backup/test-results/demo/final-agents/newbie.md'))
+      && branchOutput.includes('1 restored') && branchOutput.includes('Branch backup files pulled'),
+    branchOutput,
+  );
 } catch (error) {
   check('check script ran without errors', false, error?.stack || String(error));
 } finally {
