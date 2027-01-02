@@ -113,6 +113,7 @@
     if (!start && !end) return 'All dates';
     if (!start) return `Up to ${fmtDay(end)}`;
     if (!end) return `From ${fmtDay(start)}`;
+    if (start > end) return 'Invalid date range';
     return start === end ? fmtDay(start) : `${fmtDay(start)} – ${fmtDay(end)}`;
   }
 
@@ -617,17 +618,29 @@
   /* ---------- Status, page switch, main render ---------- */
   function updateStatus(rows) {
     const win = currentWindow();
+    const warning = rangeWarning();
+    const warningEl = $('filterWarning');
+    if (warningEl) {
+      warningEl.hidden = !warning;
+      warningEl.textContent = warning;
+    }
+    const chip = $('windowChip');
+    if (warning) {
+      $('filterStatus').textContent = 'No records shown. Fix the custom date range to see results.';
+      chip.textContent = '';
+      chip.append(el('strong', null, '0 records'), document.createTextNode(' · Check custom dates'));
+      return;
+    }
     const totalAll = state.rows.length;
     const reps = new Set(rows.map(r => r.Rep).filter(Boolean)).size;
     $('filterStatus').textContent = rows.length
       ? `Showing ${fmtInt(rows.length)} of ${fmtInt(totalAll)} records · ${fmtInt(reps)} rep${reps === 1 ? '' : 's'} · ${rangeLabel(win.start, win.end)}`
       : `No records match the current filters for ${rangeLabel(win.start, win.end)}.`;
-    const chip = $('windowChip');
     chip.textContent = '';
     chip.append(el('strong', null, `${fmtInt(rows.length)} records`), document.createTextNode(` · ${rangeLabel(win.start, win.end)}`));
   }
 
-  function showPage(name) {
+  function showPage(name, updateUrl = true) {
     if (!NAV_TITLES[name]) name = 'overview';
     state.page = name;
     document.querySelectorAll('.nav-item').forEach(btn => {
@@ -640,6 +653,7 @@
     if (name === 'leaderboard') $('pageTitle').textContent = `${windowLabel()} Leaderboard`;
     else $('pageTitle').textContent = NAV_TITLES[name];
     window.scrollTo(0, 0);
+    if (updateUrl) syncUrl();
   }
 
   function render() {
@@ -665,6 +679,7 @@
     $('toField').hidden = true;
     $('exportSearch').value = '';
     render();
+    syncUrl();
   }
 
   function readFilters() {
@@ -688,6 +703,61 @@
     }
   }
 
+  /* ---------- URL state (keep page, filters, search and export page on refresh) ---------- */
+  const FILTER_KEYS = ['branch', 'dataset', 'activity', 'manager', 'department', 'rep'];
+  function isIsoDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return false;
+    const dt = parseIso(value);
+    return !Number.isNaN(dt.getTime()) && isoOf(dt) === value;
+  }
+  function rangeWarning() {
+    const f = state.filters;
+    return f.window === 'custom' && f.from && f.to && f.from > f.to
+      ? 'From date is after To date. Choose a From date on or before the To date.'
+      : '';
+  }
+  function syncUrl() {
+    const params = new URLSearchParams();
+    if (NAV_TITLES[state.page] && state.page !== 'overview') params.set('page', state.page);
+    const f = state.filters;
+    if (f.window && f.window !== 'l2w') params.set('window', f.window);
+    if (f.window === 'custom') {
+      if (f.from) params.set('from', f.from);
+      if (f.to) params.set('to', f.to);
+    }
+    FILTER_KEYS.forEach(key => { if (f[key]) params.set(key, f[key]); });
+    if (state.exportSearch) params.set('q', state.exportSearch);
+    if (state.exportPage > 1) params.set('exportPage', String(state.exportPage));
+    const query = params.toString();
+    const nextUrl = `${location.pathname}${query ? `?${query}` : ''}${location.hash}`;
+    if (`${location.pathname}${location.search}${location.hash}` !== nextUrl) {
+      try { history.replaceState(null, '', nextUrl); } catch { /* keep the page usable when history is blocked */ }
+    }
+  }
+  function restoreFromUrl() {
+    const params = new URLSearchParams(location.search);
+    const page = params.get('page') || '';
+    if (NAV_TITLES[page]) state.page = page;
+    const win = params.get('window') || 'l2w';
+    state.filters.window = ['l2w', 'all', '30', '90', 'custom'].includes(win) ? win : 'l2w';
+    $('f-window').value = state.filters.window;
+    FILTER_KEYS.forEach(key => {
+      const select = $(`f-${key}`);
+      const value = params.get(key) || '';
+      select.value = [...select.options].some(opt => opt.value === value) ? value : '';
+    });
+    const bounds = l2wBounds();
+    const from = params.get('from') || '';
+    const to = params.get('to') || '';
+    $('f-from').value = isIsoDate(from) ? from : bounds.start;
+    $('f-to').value = isIsoDate(to) ? to : bounds.end;
+    readFilters();
+    state.exportSearch = params.get('q') || '';
+    $('exportSearch').value = state.exportSearch;
+    const pageNumber = Number.parseInt(params.get('exportPage') || '1', 10);
+    state.exportPage = Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1;
+  }
+
   function wireEvents() {
     document.querySelectorAll('.nav-item').forEach(btn => {
       btn.addEventListener('click', () => showPage(btn.dataset.page));
@@ -703,6 +773,7 @@
         readFilters();
         state.exportPage = 1;
         render();
+        syncUrl();
       });
     });
     $('f-reset').addEventListener('click', resetFilters);
@@ -710,14 +781,17 @@
       state.exportSearch = event.target.value;
       state.exportPage = 1;
       renderExport();
+      syncUrl();
     });
     $('exportPrev').addEventListener('click', () => {
       state.exportPage -= 1;
       renderExport();
+      syncUrl();
     });
     $('exportNext').addEventListener('click', () => {
       state.exportPage += 1;
       renderExport();
+      syncUrl();
     });
     $('downloadCsv').addEventListener('click', downloadCsv);
   }
@@ -731,7 +805,7 @@
 
   async function init() {
     wireEvents();
-    showPage('overview');
+    showPage('overview', false);
     const bounds = l2wBounds();
     $('f-from').value = bounds.start;
     $('f-to').value = bounds.end;
@@ -743,6 +817,8 @@
       state.rows = data.rows;
       state.meta = { generatedAt: data.generatedAt, rowCount: data.rowCount };
       buildSelects();
+      restoreFromUrl();
+      showPage(state.page, true);
       render();
     } catch (error) {
       showLoadError(error);
