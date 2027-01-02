@@ -1,7 +1,7 @@
 # BevLytiq Sales Hub — field and sample-data audit
 
 Date: 2026-12-30 (read-only audit, no Dataverse writes)
-App: `release/daytona-utility-main/BevLytiq_Sales_Hub.html` (local build `e26a8677…`, 196,954 bytes). Published URL still serves `8c5be9c4…` (same data mapping; the rep-selector fix is local only).
+App: `release/daytona-utility-main/BevLytiq_Sales_Hub.html` (local build `e26a8677…`, 196,954 bytes at audit time). Published URL still serves `8c5be9c4…` (same data mapping; the rep-selector fix is local only). Later local build 2026-12-31: 232,574 bytes, sha256 `c517aa5b…` (UI/UX pass; not yet published).
 Signed in as: Matt Bleakley (role Rep from `cr714_employeeinformation1`).
 Tables read: `cr714_beveragelog` (41,192 rows, 64 columns), `cr714_employeeinformation1` (579 rows, 111 columns), `cr714_employeetable_crm_sync` (8,615 rows, 126 columns).
 
@@ -61,6 +61,7 @@ Tables read: `cr714_beveragelog` (41,192 rows, 64 columns), `cr714_employeeinfor
 - When item text has no catalog SKU, the app picks the nearest price-book item from the family keyword or equipment type (water cooler/POU, Keurig family, DeJong, Nespresso, Eccellenza, Starbucks, Bean to Cup). Those prices are estimates, not quoted prices from the source row.
 - The 12-SKU price book (`CAT`), floors, minimum spend, install fees and terms are hard-coded in the HTML, not loaded from Dataverse. Confirm they match the current official price book.
 - **Status (2026-12-30): fixed in the pipeline list, board cards and phone pipeline cards.** Sale (Own) deals show their sale total without `/mo`; rental deals still show MRR. The deal header/summary still shows est. MRR. Playwright suite: 43 passed.
+- **Status (2026-12-31): fixed in the deal summary rail and the phone hero.** Sale (Own) deals show the sale total there too; rental deals keep est. MRR. Playwright suite: 55 passed twice.
 
 ### Medium
 
@@ -89,24 +90,27 @@ Tables read: `cr714_beveragelog` (41,192 rows, 64 columns), `cr714_employeeinfor
 **M2. Phone values with text break the call link.**
 - 6,824 of 41,181 `cr714_contactphonenumber` values contain letters, for example "Direct: 484-243-0147 - Office: 610-627-4945" or "802-886-4500 Ext 2190".
 - `telOf()` strips non-digits, so those rows get one combined number in the `tel:` link (for example 48424301476106274945). Show the text as typed and build the link from the first number only; map the extension column to Ext.
+- **Status (2026-12-31): fixed.** `telOf()` uses the first number only for the `tel:` link; the text shows as typed; `cr714_whatisyourphoneextension` maps to Ext (write-safe) and shows once when the phone text has no extension.
 
 **M3. Request type is really a request category, with 29 values and some free text.**
 - Top values: Service 30,225; Cancellation 9,954; ETA 910; New BSA 39; Relocation 32; empty 8 (app shows New); Cooler Swap 2; then 22 one-off values, including long free text ("Customer has been receiving $26.66 invoices for rental fees…").
 - The app's deal types are New / Enhancement / Win-Back. `sanitizeOpp` keeps unknown values (cut to 60 characters) and the Pipeline Type filter lists them all, so the filter includes truncated free-text entries.
 - Suggested: keep the request type separate from the deal type, or map the small set of real values and ignore free text in the filter.
+- **Status (2026-12-31): fixed.** `cr714_typeofrequests` maps to read-only `requestType`; `type` comes only from deal-type columns and defaults to New. The Deal type filter lists only New / Enhancement / Win-Back. The pipeline list, board cards, deal header and phone hero show the request type as its own label. Cached workspaces migrate the old value on load.
 
 **M4. Employee and CRM sync tables are mostly unused.**
 - `cr714_employeeinformation1`: 111 columns, 12 mapped (name, rep name, email, title, manager, supervisors, sr manager, 4 flags, status). It is used only to find the signed-in person's role and rep scope. It does not fill the W.B. Mason team fields (rep phone, branch manager, account executive, OCS specialist, sales rep, CSR), which are empty for all 41,192 deals, even though the roster has CSR, manager and phone fields.
 - `cr714_employeetable_crm_sync`: 8,615 rows, 126 columns, 0 mapped. The app downloads it on every load and only shows its row count in the Data connection dialog. The Help text says it loads "the CRM sync list". Either map it to what it is meant for or stop loading it (it adds load time).
+- **Status (2026-12-31): dialog display cleaned only.** Each table now shows its role (`deal data`; `employee roster · identity and team scope`; `CRM sync list · not used for deals`), `no payload column` shows only on `cr714_beveragelog`, row counts use thousands separators, and the save note names mapped native columns. The sync table is still loaded and unused.
 
 ### Low / confirm
 
 - **L1. No sample deals remain in the app.** The HTML and engine contain no fixture records or demo dataset ("No built-in records" at the end of the script). Signed out, the app shows an empty state with a sign-in prompt. Test fixtures (`mock-data.json`, `mock-data-logmode.json`) are only used by Playwright; the guide deck/video also use fake data but are not loaded by the app. The static content that remains is app configuration: the 12-SKU price book, guardrail rules, BSA legal text, SharePoint/Flow 2 constants (site, library, `WBMason_BevLytiq_BSA_Template-v3.docx`), folder names and mode descriptions. Confirm these are current.
 - **L2. Dates:** all rows were created 2026-12-18 17:04–17:54 UTC (migration). The app "Updated 11 days ago" and "days here" come from that migration date, not the real request date (`cr714_starttime` / `cr714_completiontime`).
 - **L3. One local overlay entry** exists in this Chrome profile: one deal shows Quoting and one history item. It is browser-local, not data from Dataverse.
-- **L4. Rep names:** 1,621 selector entries for 41,192 rows; 9 rows have no rep name. Near-duplicates come from source typos (Becky Puckedtt, Bella Sanatana, Bella Santanna, Bella Landi - Jonathan Shorrock); case variants merge.
+- **L4. Rep names:** 1,621 selector entries for 41,192 rows; 9 rows have no rep name. Near-duplicates come from source typos (Becky Puckedtt, Bella Sanatana, Bella Santanna, Bella Landi - Jonathan Shorrock); case variants merge. **Status (2026-12-31):** known source typos merge through `REP_ALIASES` (Bella Sanatana / Bella Santanna to Bella Santana, Becky Puckedtt to Becky Puckett, Bella Landi - Jonathan Shorrock to Bella Landi); counts add up and the Test rep selector shows the active rep. Other near names are left unchanged.
 - **L5. Notes:** 58 deals have empty notes (44 have only ETA request notes, 14 have no description). Longest notes value in live data is 2,570 characters; no live row is over 4,000 today, so the write-safe guard for long text is a safeguard for future rows, not a current truncation.
-- **L6. Default view:** Matt Bleakley is a Rep in the employee table (title Rep, all manager flags N, manager John Diaz, senior manager Taylor Whitaker, 0 reports), so default scope is 2 own rows. The Test rep selector is visible to Rep accounts and lets any signed-in user browse any rep's rows (client-side filter only; all rows are already downloaded).
+- **L6. Default view:** Matt Bleakley is a Rep in the employee table (title Rep, all manager flags N, manager John Diaz, senior manager Taylor Whitaker, 0 reports), so default scope is 2 own rows. The Test rep selector is visible to Rep accounts and lets any signed-in user browse any rep's rows (client-side filter only; all rows are already downloaded). **Status (2026-12-31):** selector now shows the active rep instead of jumping back to All reps / My rows. Visibility to Rep accounts is unchanged (temporary test filter).
 
 ## Suggested order of work
 

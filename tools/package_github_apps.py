@@ -46,6 +46,12 @@ APPS = {
             "demo-review-jordan-avery-september-2026-prior.pdf",
         ],
     },
+    "BevLytiqSalesHub": {
+        "description": "BevLytiq Sales Hub single-file app with Dataverse connection (deal rows, employee roster scope, CRM sync list)",
+        "files": [
+            "BevLytiq_Sales_Hub.html",
+        ],
+    },
     "ACTPrerelease": {
         "description": "ACT Prerelease (root app with inline payload loader, plus the email asset payload it fetches)",
         "files": [

@@ -52,8 +52,8 @@ const APPS = [
     name: 'ACT Prerelease',
     mark: 'ACT',
     tone: 'blue',
-    build: 'ACT lane · build 6.10.26-act44-hide-logistics-1',
-    summary: 'Representative account workspace. It keeps the single-file shape and adds the Manager Console notification bridge.',
+    build: 'ACT lane · build 6.10.26-act44-cache-hardening-1',
+    summary: 'Representative account workspace with the Manager Console notification bridge, activity cache and diagnostics.',
     versions: [
       {
         id: 'live', label: 'Live source', note: 'Working copy. Edits show here at once.', syncWith: 'package',
@@ -75,7 +75,7 @@ const APPS = [
     name: 'Manager Console',
     mark: 'MC',
     tone: 'indigo',
-    build: 'Console lane · queue, notes, toasts and drawer',
+    build: 'Console lane · queue, notes, toasts, notifications and drawer',
     summary: 'Manager workspace with the account queue, scoped account info, manager responses, note history and a notification drawer.',
     versions: [
       {
@@ -97,8 +97,8 @@ const APPS = [
     name: 'Performance Review Portal',
     mark: 'PRP',
     tone: 'teal',
-    build: 'Portal lane · v525 form and demo review',
-    summary: 'Review submission workspace. Setup, KPI comparison, final document preview, Word export, saved and completed reviews. Includes the fictional demo review.',
+    build: 'Portal lane · v525 form, Page 3 scorecard and DOCX',
+    summary: 'Review submission workspace. Setup, KPI scorecard, final document preview, Word export, saved and completed reviews. Includes the fictional demo review.',
     versions: [
       {
         id: 'live', label: 'Live source', note: 'Working copy. Edits show here at once.', syncWith: 'package',
@@ -117,8 +117,8 @@ const APPS = [
     name: 'Performance Review Reporting',
     mark: 'PRR',
     tone: 'amber',
-    build: 'Reporting lane · team review history, leaderboard, Zenith',
-    summary: 'Manager reporting workspace with three tabs: team review history, live leaderboard and Zenith team dashboard. Demo mode uses fictional employees.',
+    build: 'Reporting lane · portal fields, team scope, leaderboard, Zenith',
+    summary: 'Team reporting workspace with three tabs: team review history, live leaderboard and Zenith team dashboard. Team scope and dropdowns use Employee Information fields. Demo mode uses fictional employees.',
     versions: [
       {
         id: 'live', label: 'Live source', note: 'Working copy. Edits show here at once.', syncWith: 'package',
@@ -129,6 +129,24 @@ const APPS = [
         id: 'package', label: 'Release package', note: 'Frozen upload build from release/packages. Cross-app links open the live copy.', syncWith: 'live',
         manifest: 'PerformanceReviewPortal', only: ['PerformanceReviewReporting.html'],
         root: 'release/packages/PerformanceReviewPortal', prefix: '/package/PerformanceReviewPortal/', entry: 'PerformanceReviewReporting.html'
+      }
+    ]
+  },
+  {
+    id: 'sales-hub',
+    name: 'BevLytiq Sales Hub',
+    mark: 'BL',
+    tone: 'blue',
+    build: 'Dataverse live · 1.0.0-dataverse-2026-12-18',
+    summary: 'Single-file inside sales hub with a Dataverse connection: Today next moves, pipeline and board, accounts, approvals, price book, quote builder and BSA agreement readiness.',
+    versions: [
+      {
+        id: 'live', label: 'Live source', note: 'Working copy. Edits show here at once.', syncWith: 'package',
+        manifest: 'BevLytiqSalesHub', root: 'release/daytona-utility-main', prefix: '/live/', entry: 'BevLytiq_Sales_Hub.html'
+      },
+      {
+        id: 'package', label: 'Release package', note: 'Frozen upload build from release/packages.', syncWith: 'live',
+        manifest: 'BevLytiqSalesHub', root: 'release/packages/BevLytiqSalesHub', prefix: '/package/BevLytiqSalesHub/', entry: 'BevLytiq_Sales_Hub.html'
       }
     ]
   },

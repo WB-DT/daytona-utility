@@ -111,15 +111,15 @@ try {
 
   const stateRes = await fetch(`${base}/api/state`, { cache: 'no-store' });
   const state = await stateRes.json();
-  const appIds = ['act', 'manager', 'portal', 'reporting', 'docx', 'action-tracker', 'reporting-suite', 'mvgo', 'top-secret'];
-  const expectedVersions = { act: ['live', 'package', 'snapshot'], manager: ['live', 'package', 'snapshot'], portal: ['live', 'package'], reporting: ['live', 'package'], docx: ['live'], 'action-tracker': ['local'], 'reporting-suite': ['local'], mvgo: ['local'], 'top-secret': ['local'] };
+  const appIds = ['act', 'manager', 'portal', 'reporting', 'sales-hub', 'docx', 'action-tracker', 'reporting-suite', 'mvgo', 'top-secret'];
+  const expectedVersions = { act: ['live', 'package', 'snapshot'], manager: ['live', 'package', 'snapshot'], portal: ['live', 'package'], reporting: ['live', 'package'], 'sales-hub': ['live', 'package'], docx: ['live'], 'action-tracker': ['local'], 'reporting-suite': ['local'], mvgo: ['local'], 'top-secret': ['local'] };
   const secretApp = state.apps.find(app => app.id === 'top-secret');
   const trackerApp = state.apps.find(app => app.id === 'action-tracker');
-  check('state API describes 9 apps and 15 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 9 && state.summary.versions === 15 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
+  check('state API describes 10 apps and 17 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 10 && state.summary.versions === 17 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'sales-hub')?.name === 'BevLytiq Sales Hub' && state.apps.find(app => app.id === 'sales-hub')?.versions?.length === 2 && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
   const versions = state.apps.flatMap(app => app.versions);
-  check('every app version has its entry and file list', versions.length === 15 && appIds.every(id => expectedVersions[id].every(vid => versionOf(state, id, vid))) && versions.every(version => version.entryOk === true && version.files >= 1 && /^[0-9a-f]{8}$/.test(version.version || '') && Array.isArray(version.missing)), JSON.stringify(versions.filter(version => !version.entryOk || version.files < 1).map(version => [version.id, version.entryOk, version.files])));
+  check('every app version has its entry and file list', versions.length === 17 && appIds.every(id => expectedVersions[id].every(vid => versionOf(state, id, vid))) && versions.every(version => version.entryOk === true && version.files >= 1 && /^[0-9a-f]{8}$/.test(version.version || '') && Array.isArray(version.missing)), JSON.stringify(versions.filter(version => !version.entryOk || version.files < 1).map(version => [version.id, version.entryOk, version.files])));
   const missingSync = [];
-  for (const id of ['act', 'manager', 'portal', 'reporting']) {
+  for (const id of ['act', 'manager', 'portal', 'reporting', 'sales-hub']) {
     for (const vid of ['live', 'package']) {
       const version = versionOf(state, id, vid);
       if (!(version && version.sync && typeof version.sync.ok === 'boolean' && Array.isArray(version.sync.diff) && version.sync.otherLabel)) missingSync.push([id, vid]);
@@ -135,7 +135,7 @@ try {
     const res = await fetch(base + version.url, { method: 'HEAD' });
     versionRoutes.push([version.url, res.status, res.headers.get('content-type')]);
   }
-  check('all 15 version routes answer with HTML', versionRoutes.length === 15 && versionRoutes.every(([, status, type]) => status === 200 && (type || '').startsWith('text/html')), JSON.stringify(versionRoutes.filter(([, status, type]) => status !== 200 || !(type || '').startsWith('text/html'))));
+  check('all 17 version routes answer with HTML', versionRoutes.length === 17 && versionRoutes.every(([, status, type]) => status === 200 && (type || '').startsWith('text/html')), JSON.stringify(versionRoutes.filter(([, status, type]) => status !== 200 || !(type || '').startsWith('text/html'))));
 
   const bypassRes = await fetch(`${base}/__local/auth-bypass.js`, { cache: 'no-store' });
   const bypassText = await bypassRes.text();
@@ -939,7 +939,7 @@ try {
   let fState = await getState(fBase);
   const actLive0 = versionOf(fState, 'act', 'live');
   const actPkg0 = versionOf(fState, 'act', 'package');
-  check('fixture starts with no changes and both ACT files in sync', fState.ok === true && fState.summary.apps === 9 && fState.summary.versions === 15 && Array.isArray(fState.changes) && fState.changes.length === 0 && actLive0.entryOk === true && actLive0.files === 2 && actPkg0.entryOk === true && actPkg0.files === 2 && actLive0.sync.ok === true && actPkg0.sync.ok === true && actLive0.sync.diff.length === 0 && Number.isFinite(Date.parse(actLive0.updatedAt)), JSON.stringify({ summary: fState.summary, live: actLive0, pkg: actPkg0 }));
+  check('fixture starts with no changes and both ACT files in sync', fState.ok === true && fState.summary.apps === 10 && fState.summary.versions === 17 && Array.isArray(fState.changes) && fState.changes.length === 0 && actLive0.entryOk === true && actLive0.files === 2 && actPkg0.entryOk === true && actPkg0.files === 2 && actLive0.sync.ok === true && actPkg0.sync.ok === true && actLive0.sync.diff.length === 0 && Number.isFinite(Date.parse(actLive0.updatedAt)), JSON.stringify({ summary: fState.summary, live: actLive0, pkg: actPkg0 }));
   check('fixture reports missing versions and routes as unavailable', versionOf(fState, 'act', 'snapshot').entryOk === false && versionOf(fState, 'act', 'snapshot').missing.includes('ACTPrerelease.html') && (await fetch(`${fBase}/snapshot/ACTPrerelease.html`)).status === 404 && (await fetch(`${fBase}/live/ACTPrerelease.html`)).status === 200 && (await fetch(`${fBase}/live/ACT101_Email_Assets.payload.txt`)).status === 200);
 
   const liveHashBefore = actLive0.version;
@@ -1005,7 +1005,7 @@ try {
   await page.goto(`${fBase}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => /^Watching /.test(document.getElementById('watchPill')?.textContent || '') && /^Live /.test(document.getElementById('pollPill')?.textContent || ''), null, { timeout: 8000 });
   const cards = await page.locator('#apps .app h2').allTextContents();
-  check('shelf page lists all apps, the round table and version rows', JSON.stringify(cards) === JSON.stringify(['ACT Prerelease', 'Manager Console', 'Performance Review Portal', 'Performance Review Reporting', 'Docx Reader', 'Action Tracker', 'Reporting Suite', 'MVGO Catalog Counts', 'TOP SECRET', 'Agent Round Table']) && await page.locator('#apps .version').count() === 16 && await page.locator('#changeEmpty').isVisible() && await page.locator('#changeList .change').count() === 0, JSON.stringify(cards));
+  check('shelf page lists all apps, the round table and version rows', JSON.stringify(cards) === JSON.stringify(['ACT Prerelease', 'Manager Console', 'Performance Review Portal', 'Performance Review Reporting', 'BevLytiq Sales Hub', 'Docx Reader', 'Action Tracker', 'Reporting Suite', 'MVGO Catalog Counts', 'TOP SECRET', 'Agent Round Table']) && await page.locator('#apps .version').count() === 18 && await page.locator('#changeEmpty').isVisible() && await page.locator('#changeList .change').count() === 0, JSON.stringify(cards));
 
   const actRow = page.locator('#apps .app').nth(0).locator('.version').nth(0);
   const managerRow = page.locator('#apps .app').nth(1).locator('.version').nth(0);

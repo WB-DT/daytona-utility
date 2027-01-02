@@ -6,6 +6,7 @@ const LOG_FIELDS={
   hours:['cr714_servicedaysandhoursofoperation'],
   contactName:['cr714_servicecontactsfirstandlastname','cr714_contactname','cr714_contact','cr714_primarycontact','cr714_customername'],
   tele:['cr714_tele','cr714_telephone','cr714_phone','cr714_phonenumber','cr714_contactphone','cr714_contactphonenumber'],
+  ext:['cr714_whatisyourphoneextension','cr714_extension','cr714_phoneextension'],
   email:['cr714_contactemailaddress','cr714_contactemail','cr714_emailaddress','cr714_email'],
   submitterName:['cr714_name'],
   submitterEmail:['cr714_email'],
@@ -25,7 +26,8 @@ const LOG_FIELDS={
   lostCompetitor:['cr714_lostcompetitor'],
   lostAt:['cr714_lostat'],
   lostNote:['cr714_lostnote'],
-  type:['cr714_dealtype','cr714_opptype','cr714_opportunitycategory','cr714_type','cr714_typeofrequests'],
+  type:['cr714_dealtype','cr714_opptype','cr714_opportunitycategory','cr714_type'],
+  requestType:['cr714_typeofrequests'],
   equipment:['cr714_equipment','cr714_equipmentlist','cr714_products','cr714_items','cr714_equipmentdescription','cr714_mostcommonitemnumbers'],
   equipmentType:['cr714_equipmenttype'],
   machineType:['cr714_servicemachinetype'],
@@ -36,7 +38,7 @@ const LOG_FIELDS={
   followUpDate:['cr714_followupdate','cr714_nextfollowupdate','cr714_nextactivitydate','cr714_followup'],
   payload:['cr714_payload','cr714_apppayload','cr714_appjson','cr714_json','cr714_opportunityjson','cr714_detailsjson','cr714_appdata','cr714_recordjson','cr714_dealjson','cr714_syncedjson','cr714_body']
 };
-const WRITE_SAFE_NATIVE=new Set(['cr714_name','cr714_servicecontactsfirstandlastname','cr714_contactemailaddress','cr714_contactphonenumber','cr714_customernumber','cr714_servicedaysandhoursofoperation','cr714_agreementstatus','cr714_typeofrequests','cr714_fulldetaileddescriptionofissue','cr714_etarequestnotes','cr714_mostcommonitemnumbers','cr714_stageat','cr714_executedat','cr714_signername','cr714_signertitle','cr714_approvaldecision','cr714_approvalby','cr714_approvalat','cr714_approvalnote','cr714_lostreason','cr714_lostcompetitor','cr714_lostat','cr714_lostnote']);
+const WRITE_SAFE_NATIVE=new Set(['cr714_name','cr714_servicecontactsfirstandlastname','cr714_contactemailaddress','cr714_contactphonenumber','cr714_whatisyourphoneextension','cr714_customernumber','cr714_servicedaysandhoursofoperation','cr714_agreementstatus','cr714_typeofrequests','cr714_fulldetaileddescriptionofissue','cr714_etarequestnotes','cr714_mostcommonitemnumbers','cr714_stageat','cr714_executedat','cr714_signername','cr714_signertitle','cr714_approvaldecision','cr714_approvalby','cr714_approvalat','cr714_approvalnote','cr714_lostreason','cr714_lostcompetitor','cr714_lostat','cr714_lostnote']);
 const STAGE_BY_NORM={'lead':'Lead','new':'Lead','newlead':'Lead','suspect':'Lead','contacted':'Lead','quoting':'Quoting','quote':'Quoting','quotation':'Quoting','proposal':'Quoting','proposalsent':'Quoting','quotedraft':'Quoting','inquoting':'Quoting','pendingapproval':'Pending Approval','approval':'Pending Approval','awaitingapproval':'Pending Approval','submittedforapproval':'Pending Approval','sentforesign':'Sent for E-Sign','sentforesignature':'Sent for E-Sign','esig':'Sent for E-Sign','esign':'Sent for E-Sign','docusignsent':'Sent for E-Sign','closedwon':'Closed-Won','won':'Closed-Won','closedwin':'Closed-Won','closedlost':'Closed-Lost','lost':'Closed-Lost','disqualified':'Closed-Lost'};
 const MODE_BY_NORM={'rental':'Rental','rent':'Rental','demo':'Demo','demoequipment':'Demo','leasepurchase':'Lease-Purchase','lease':'Lease-Purchase','sale':'Sale','purchase':'Sale','cashsale':'Sale','outright':'Sale','own':'Sale','owned':'Sale'};
 function inferStage(v){
@@ -139,7 +141,8 @@ function sanitizeHistory(h){
 function sanitizeOpp(raw){
   const r=(raw&&typeof raw==='object')?raw:{};
   const now=nowIso();
-  const rawType=dvClean(r.type),type=(TYPES.find(t=>keyNorm(t)===keyNorm(rawType))||rawType||'New').slice(0,60);
+  const rawType=dvClean(r.type),matchedType=TYPES.find(t=>keyNorm(t)===keyNorm(rawType)),type=matchedType||'New';
+  const requestType=(dvClean(r.requestType)||(rawType&&!matchedType?rawType:'')).slice(0,60);
   const mode=MODES.some(m=>m[0]===r.mode)?r.mode:(inferMode(r.mode)||'Rental');
   const stage=STAGES.includes(r.stage)?r.stage:(inferStage(r.stage)||'Lead');
   const rf=(r.f&&typeof r.f==='object')?r.f:{};
@@ -152,6 +155,7 @@ function sanitizeOpp(raw){
   if(r.approval&&typeof r.approval==='object'&&dvClean(r.approval.decision))o.approval={by:dvClean(r.approval.by).slice(0,80),at:dvDateTime(r.approval.at)||now,decision:dvClean(r.approval.decision).slice(0,40),note:dvClean(r.approval.note).slice(0,500)};
   if(r.lost&&typeof r.lost==='object'&&dvClean(r.lost.reason))o.lost={reason:dvClean(r.lost.reason).slice(0,60),competitor:dvClean(r.lost.competitor).slice(0,60),at:dvDateTime(r.lost.at)||now,note:dvClean(r.lost.note).slice(0,500)};
   if(r.executedAt)o.executedAt=dvDateTime(r.executedAt);
+  if(requestType)o.requestType=requestType;
   if(dvClean(r.submitterName))o.submitterName=dvClean(r.submitterName).slice(0,120);
   if(dvClean(r.submitterEmail))o.submitterEmail=dvClean(r.submitterEmail).slice(0,120);
   if(r._dv&&typeof r._dv==='object')o._dv={id:dvGuid(r._dv.id),entitySet:dvClean(r._dv.entitySet),rowIds:Array.isArray(r._dv.rowIds)?r._dv.rowIds.map(dvGuid).filter(Boolean):[],fromLog:!!r._dv.fromLog};
@@ -217,7 +221,7 @@ function equipmentFromLog(text,type,machine){
 /* Snapshot of app values for new native columns, so unchanged fields are never written back. */
 function equipmentSig(o){return (o.equipment||[]).map(l=>(l.sku||'')+'x'+(+l.qty||1)).join(';')}
 function appNativeVal(o,k){
-  if(k==='contactName'||k==='tele'||k==='email'||k==='accountNumber'||k==='hours')return (o.f&&o.f[k])||'';
+  if(k==='contactName'||k==='tele'||k==='ext'||k==='email'||k==='accountNumber'||k==='hours')return (o.f&&o.f[k])||'';
   if(k==='equipment')return equipmentSig(o);
   if(k==='stageAt')return o.stageAt||'';
   if(k==='executedAt')return o.executedAt||'';
@@ -238,7 +242,7 @@ function stampOrig(o,s){
   const map=(s&&s.map)||((CONN.tables&&CONN.tables.log&&CONN.tables.log.schema&&CONN.tables.log.schema.map)||{});
   const snap={};let any=false;
   const add=(k,col)=>{if(!col||!WRITE_SAFE_NATIVE.has(col))return;snap[k]=appNativeVal(o,k);any=true};
-  add('accountNumber',map.accountNumber);add('contactName',map.contactName);add('tele',map.tele);add('email',map.email);add('hours',map.hours);add('notes',map.notes);add('mode',map.mode);add('type',map.type);add('equipment',map.equipment);
+  add('accountNumber',map.accountNumber);add('contactName',map.contactName);add('tele',map.tele);add('ext',map.ext);add('email',map.email);add('hours',map.hours);add('notes',map.notes);add('mode',map.mode);add('type',map.type);add('equipment',map.equipment);
   add('stageAt',map.stageAt);add('executedAt',map.executedAt);add('signerName',map.signerName);add('signerTitle',map.signerTitle);add('approvalDecision',map.approvalDecision);add('approvalBy',map.approvalBy);add('approvalAt',map.approvalAt);add('approvalNote',map.approvalNote);add('lostReason',map.lostReason);add('lostCompetitor',map.lostCompetitor);add('lostAt',map.lostAt);add('lostNote',map.lostNote);
   if(any)o._orig=snap;else delete o._orig;
 }
@@ -291,7 +295,7 @@ function dealFromRow(row,t){
   const pf=(pl.f&&typeof pl.f==='object')?pl.f:{};
   const f=Object.assign({email:'',startDate:TODAY},pf);
   const addr=parseServiceAddress(g('serviceFullAddress'));
-  const nativeF={accountName:g('accountName')||'Opportunity '+String(metaId).slice(0,8),accountNumber:g('accountNumber'),contactName:g('contactName'),tele:g('tele'),email:g('email'),shippingAddress:addr.shippingAddress,city:addr.city,state:addr.state,zip:addr.zip,hours:g('hours'),repName:g('repName')};
+  const nativeF={accountName:g('accountName')||'Opportunity '+String(metaId).slice(0,8),accountNumber:g('accountNumber'),contactName:g('contactName'),tele:g('tele'),ext:g('ext'),email:g('email'),shippingAddress:addr.shippingAddress,city:addr.city,state:addr.state,zip:addr.zip,hours:g('hours'),repName:g('repName')};
   for(const k in nativeF){if((!f[k]||f[k]===''||lacksContact(k,f))&&nativeF[k])f[k]=nativeF[k]}
   const mode=pl.mode||inferMode(g('mode'))||'Rental';
   const termMonths=pl.termMonths||numOr(g('termMonths'),12);
@@ -305,6 +309,7 @@ function dealFromRow(row,t){
   const raw=Object.assign({},pl,{
     id:dvClean(pl.id)||rowOppId(metaId),
     type:pl.type||g('type')||'New',
+    requestType:pl.requestType||g('requestType')||'',
     mode:mode,
     termMonths:termMonths,
     stage:pl.stage||inferStage(g('stage'))||'Lead',

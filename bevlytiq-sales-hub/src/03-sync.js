@@ -119,6 +119,8 @@ async function loadCachedTable(acctKey,t,forceFull){
 function applyViewSnapshot(snap){
   if(!snap||snap.v!==SNAPSHOT_VERSION)return false;
   const all=Array.isArray(snap.allOpps)?snap.allOpps.filter(o=>o&&o.id&&o.f):[];
+  /* Cache from before request types were split out: move the request label off the deal type. */
+  all.forEach(o=>{const mt=TYPES.find(t=>keyNorm(t)===keyNorm(o.type));if(!mt&&dvClean(o.type)){if(!o.requestType)o.requestType=dvClean(o.type).slice(0,60);o.type='New'}});
   CONN.allOpps=all;
   S.opps={};S.tasks={};
   CONN.identity=snap.identity||CONN.identity;
@@ -128,7 +130,7 @@ function applyViewSnapshot(snap){
   CONN.capabilities=Object.assign({},CONN.capabilities,{shape:snap.shape||'deal'});
   CONN.scopeAll=snap.scopeAll!==false;CONN.repScoped=!!snap.repScoped;CONN.testRep='';
   CONN.reps=Array.isArray(snap.reps)?snap.reps:[];
-  CONN.repOpts=CONN.reps.map(r=>`<option value="${esc(r.key)}"${r.key===CONN.testRep?' selected':''}>${esc(r.name)} (${r.count})</option>`).join('');
+  buildRepOptions();
   CONN.tables={};
   (snap.tables||[]).forEach(t=>{if(t&&t.key)CONN.tables[t.key]=Object.assign({attrs:[],cols:new Set(),map:{},schema:null},t)});
   if(!CONN.account&&snap.account)CONN.account=snap.account;
@@ -139,9 +141,12 @@ function applyViewSnapshot(snap){
   mode='live';CONN.stale=true;CONN.status='stale';
   return true;
 }
+/* Source spelling variants map to one rep, so counts and the Test rep selector stay clean. */
+const REP_ALIASES={bellasanatana:'Bella Santana',bellasantanna:'Bella Santana',beckypuckedtt:'Becky Puckett',bellalandijonathanshorrock:'Bella Landi'};
+function repNameOf(o){const raw=dvClean((o&&o.f&&o.f.repName)||(o&&o.owner)||'');return REP_ALIASES[keyNorm(raw)]||raw}
 /* Temporary test scope: keep every derived row and let the user show any rep from the log. */
-function repLabelOf(o){return dvClean((o&&o.f&&o.f.repName)||(o&&o.owner)||'')||'Unassigned'}
-function repKeyOf(o){return keyNorm((o&&o.f&&o.f.repName)||(o&&o.owner)||'')||'~unassigned'}
+function repLabelOf(o){return repNameOf(o)||'Unassigned'}
+function repKeyOf(o){return keyNorm(repNameOf(o))||'~unassigned'}
 function repDefaultLabel(){return (CONN.identity&&CONN.identity.role==='Manager')?'All reps':'My rows'}
 function repScopeInfo(){
   const all=CONN.allOpps||[],id=CONN.identity||{};
@@ -183,7 +188,7 @@ function buildRepOptions(){
   CONN.reps=Array.from(m.values()).sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));
   CONN.repOpts=CONN.reps.map(r=>`<option value="${esc(r.key)}"${r.key===CONN.testRep?' selected':''}>${esc(r.name)} (${r.count})</option>`).join('');
 }
-function repOptsHtml(){return `<option value="">${esc(repDefaultLabel())}</option>`+(CONN.repOpts||'')}
+function repOptsHtml(){return `<option value="">${esc(repDefaultLabel())}</option>`+(CONN.reps||[]).map(r=>`<option value="${esc(r.key)}"${r.key===CONN.testRep?' selected':''}>${esc(r.name)} (${r.count})</option>`).join('')}
 function setRepFilter(key){
   const k=key||'';
   CONN.testRep=(k&&(CONN.reps||[]).some(r=>r.key===k))?k:'';
@@ -435,7 +440,7 @@ function dvWriteBody(o){
   const appVal=key=>appNativeVal(o,key);
   const put=(key,val)=>{const col=s.map&&s.map[key];if(!col||val===undefined||val===null||val==='')return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;if(orig&&WRITE_SAFE_NATIVE.has(col)&&Object.prototype.hasOwnProperty.call(orig,key)&&appVal(key)===orig[key])return;body[col]=val};
   const putClear=(key,val)=>{const col=s.map&&s.map[key];if(!col)return;if(!knownAttrs&&payloadSaved)return;if(!isWritableCol(s,col))return;if(orig&&WRITE_SAFE_NATIVE.has(col)&&Object.prototype.hasOwnProperty.call(orig,key)&&appVal(key)===orig[key])return;body[col]=(val===undefined||val===null||val==='')?null:val};
-  put('accountName',o.f.accountName);put('accountNumber',o.f.accountNumber);put('contactName',o.f.contactName);put('tele',o.f.tele);put('email',o.f.email);put('hours',o.f.hours);put('repName',o.f.repName||o.owner);
+  put('accountName',o.f.accountName);put('accountNumber',o.f.accountNumber);put('contactName',o.f.contactName);put('tele',o.f.tele);put('ext',o.f.ext);put('email',o.f.email);put('hours',o.f.hours);put('repName',o.f.repName||o.owner);
   put('stage',optionVal(s,'stage',o.stage));put('mode',optionVal(s,'mode',o.mode));put('termMonths',Math.round(numOr(o.termMonths,12)));put('type',optionVal(s,'type',o.type));
   put('notes',String(o.notes||'').slice(0,4000));put('equipment',equipmentText(o));
   putClear('stageAt',o.stageAt?dvDateTime(o.stageAt):'');putClear('executedAt',o.executedAt?dvDateTime(o.executedAt):'');
@@ -510,12 +515,20 @@ async function flushOutbox(){
 function retryOutbox(){return flushOutbox()}
 
 /* ---------- Connection dialog ---------- */
+function tableRoleText(info){
+  if(info.key==='log')return 'deal data'+(info.status==='ok'?', '+(CONN.capabilities.shape==='log'?'log mode':'deal mode'):'');
+  if(info.key==='roster')return 'employee roster · identity and team scope';
+  if(info.key==='sync')return 'CRM sync list · not used for deals';
+  return '';
+}
 function tableRow(info){
   if(!info)return '';
   const ok=info.status==='ok';
-  const state=ok?(info.rowCount+' row'+(info.rowCount===1?'':'s')+(info.payloadCol?'':', no payload column')):(info.status==='missing'?'Not found':'Error');
-  const mode=info.key==='log'&&ok?', '+(CONN.capabilities.shape==='log'?'log mode':'deal mode'):'';
-  return `<div class="kv"><span><code>${esc(info.logical)}</code><small style="display:block;color:var(--mute)">${esc(info.entitySet||'table not resolved')}${esc(mode)}</small></span><span style="text-align:right">${esc(state)}${ok?'':'<small style="display:block;color:var(--mute)">'+esc(info.error||'')+'</small>'}</span></div>`;
+  const count=Number(info.rowCount||0).toLocaleString('en-US');
+  const noPayload=info.key==='log'&&!info.payloadCol;
+  const state=ok?(count+' row'+(info.rowCount===1?'':'s')+(noPayload?', no payload column':'')):(info.status==='missing'?'Not found':'Error');
+  const role=tableRoleText(info);
+  return `<div class="kv"><span><code>${esc(info.logical)}</code><small style="display:block;color:var(--mute)">${esc(info.entitySet||'table not resolved')}${role?' · '+esc(role):''}</small></span><span style="text-align:right">${esc(state)}${ok?'':'<small style="display:block;color:var(--mute)">'+esc(info.error||'')+'</small>'}</span></div>`;
 }
 function connectionModal(){
   const live=mode==='live'&&CONN.identity;
@@ -534,7 +547,7 @@ function connectionModal(){
   const ob=CONN.outbox||[];
   return modal(`<h2>Data connection</h2><p class="sub">Signed in as <b>${esc(id.name||'')}</b>${id.email?' ('+esc(id.email)+')':''}. Role: <b>${esc(id.role||'Rep')}</b>${id.found?'':' (not found in the employee table)'}. ${esc(scopeSummaryText())}</p>
   <div class="sec">Tables</div>${tableRow(tabs.log)}${tableRow(tabs.roster)}${tableRow(tabs.sync)}
-  <p class="note" style="margin:8px 0 0">Last synced: ${esc(when)}. Save ${tabs.log&&tabs.log.payloadCol?'mapped for <code>'+esc(tabs.log.payloadCol)+'</code>':'without a payload column'}.</p>
+  <p class="note" style="margin:8px 0 0">Last synced: ${esc(when)}. Save ${tabs.log&&tabs.log.payloadCol?'mapped for <code>'+esc(tabs.log.payloadCol)+'</code>':'to mapped native columns (no payload column in cr714_beveragelog)'}.</p>
   ${ob.length?`<div class="sec">Pending saves (${ob.length})</div>${ob.map(e=>`<div class="kv"><span>${esc(e.label)}<small style="display:block;color:var(--mute)">tried ${e.attempts||1} time${(e.attempts||1)===1?'':'s'}: ${esc(e.lastError||'')}</small></span></div>`).join('')}`:''}
   ${(CONN.warnings||[]).map(w=>`<div class="banner info" style="margin-top:10px"><span>${esc(w.text)}</span></div>`).join('')}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">${ob.length?`<button class="btn pri" data-act="retrySync">Retry pending saves</button>`:''}<button class="btn" data-act="refresh" ${CONN.busy?'disabled':''}>Refresh changed rows</button><button class="btn" data-act="reloadAll" ${CONN.busy?'disabled':''}>Reload all rows</button></div>

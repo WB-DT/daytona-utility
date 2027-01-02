@@ -120,3 +120,13 @@
 - [x] Installed the Copilot pack under `.github/` (`agents/`, `skills/agent-command/`, `copilot-instructions.md`); the sync tool now checks the pack and the installed copy.
 - [x] Published agent-command in commit `12839f54` to `origin/main`; raw GitHub files return 200 and GitHub Pages serves the skill and pack README. Copilot CLI loaded `Agent Command` and reported the resumed run state/drift; live helper validate/resume and roundtable checks pass.
 - [x] Added repeatable `tests/test_agent_command.py`: helper lifecycle in a temporary git repo and pack/installed sync in a temporary copy (3 tests pass).
+
+## BevLytiq Sales Hub UI/UX pass and local shelf refresh (2027-01-02)
+- [x] Fixed Sales Hub data connection dialog: table roles, payload note only for `cr714_beveragelog`, thousands-separated counts, mapped native columns in the save note, and an `aria-label` on `#modal`.
+- [x] Split Request type from Deal type (`cr714_typeofrequests` to `requestType`, Deal type filter lists only New / Enhancement / Win-Back); added Request column, sort, board pill, deal header and phone request label.
+- [x] Showed Sale total in the deal rail and phone hero; call link uses the first number only; mapped phone extension (`cr714_whatisyourphoneextension`) and display; merged rep name aliases and fixed the selected rep label.
+- [x] Rebuilt `BevLytiq_Sales_Hub.html` (232,574 bytes, sha256 `c517aa5b...490df`) and kept root and both release copies byte-identical; 55 Sales Hub Playwright tests passed twice; axe-core 0 serious/critical.
+- [x] Updated `bevlytiq-sales-hub/README.md`, `FIELD-AUDIT.md`, `FIX-ORDER.md`; added 8 round-table entries and a tracker day; published the live snapshot and verified raw state and media.
+- [x] Refreshed the local shelf: rebuilt all release packages, added Sales Hub (`sales-hub`) as live + package, refreshed ACT / Manager Console / Portal / Reporting builds and summaries, updated shelf checks and restarted the shelf (10 apps, 17 versions, 92 files, 0 missing).
+- [ ] Update the older shelf checks for Action Tracker (needs `?demo=1` and the `LOCAL DEMO DATA - NOT PRODUCTION` label) and Portal (demo loader removed 2026-12-29), so `node tools/check-local-apps.mjs` returns to green (53/66 now).
+- [!] `node tools/check-roundtable.mjs` is 157/158: the tracker day filter check expects `2026-12-11` in the current month, but the local month is now January 2027.

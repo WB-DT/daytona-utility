@@ -57,6 +57,7 @@ function realLogFixture(rows) {
     col("cr714_servicefulladdressmustincludesuiteofficeandzipcode", "String", { MaxLength: 500 }),
     col("cr714_servicedaysandhoursofoperation", "String", { MaxLength: 500 }),
     col("cr714_contactphonenumber", "String", { MaxLength: 50 }),
+    col("cr714_whatisyourphoneextension", "String", { MaxLength: 30 }),
     col("cr714_email", "String", { MaxLength: 100 }),
     col("cr714_servicecontactsfirstandlastname", "String", { MaxLength: 200 }),
     col("cr714_contactemailaddress", "String", { MaxLength: 200 }),
@@ -116,6 +117,7 @@ test("live: real cr714_beveragelog columns map to contact, phone, notes, agreeme
   await H.navButton(page, "Pipeline").click();
   await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("2 deals shown");
   await page.locator("#d-main .seg").getByRole("button", { name: "List" }).click();
+  await expect(page.locator("#d-main table.tbl thead")).toContainText("Request");
   const rows = page.locator("#d-main table.tbl tbody tr");
   await expect(rows).toHaveCount(2);
   const first = rows.filter({ hasText: "Mighty Leo Productions, LLC" });
@@ -128,15 +130,82 @@ test("live: real cr714_beveragelog columns map to contact, phone, notes, agreeme
   await expect(second).toContainText("Sale");
   await first.click();
   await expect(page.locator("#d-main h1")).toHaveText("Mighty Leo Productions, LLC");
-  await expect(page.locator("#d-main .wsh .meta")).toContainText("Service");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("Request: Service");
+  await expect(page.locator("#d-main .wsh .meta")).toContainText("New");
   await expect(page.locator("#d-main .wsh .meta")).toContainText("Rental, 12 months");
   await expect(page.locator("#d-main a[href='tel:3103653382']")).toContainText("310-365-3382");
   await expect(page.locator("#d-main")).toContainText("Lindsey Griest");
   await expect(page.locator("#d-main textarea[data-ed='notes']")).toHaveValue("would like the filter changed out on the plumbed water unit");
   await page.locator("#d-main .back").click();
   const typeSel = page.getByLabel("Deal type");
-  await expect(typeSel.locator("option", { hasText: "Service" })).toHaveCount(1);
-  await expect(typeSel.locator("option", { hasText: "Cancellation" })).toHaveCount(1);
+  expect(await typeSel.locator("option").allTextContents()).toEqual(["All types", "New", "Enhancement", "Win-Back"]);
+  expect(errors).toEqual([]);
+});
+
+test("live: data connection dialog shows each table's role and the payload note only for the beverage log", async ({ page }) => {
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture() });
+  await H.waitPill(page, "Dataverse live");
+  await page.locator("#desk .dh .sync").click();
+  const dlg = page.locator("#modal .dlg");
+  await expect(page.locator("#modal")).toHaveAttribute("role", "dialog");
+  await expect(page.locator("#modal")).toHaveAttribute("aria-label", "Data connection");
+  const logRow = dlg.locator(".kv", { hasText: "cr714_beveragelog" });
+  const rosterRow = dlg.locator(".kv", { hasText: "cr714_employeeinformation1" });
+  const syncRow = dlg.locator(".kv", { hasText: "cr714_employeetable_crm_sync" });
+  await expect(logRow).toContainText("5 rows, no payload column");
+  await expect(logRow).toContainText("deal data, deal mode");
+  await expect(rosterRow).toContainText("5 rows");
+  await expect(rosterRow).not.toContainText("no payload column");
+  await expect(rosterRow).toContainText("employee roster");
+  await expect(syncRow).toContainText("3 rows");
+  await expect(syncRow).not.toContainText("no payload column");
+  await expect(syncRow).toContainText("CRM sync list");
+  await expect(dlg).toContainText("Save to mapped native columns (no payload column in cr714_beveragelog).");
+  expect(errors).toEqual([]);
+});
+
+test("live: Test rep selector shows the active rep and merges source name variants", async ({ page }) => {
+  const rows = [
+    realLogRow(1, "Katie Morey", "RXR", "212-430-2080", "Bella Sanatana", "Rental", "Service", "leak"),
+    realLogRow(2, "Katie Morey", "RXR Two", "212-430-2081", "Bella Santana", "Rental", "Service", "leak"),
+    realLogRow(3, "Omar Feld", "Ben Co", "401-555-0100", "Becky Puckedtt", "Rental", "Service", "new brewer"),
+    realLogRow(4, "Omar Feld", "Ben Co Two", "401-555-0101", "Becky Puckett", "Rental", "Service", "new brewer"),
+    realLogRow(5, "Tori Blackman", "Bella One", "617-288-5999", "Bella Landi", "Rental", "Service", "cooler"),
+    realLogRow(6, "Tori Blackman", "Bella Two", "617-288-5998", "Bella Landi - Jonathan Shorrock", "Rental", "Service", "cooler"),
+    realLogRow(7, "Lindsey Griest", "Mighty Leo Productions, LLC", "310-365-3382", "Jordan Reyes", "Rental", "Service", "filter change"),
+  ];
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture(rows), account: H.ACCOUNTS.dana });
+  await H.waitPill(page, "Dataverse live");
+  await H.navButton(page, "Pipeline").click();
+  const sel = page.locator("#desk #d-rep");
+  expect(await sel.locator("option").allTextContents()).toEqual(["All reps", "Becky Puckett (2)", "Bella Landi (2)", "Bella Santana (2)", "Jordan Reyes (1)"]);
+  await sel.selectOption("bellasantana");
+  await expect(sel).toHaveValue("bellasantana");
+  await expect(sel.locator("option:checked")).toHaveText("Bella Santana (2)");
+  await expect(page.locator("#d-main [data-warn='testrep']")).toContainText("Showing 2 beverage log rows for Bella Santana");
+  await expect(page.locator("#d-main .pg .ph .sub")).toHaveText("2 deals shown");
+  await page.locator("#d-main [data-warn='testrep']").getByRole("button", { name: "Show all reps" }).click();
+  await expect(sel).toHaveValue("");
+  await expect(sel.locator("option:checked")).toHaveText("All reps");
+  expect(errors).toEqual([]);
+});
+
+test("live: phone text with an extension keeps the first number in the call link and shows the extension once", async ({ page }) => {
+  const rows = [
+    realLogRow(1, "Tori Blackman", "Ext Co", "617-288-5999", "Jordan Reyes", "Rental", "Service", "filter change", { cr714_whatisyourphoneextension: "419" }),
+    realLogRow(2, "Lindsey Griest", "Text Co", "Direct: 484-243-0147 - Office: 610-627-4945", "Jordan Reyes", "Rental", "Service", "leak"),
+  ];
+  const { errors } = await H.openApp(page, baseUrl, { fixture: realLogFixture(rows) });
+  await H.waitPill(page, "Dataverse live");
+  await H.openDeal(page, "Ext Co");
+  const extLink = page.locator("#d-main .meta a[href^='tel:']").first();
+  await expect(extLink).toHaveAttribute("href", "tel:6172885999");
+  await expect(extLink).toHaveText("617-288-5999 x419");
+  await page.locator("#d-main .back").click();
+  await H.openDeal(page, "Text Co");
+  const textLink = page.locator("#d-main .meta a[href^='tel:']").first();
+  await expect(textLink).toHaveAttribute("href", "tel:4842430147");
+  await expect(textLink).toContainText("Direct: 484-243-0147 - Office: 610-627-4945");
   expect(errors).toEqual([]);
 });
 
@@ -1341,6 +1410,11 @@ test("live: Own/Sale deals show their sale total in the pipeline list and cards 
   const ownRow = page.locator("#d-main table.tbl tbody tr", { hasText: "Own Corp" });
   await expect(ownRow.locator("td.num").first()).toHaveText("$180.00");
   await expect(ownRow).not.toContainText("$0.00");
+  await ownRow.click();
+  await expect(page.locator("#d-main h1")).toHaveText("Own Corp");
+  await expect(page.locator("#d-main .rail")).toContainText("sale total");
+  await expect(page.locator("#d-main .rail")).not.toContainText("/mo est.");
+  await page.locator("#d-main .back").click();
   const rentRow = page.locator("#d-main table.tbl tbody tr", { hasText: "Rent Corp" });
   await expect(rentRow.locator("td.num").first()).toHaveText("$15.00");
 
@@ -1349,6 +1423,11 @@ test("live: Own/Sale deals show their sale total in the pipeline list and cards 
   const ownMobile = page.locator("#mob .mcard", { hasText: "Own Corp" });
   await expect(ownMobile).toContainText("$180");
   await expect(ownMobile).not.toContainText("$0/mo");
+  await ownMobile.click();
+  await page.locator("#mob .mhero").waitFor();
+  await expect(page.locator("#mob .mhero")).toContainText("sale total");
+  await expect(page.locator("#mob .mhero")).not.toContainText("/mo est.");
+  await page.locator("#mob .mb").click();
   const rentMobile = page.locator("#mob .mcard", { hasText: "Rent Corp" });
   await expect(rentMobile).toContainText("$15/mo");
   expect(errors).toEqual([]);
