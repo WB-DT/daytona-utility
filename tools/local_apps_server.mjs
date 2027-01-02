@@ -174,7 +174,7 @@ const APPS = [
     versions: [
       {
         id: 'local', label: 'Local test data', note: 'No sign-in. Local Power BI-style report with test data only.',
-        root: 'release/action-tracker', prefix: '/action-tracker/', entry: 'index.html',
+        root: 'release/action-tracker', prefix: '/action-tracker/', entry: 'index.html', query: '?demo=1',
         files: ['index.html', 'styles.css', 'app.js', 'test-data.json']
       }
     ]
@@ -437,7 +437,7 @@ function buildVersionView(version) {
     id: version.id,
     label: version.label,
     note: version.note || '',
-    url: version.prefix + encodeURI(version.entry),
+    url: version.prefix + encodeURI(version.entry) + (version.query || ''),
     path: fileKey(version.root, version.entry),
     files: rows.length,
     bytes,

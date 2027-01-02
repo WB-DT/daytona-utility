@@ -349,6 +349,7 @@ try {
     return totals;
   };
   const monthTotals = sumTrackerDays(state.tracker, monthPrefix);
+  const decMonthTotals = sumTrackerDays(state.tracker, '2026-12');
   const allTotals = sumTrackerDays(state.tracker);
   const allTracker = await getJson(`${base}/api/tracker?app=all`);
   check('tracker API returns combined tracker and history', JSON.stringify(allTracker.body.tracker) === JSON.stringify(expectedCombined) && allTracker.body.history.length === 3);
@@ -858,6 +859,16 @@ try {
     await page.waitForResponse(response => response.url().includes('/api/state?') && response.status() === 200, { timeout: 6000 });
     await page.waitForTimeout(150);
   }
+  async function chooseTrackerDay(page, day) {
+    const month = day.slice(0, 7);
+    await page.evaluate(month => {
+      const input = document.getElementById('tracker-month');
+      input.value = month;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, month);
+    await page.waitForFunction(({ month, day }) => document.getElementById('tracker-month')?.value === month && [...document.querySelectorAll('#tracker-day-filter option')].some(option => option.value === day), { month, day }, { timeout: 5000 });
+    await page.selectOption('#tracker-day-filter', day);
+  }
 
   // Main page: features, idle DOM stability, axe, mobile layout.
   {
@@ -1103,7 +1114,7 @@ try {
     check('archive renders every talk note with reply labels and day dividers', talkSummary.items === expectedTalk.count && talkSummary.replies === expectedTalk.replies && talkSummary.days === expectedTalk.days && expectedTalk.count === archiveExpectedTotal && expectedTalk.count >= 134 && expectedTalk.replies >= 53 && expectedTalk.days >= 4, JSON.stringify({ expectedTalk, archiveExpectedTotal, talkSummary }));
     check('archive keeps routine watcher check-ins below a separate divider after all team updates', talkSummary.routineDividers === 1 && talkSummary.routineText === 'Routine watcher check-ins' && talkSummary.watchersBeforeDivider === 0 && talkSummary.nonWatchersAfterDivider === 0 && talkSummary.watchersAfterDivider > 0, JSON.stringify(talkSummary));
     check('Table talk archive fetches older Team Hub notes only when loading the archive', archiveRequests.length > pageArchiveRequestsBefore && archiveEnd.hubLoaded === archiveHubNotesNow.length && !archiveEnd.hubHasMore && !archiveEnd.hasMoreButton && archiveEnd.archiveNote === 'Start of conversation' && talkSummary.oldestHub.includes('Archived chat note 1 for full Table talk history.'), JSON.stringify({ archiveRequests: archiveRequests.length - pageArchiveRequestsBefore, archiveEnd, oldestHub: talkSummary.oldestHub }));
-    await page.selectOption('#tracker-day-filter', '2026-12-11');
+    await chooseTrackerDay(page, '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
     check('day filter Dec 11 shows two logged projects', await page.locator('#tracker-tbody tr.has-data').count() === 2);
     await page.selectOption('#tracker-day-filter', '');
@@ -1993,7 +2004,7 @@ try {
   {
     const { context, page, errors } = await openPage();
     await waitReady(page);
-    await page.selectOption('#tracker-day-filter', '2026-12-11');
+    await chooseTrackerDay(page, '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
     await page.locator('.day-action[data-tracker-date="2026-12-11"][data-tracker-app="act-managers"]').focus();
     const trackerPayload = JSON.parse(JSON.stringify(state));
@@ -2003,7 +2014,7 @@ try {
     actApp.history = summarizeHistory(actApp.tracker);
     trackerPayload.tracker = combineTrackers(trackerPayload.apps.map(app => ({ id: app.id, name: app.name, tracker: app.tracker })));
     let trackerPollPayload = trackerPayload;
-    const expectedChecksAfter = fmtCount(monthTotals.checks + 1);
+    const expectedChecksAfter = fmtCount(decMonthTotals.checks + 1);
     const expectedActDay11Checks = fmtCount(actDay11Checks + 1);
     await page.route('**/api/state*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(trackerPollPayload) }));
     await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="checks"] .kpi-value')?.textContent === expected, expectedChecksAfter, { timeout: 6000 });
@@ -2037,7 +2048,7 @@ try {
     await waitReady(page);
     await page.locator('#live-toggle').click();
     await page.waitForFunction(() => document.querySelector('#live-label')?.textContent === 'Paused');
-    await page.selectOption('#tracker-day-filter', '2026-12-11');
+    await chooseTrackerDay(page, '2026-12-11');
     await page.waitForFunction(() => document.querySelector('#tracker-daily-note')?.textContent.includes('2 of 3 projects logged'));
     const originalAct = state.apps.find(app => app.id === 'act-managers');
     const savedTracker = JSON.parse(JSON.stringify(originalAct.tracker));
@@ -2062,7 +2073,7 @@ try {
     const dayAction = page.locator('.day-action[data-tracker-date="2026-12-11"][data-tracker-app="act-managers"]');
     await dayAction.click();
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
-    const expectedSavedWork = fmtCount(monthTotals.work + 1);
+    const expectedSavedWork = fmtCount(decMonthTotals.work + 1);
     const expectedSavedAllWork = fmtCount(allTotals.work + 1);
     await page.locator('#day-save').click();
     await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === expected.month && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === expected.all && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), { month: expectedSavedWork, all: expectedSavedAllWork }, { timeout: 6000 });
@@ -2078,7 +2089,7 @@ try {
     await page.locator('#day-dialog').waitFor({ state: 'visible' });
     await page.evaluate(() => { window.confirm = () => true; });
     trackerResponse = restoredResponse;
-    const expectedBaseWork = fmtCount(monthTotals.work);
+    const expectedBaseWork = fmtCount(decMonthTotals.work);
     const expectedBaseAllWork = fmtCount(allTotals.work);
     await page.locator('#day-clear').click();
     await page.waitForFunction(expected => document.querySelector('.kpi-card[data-metric="work"] .kpi-value')?.textContent === expected.month && document.querySelector('#app-stats-foot tr td:nth-child(2)')?.textContent === expected.all && document.querySelector('#day-dialog')?.open === false && document.activeElement?.classList.contains('day-action'), { month: expectedBaseWork, all: expectedBaseAllWork }, { timeout: 6000 });

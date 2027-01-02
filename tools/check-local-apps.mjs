@@ -115,7 +115,7 @@ try {
   const expectedVersions = { act: ['live', 'package', 'snapshot'], manager: ['live', 'package', 'snapshot'], portal: ['live', 'package'], reporting: ['live', 'package'], 'sales-hub': ['live', 'package'], docx: ['live'], 'action-tracker': ['local'], 'reporting-suite': ['local'], mvgo: ['local'], 'top-secret': ['local'] };
   const secretApp = state.apps.find(app => app.id === 'top-secret');
   const trackerApp = state.apps.find(app => app.id === 'action-tracker');
-  check('state API describes 10 apps and 17 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 10 && state.summary.versions === 17 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'sales-hub')?.name === 'BevLytiq Sales Hub' && state.apps.find(app => app.id === 'sales-hub')?.versions?.length === 2 && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
+  check('state API describes 10 apps and 17 versions', stateRes.status === 200 && state.ok === true && stateRes.headers.get('cache-control') === 'no-store' && stateRes.headers.get('x-content-type-options') === 'nosniff' && Number.isFinite(Date.parse(state.startedAt)) && state.pollMs > 0 && state.summary.apps === 10 && state.summary.versions === 17 && appIds.every(id => state.apps.some(app => app.id === id)) && state.apps.find(app => app.id === 'sales-hub')?.name === 'BevLytiq Sales Hub' && state.apps.find(app => app.id === 'sales-hub')?.versions?.length === 2 && state.apps.find(app => app.id === 'action-tracker')?.versions?.[0]?.url === '/action-tracker/index.html?demo=1' && state.apps.find(app => app.id === 'reporting-suite')?.name === 'Reporting Suite' && state.apps.find(app => app.id === 'reporting-suite')?.mark === 'RS' && state.apps.find(app => app.id === 'reporting-suite')?.versions?.length === 1 && secretApp?.name === 'TOP SECRET' && secretApp?.mark === 'TS' && secretApp?.tone === 'slate' && secretApp?.build === 'REDACTED' && secretApp?.summary === 'REDACTED' && trackerApp?.name === 'Action Tracker' && trackerApp?.mark === 'PBI' && trackerApp?.tone === 'amber' && trackerApp?.versions?.length === 1, JSON.stringify({ summary: state.summary, ids: state.apps?.map(app => app.id), secret: secretApp && { name: secretApp.name, mark: secretApp.mark, tone: secretApp.tone, build: secretApp.build, summary: secretApp.summary }, tracker: trackerApp && { name: trackerApp.name, mark: trackerApp.mark, versions: trackerApp.versions?.length } }));
   const versions = state.apps.flatMap(app => app.versions);
   check('every app version has its entry and file list', versions.length === 17 && appIds.every(id => expectedVersions[id].every(vid => versionOf(state, id, vid))) && versions.every(version => version.entryOk === true && version.files >= 1 && /^[0-9a-f]{8}$/.test(version.version || '') && Array.isArray(version.missing)), JSON.stringify(versions.filter(version => !version.entryOk || version.files < 1).map(version => [version.id, version.entryOk, version.files])));
   const missingSync = [];
@@ -368,7 +368,7 @@ try {
 
   const trackerWait = () => window.__LOCAL_APP_BYPASS__ === true && document.getElementById('loadingState')?.hidden === true && (document.getElementById('kpiTotalActions')?.textContent || '').trim() === '158' && (document.getElementById('kpiUpcomingActions')?.textContent || '').trim() === '48';
   const trackerProbe = () => ({ bypass: window.__LOCAL_APP_BYPASS__ === true, total: document.getElementById('kpiTotalActions')?.textContent?.trim() || '', upcoming: document.getElementById('kpiUpcomingActions')?.textContent?.trim() || '', navCount: document.querySelectorAll('.nav-item[data-page]').length, visiblePages: [...document.querySelectorAll('[data-page-panel]')].filter(panel => !panel.hidden).map(panel => panel.dataset.pagePanel), title: document.title });
-  const trackerReal = await checkRealPage('/action-tracker/index.html', trackerWait, trackerProbe);
+  const trackerReal = await checkRealPage('/action-tracker/index.html?demo=1', trackerWait, trackerProbe);
   check('Action Tracker local shelf page loads local test data and 7 pages', trackerReal.ok && trackerReal.info.bypass && trackerReal.info.total === '158' && trackerReal.info.upcoming === '48' && trackerReal.info.navCount === 7 && JSON.stringify(trackerReal.info.visiblePages) === JSON.stringify(['summary']) && /Action Tracker/.test(trackerReal.info.title) && trackerReal.pageErrors.length === 0, JSON.stringify(trackerReal));
 
   const suiteWait = () => window.__LOCAL_APP_BYPASS__ === true && document.querySelector('[data-testid="kpi-overview-sales"] .k-value')?.textContent?.trim() === '$1,951,008' && document.querySelector('[data-testid="kpi-overview-logged-in"] .k-value')?.textContent?.trim() === '124';
@@ -387,7 +387,7 @@ try {
   const forbidden = ['ACT', '2.0'].join(' ');
   const forbiddenHits = trackerPaths.filter(file => readFileSync(join(ROOT, file), 'utf8').includes(forbidden));
   const trackerMeta = JSON.stringify([state.apps.find(app => app.id === 'action-tracker'), state.apps.find(app => app.id === 'reporting-suite'), state.apps.find(app => app.id === 'top-secret')]);
-  check('Action Tracker test data and metadata are local, clean and redacted', trackerDataRes.status === 200 && (trackerDataRes.headers.get('content-type') || '').startsWith('application/json') && trackerDataRes.headers.get('cache-control') === 'no-store' && trackerDataRes.headers.get('x-content-type-options') === 'nosniff' && trackerData.meta?.label === 'LOCAL TEST DATA - SYNTHETIC' && trackerData.facts?.length === 158 && trackerData.facts3Month?.length === 48 && trackerData.audits?.length === 263 && trackerData.auditChanges?.length === 387 && trackerData.org?.length === 8 && forbiddenHits.length === 0 && !trackerMeta.includes(forbidden), JSON.stringify({ status: trackerDataRes.status, meta: trackerData.meta?.label, forbiddenHits }));
+  check('Action Tracker test data and metadata are local, clean and redacted', trackerDataRes.status === 200 && (trackerDataRes.headers.get('content-type') || '').startsWith('application/json') && trackerDataRes.headers.get('cache-control') === 'no-store' && trackerDataRes.headers.get('x-content-type-options') === 'nosniff' && trackerData.meta?.label === 'LOCAL DEMO DATA - NOT PRODUCTION' && trackerData.facts?.length === 158 && trackerData.facts3Month?.length === 48 && trackerData.audits?.length === 263 && trackerData.auditChanges?.length === 387 && trackerData.org?.length === 8 && forbiddenHits.length === 0 && !trackerMeta.includes(forbidden), JSON.stringify({ status: trackerDataRes.status, meta: trackerData.meta?.label, forbiddenHits }));
 
   const managerLiveReal = await checkRealPage(
     '/live/Managers%20Console.html',
@@ -403,257 +403,101 @@ try {
   );
   check('Manager snapshot shelf page skips sign-in and loads test accounts', managerSnapshotReal.ok && managerSnapshotReal.info.bypass && managerSnapshotReal.info.user === 'Test Manager' && /Northwind Supply/.test(managerSnapshotReal.info.listText) && /Cedar Cafe/.test(managerSnapshotReal.info.listText) && managerSnapshotReal.pageErrors.length === 0, JSON.stringify(managerSnapshotReal));
 
-  const portalWait = () => { const app = document.getElementById('main-app'); const overlay = document.getElementById('login-overlay'); return window.__LOCAL_APP_BYPASS__ === true && app && getComputedStyle(app).display !== 'none' && overlay && getComputedStyle(overlay).display === 'none' && !document.body.classList.contains('auth-gate-active') && window.__demoReviewLoader?.state?.active === true; };
-  const portalProbe = () => ({ bypass: window.__LOCAL_APP_BYPASS__ === true, overlayDisplay: getComputedStyle(document.getElementById('login-overlay')).display, appDisplay: getComputedStyle(document.getElementById('main-app')).display, gateActive: document.body.classList.contains('auth-gate-active'), demoActive: window.__demoReviewLoader?.state?.active === true, demoData: Boolean(window.__demoReviewData) });
+  const portalWait = () => { const app = document.getElementById('main-app'); const overlay = document.getElementById('login-overlay'); return window.__LOCAL_APP_BYPASS__ === true && app && getComputedStyle(app).display !== 'none' && overlay && getComputedStyle(overlay).display === 'none' && !document.body.classList.contains('auth-gate-active') && document.documentElement.dataset.startupState === 'page1-ready-v156'; };
+  const portalProbe = () => ({
+    bypass: window.__LOCAL_APP_BYPASS__ === true,
+    overlayDisplay: getComputedStyle(document.getElementById('login-overlay')).display,
+    appDisplay: getComputedStyle(document.getElementById('main-app')).display,
+    gateActive: document.body.classList.contains('auth-gate-active'),
+    startupState: document.documentElement.dataset.startupState || '',
+    reviewerName: document.getElementById('reviewer-name')?.value || '',
+    reviewerReadOnly: document.getElementById('reviewer-name')?.readOnly === true,
+    panel1Display: document.getElementById('panel-1') ? getComputedStyle(document.getElementById('panel-1')).display : ''
+  });
+  const portalPagePasses = probe => probe.ok && probe.info?.bypass === true && probe.info.overlayDisplay === 'none' && probe.info.appDisplay !== 'none' && probe.info.gateActive === false && probe.info.startupState === 'page1-ready-v156' && probe.info.reviewerName === 'Test Manager' && probe.info.reviewerReadOnly === true && probe.info.panel1Display !== 'none' && probe.pageErrors.length === 0;
   const portalLiveReal = await checkRealPage('/live/index.html', portalWait, portalProbe);
-  check('Portal live shelf page skips sign-in and opens the demo review', portalLiveReal.ok && portalLiveReal.info.bypass && portalLiveReal.info.overlayDisplay === 'none' && portalLiveReal.info.appDisplay !== 'none' && portalLiveReal.info.gateActive === false && portalLiveReal.info.demoActive && portalLiveReal.info.demoData && portalLiveReal.pageErrors.length === 0, JSON.stringify(portalLiveReal));
+  check('Portal live shelf page skips sign-in and opens the review form', portalPagePasses(portalLiveReal), JSON.stringify(portalLiveReal));
   const portalAliasReal = await checkRealPage('/live/PerformanceReviewPortal.html', portalWait, portalProbe);
-  check('Portal alias shelf page skips sign-in and opens the demo review', portalAliasReal.ok && portalAliasReal.info.bypass && portalAliasReal.info.overlayDisplay === 'none' && portalAliasReal.info.appDisplay !== 'none' && portalAliasReal.info.gateActive === false && portalAliasReal.info.demoActive && portalAliasReal.info.demoData && portalAliasReal.pageErrors.length === 0, JSON.stringify(portalAliasReal));
+  check('Portal alias shelf page skips sign-in and opens the review form', portalPagePasses(portalAliasReal), JSON.stringify(portalAliasReal));
 
-  const priorPdf = readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-jordan-avery-september-2026-prior.pdf'));
-  const priorPdfHead = priorPdf.subarray(0, 8).toString('latin1');
-  const demoReviewData = JSON.parse(readFileSync(join(ROOT, 'release', 'daytona-utility-main', 'demo-review-october-2026.json'), 'utf8'));
-  const demoRatingValues = { BE: 'below', EE: 'exceeds', ME: 'meets' };
-  const demoRatingClasses = { BE: 'status-red', EE: 'status-green', ME: 'status-yellow' };
-  const expectedOverallRating = demoRatingValues[demoReviewData.ratings.overall];
-  const expectedAttendanceRating = demoRatingValues[demoReviewData.ratings.attendance];
-  const expectedOverallClass = demoRatingClasses[demoReviewData.ratings.overall];
-  const alternateRating = value => (value === 'exceeds' ? 'below' : 'exceeds');
-  const alternateOverall = alternateRating(expectedOverallRating);
-  const alternateAttendance = alternateRating(expectedAttendanceRating);
-  const normalizeDemoPlan = value => (Array.isArray(value) ? value.join('\n') : String(value || '')).replace(/\s+/g, ' ').trim();
-  const expectedDemoPlan = normalizeDemoPlan(demoReviewData.smartActionPlan);
   const portalFieldIds = ['manager-name', 'job-title', 'department', 'sr-manager-name', 'reviewer-name', 'review-date', 'review-period'];
   const portalEditIds = portalFieldIds.filter(id => id !== 'reviewer-name');
-  const portalKpiRowsSel = '#panel-2 tr[data-column-key], #page3-connected-kpi-host tr[data-column-key]';
-  const portalOutboundKpiSel = '#panel-2 tr[data-column-key="outbound calls"] .sbs-current-value, #page3-connected-kpi-host tr[data-column-key="outbound calls"] .sbs-current-value';
-  const portalArchiveReady = () => {
-    const nav = performance.getEntriesByType('navigation')[0];
-    const domReady = nav ? nav.domContentLoadedEventEnd : 0;
-    const now = performance.now();
-    const ready = document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok'
-      && (document.getElementById('conn-archive')?.innerText || '').trim() === 'Archive: Found'
-      && document.querySelectorAll('#sp-file-links a.archive-file-link').length === 1
-      && (document.getElementById('sp-history-summary-text')?.innerText || '').includes('EOM_JordanAvery_Sept2026_PriorReview.pdf')
-      && (document.getElementById('last-review-date')?.value || '').startsWith('September 1, 2026')
-      && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel';
-    if (!ready) { window.__portalArchiveStableSince = 0; return false; }
-    if (!window.__portalArchiveStableSince) window.__portalArchiveStableSince = now;
-    const restoreSettled = window.__portalRestoreCount === 0 || now - window.__portalLastRestoreAt >= 500;
-    return now >= domReady + 3300 && restoreSettled && now - window.__portalArchiveStableSince >= 700;
+  const portalKpiRowsSel = '#panel-2 tr[data-column-key]';
+  const portalOutboundKpiSel = '#panel-2 tr[data-column-key="outbound calls"] .sbs-current-value';
+  const portalReady = () => window.__LOCAL_APP_BYPASS__ === true && document.documentElement.dataset.startupState === 'page1-ready-v156' && window.__productionFixesReadyV530 === true && getComputedStyle(document.getElementById('main-app')).display !== 'none' && getComputedStyle(document.getElementById('login-overlay')).display === 'none';
+  const preparePortalForm = async page => {
+    await page.waitForFunction(portalReady, null, { timeout: 30000 });
+    await page.waitForTimeout(3300);
+    await page.waitForFunction(() => document.querySelectorAll('#employee-name option').length > 1 && Boolean(document.getElementById('manager-name')), null, { timeout: 15000 });
+    const employeeValue = await page.evaluate(() => [...document.getElementById('employee-name').options].map(option => option.value).find(Boolean) || '');
+    if (!employeeValue) throw new Error('Portal employee list has no option');
+    await page.locator('#review-type').selectOption('eom');
+    await page.locator('#employee-name').selectOption(employeeValue);
+    await page.waitForTimeout(300);
+    await page.locator('#manager-name').fill('Test Manager');
+    await page.waitForFunction(selector => document.querySelectorAll('#panel-2 tr[data-column-key]').length === 13 && document.querySelectorAll('#panel-2 tr[data-column-key] input, #panel-2 tr[data-column-key] select, #panel-2 tr[data-column-key] textarea').length === 65 && Boolean(document.querySelector(selector)), portalOutboundKpiSel, { timeout: 10000 });
   };
-  const portalModalSnapshot = async () => {
-    const modal = document.getElementById('comparison-modal');
-    const frame = document.getElementById('comparison-iframe');
-    const modalRect = modal ? modal.getBoundingClientRect() : null;
-    const frameRect = frame ? frame.getBoundingClientRect() : null;
-    const closeRect = document.getElementById('comparison-modal-close-v419')?.getBoundingClientRect() || null;
-    let pdf = null;
-    if (frame && frame.src.startsWith('blob:')) {
-      try {
-        const buffer = await (await fetch(frame.src)).arrayBuffer();
-        const headBytes = new Uint8Array(buffer.slice(0, 8));
-        let head = '';
-        for (const byte of headBytes) head += String.fromCharCode(byte);
-        pdf = { length: buffer.byteLength, head };
-      } catch (error) { pdf = { error: error.message }; }
-    }
-    return {
-      historyDisplay: getComputedStyle(document.getElementById('history-modal')).display,
-      modalDisplay: modal ? getComputedStyle(modal).display : '',
-      dataOpen: modal?.dataset.open || '',
-      modalRect: modalRect ? { width: Math.round(modalRect.width), height: Math.round(modalRect.height) } : null,
-      modalInViewport: Boolean(modalRect && modalRect.width > 0 && modalRect.height > 0 && modalRect.left >= 0 && modalRect.top >= 0 && modalRect.right <= innerWidth && modalRect.bottom <= innerHeight),
-      iframeSrc: frame ? frame.src : '',
-      iframeDisplay: frame ? getComputedStyle(frame).display : '',
-      iframeRect: frameRect ? { width: Math.round(frameRect.width), height: Math.round(frameRect.height) } : null,
-      closeVisible: Boolean(closeRect && closeRect.width > 0 && closeRect.height > 0 && closeRect.left >= 0 && closeRect.top >= 0 && closeRect.right <= innerWidth && closeRect.bottom <= innerHeight),
-      pdf,
-      subtitle: (document.getElementById('comparison-subtitle')?.innerText || '').trim(),
-      nativeActive: document.getElementById('comparison-mode-native')?.classList.contains('active') === true
-    };
+  const openPortalStepTwo = async page => {
+    await page.locator('#btn-next-panel1').click();
+    await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none'; }, null, { timeout: 10000 });
   };
-  const portalDemoFlow = await (async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+
+  const portalFormFlow = await (async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || ['data:', 'blob:', 'about:'].includes(url.protocol)) return route.continue();
       return route.abort();
     });
     const page = await context.newPage();
-    await page.addInitScript(() => {
-      window.__portalRestoreCount = 0;
-      window.__portalLastRestoreAt = 0;
-      window.addEventListener('saved-review-restored', () => {
-        window.__portalRestoreCount += 1;
-        window.__portalLastRestoreAt = performance.now();
-      }, true);
-    });
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
-    const flow = { ok: false, editability: null, archive: null, archiveClick: null, preserved: null, preview: null, native: null, pageErrors };
+    const flow = { ok: false, editability: null, step2: null, step2Refresh: null, pageErrors };
     try {
       await page.goto(base + '/live/index.html', { waitUntil: 'commit', timeout: 15000 });
-      await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
-      // The saved-review startup restore runs at about 2.5 s and starts a fresh archive lookup.
-      // Wait until it is done and the archive state has stayed unchanged for 700 ms.
-      // The plan textarea and the isolated editor sync a moment after the demo loads; the
-      // textarea can briefly hold the plan without line breaks. Wait for both to match.
-      await page.waitForFunction(expected => {
-        const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
-        const source = document.getElementById('eom-smart-plan');
-        const editor = document.getElementById('eom-smart-plan-isolated-editor');
-        let editorText = '';
-        try {
-          const doc = editor?.contentDocument;
-          if (doc?.body) {
-            const clone = doc.body.cloneNode(true);
-            clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
-            clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
-            editorText = clone.textContent || '';
-          }
-        } catch (_) {}
-        return Boolean(editor) && norm(source?.value) === expected && norm(editorText) === expected;
-      }, expectedDemoPlan, { timeout: 15000, polling: 100 });
-      flow.earlyPlan = await page.evaluate(() => {
-        const source = document.getElementById('eom-smart-plan');
-        const editor = document.getElementById('eom-smart-plan-isolated-editor');
-        let editorText = '';
-        try {
-          const doc = editor?.contentDocument;
-          if (doc?.body) {
-            const clone = doc.body.cloneNode(true);
-            clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
-            clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
-            editorText = clone.textContent || '';
-          }
-        } catch (_) {}
-        return { textarea: source ? source.value : '', editor: editorText, editorFound: Boolean(editor) };
-      });
-      await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
-      await page.evaluate(({ fieldIds, kpiRowsSel, outboundSel }) => {
-        window.__portalDemoSnapshot = () => {
-          const fieldValues = {};
-          for (const id of fieldIds) fieldValues[id] = document.getElementById(id)?.value ?? '';
-          const kpiValues = {};
-          for (const row of document.querySelectorAll(kpiRowsSel)) {
-            const key = row.getAttribute('data-column-key') || '';
-            if (kpiValues[key]) continue;
-            const cur = row.querySelector('.sbs-current-value');
-            const parsed = row.querySelector('.sbs-parsed-value-input, .sbs-parsed-value');
-            kpiValues[key] = { current: cur ? cur.value : '', parsed: parsed ? parsed.value : '' };
-          }
-          const outbound = document.querySelector(outboundSel);
-          const planSource = document.getElementById('eom-smart-plan');
-          const planEditor = document.getElementById('eom-smart-plan-isolated-editor');
-          let planEditorText = '';
-          try {
-            const doc = planEditor?.contentDocument;
-            if (doc?.body) {
-              const clone = doc.body.cloneNode(true);
-              clone.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
-              clone.querySelectorAll('div,p').forEach(el => el.append(doc.createTextNode('\n')));
-              planEditorText = clone.textContent || '';
-            }
-          } catch (_) {}
-          return {
-            fieldValues, kpiValues,
-            outboundValue: outbound ? outbound.value : '',
-            outboundEdited: outbound?.dataset?.demoUserEdited || '',
-            planText: planSource ? planSource.value : '',
-            planEditorText,
-            planEditorFound: Boolean(planEditor)
-          };
-        };
-      }, { fieldIds: portalFieldIds, kpiRowsSel: portalKpiRowsSel, outboundSel: portalOutboundKpiSel });
-      flow.editability = await page.evaluate(({ editIds, kpiRowsSel }) => {
-        const snapshot = window.__portalDemoSnapshot();
+      await preparePortalForm(page);
+      flow.editability = await page.evaluate(({ editIds, kpiRowsSel, outboundSel }) => {
+        const fieldValues = {};
+        for (const id of editIds) fieldValues[id] = document.getElementById(id)?.value ?? '';
         const fields = editIds.map(id => { const el = document.getElementById(id); return { id, found: Boolean(el), disabled: el ? el.disabled === true : true, readOnly: el ? el.readOnly === true : true }; });
+        const readonlyIds = editIds.filter(id => document.getElementById(id)?.readOnly === true);
         const rows = [...document.querySelectorAll(kpiRowsSel)];
         const controls = rows.flatMap(row => [...row.querySelectorAll('input, select, textarea')].map(el => ({ disabled: el.disabled === true, readOnly: el.readOnly === true })));
         const reviewer = document.getElementById('reviewer-name');
         return {
-          ...snapshot,
-          bypass: window.__LOCAL_APP_BYPASS__ === true,
-          demoActive: window.__demoReviewLoader?.state?.active === true,
-          bodyReadOnly: document.body.classList.contains('demo-review-readonly'),
+          fieldValues,
           fields,
-          readonlyIds: [...document.querySelectorAll('#panel-1 input[readonly], #panel-2 input[readonly], #panel-3 input[readonly], #panel-1 textarea[readonly], #panel-2 textarea[readonly], #panel-3 textarea[readonly]')].map(el => el.id || el.className || el.tagName),
-          disabledIds: [...document.querySelectorAll('#panel-1 :disabled, #panel-2 :disabled, #panel-3 :disabled')].map(el => el.id || el.className || el.tagName),
+          readonlyIds,
+          reviewer: reviewer ? { value: reviewer.value, readOnly: reviewer.readOnly === true, disabled: reviewer.disabled === true } : null,
+          disabledIds: [...document.querySelectorAll('#panel-1 button:disabled, #panel-2 button:disabled, #panel-3 button:disabled')].map(el => el.id),
           submitDisabled: document.getElementById('btn-submit-final')?.disabled === true,
-          reviewer: reviewer ? { disabled: reviewer.disabled === true, readOnly: reviewer.readOnly === true } : null,
-          kpi: { rows: rows.length, controls: controls.length, disabled: controls.filter(control => control.disabled).length, readOnly: controls.filter(control => control.readOnly).length }
-        };
-      }, { editIds: portalEditIds, kpiRowsSel: portalKpiRowsSel });
-      await page.locator('#sp-history-summary button').filter({ hasText: 'View Archive' }).click();
-      await page.waitForFunction(() => getComputedStyle(document.getElementById('history-modal')).display !== 'none', null, { timeout: 5000 });
-      await sleep(300);
-      flow.archive = await page.evaluate(() => ({
-        modalDisplay: getComputedStyle(document.getElementById('history-modal')).display,
-        pillState: document.getElementById('conn-archive')?.getAttribute('data-state') || '',
-        pillText: (document.getElementById('conn-archive')?.innerText || '').trim(),
-        summaryDisplay: getComputedStyle(document.getElementById('sp-history-summary')).display,
-        summaryText: (document.getElementById('sp-history-summary-text')?.innerText || '').trim(),
-        lastReviewDate: document.getElementById('last-review-date')?.value || '',
-        links: [...document.querySelectorAll('#sp-file-links a.archive-file-link')].map(link => ({ name: (link.querySelector('.archive-file-name')?.innerText || '').trim(), target: link.getAttribute('target') || '', icon: link.querySelector('i')?.className || '', hrefAttr: link.getAttribute('href') || '', hrefProp: link.href || '' }))
-      }));
-      const pagesBeforeArchiveClick = context.pages().length;
-      const archiveNavigationDownloads = [];
-      const trackArchiveDownload = download => { if (!download.url().startsWith('blob:')) archiveNavigationDownloads.push(download.url()); };
-      page.on('download', trackArchiveDownload);
-      await page.locator('#sp-file-links a.archive-file-link').first().click();
-      await page.waitForFunction(() => { const modal = document.getElementById('comparison-modal'); const frame = document.getElementById('comparison-iframe'); return modal && modal.dataset.open === 'true' && getComputedStyle(modal).display !== 'none' && frame && (frame.getAttribute('src') || '').startsWith('blob:') && getComputedStyle(frame).display !== 'none' && getComputedStyle(document.getElementById('history-modal')).display === 'none'; }, null, { timeout: 8000 });
-      await sleep(600);
-      flow.archiveClick = await page.evaluate(portalModalSnapshot);
-      flow.archiveClick.pdfMatches = flow.archiveClick.pdf?.length === priorPdf.length && flow.archiveClick.pdf?.head === priorPdfHead;
-      flow.archiveClick.newTabs = context.pages().length - pagesBeforeArchiveClick;
-      flow.archiveClick.navigationDownloads = archiveNavigationDownloads.slice();
-      flow.archiveClick.location = page.url();
-      page.off('download', trackArchiveDownload);
-      await page.locator('#comparison-modal-close-v419').click();
-      await page.waitForFunction(() => { const modal = document.getElementById('comparison-modal'); return !modal || modal.dataset.open === 'false' || getComputedStyle(modal).display === 'none'; }, null, { timeout: 5000 });
-      await page.locator('#manager-name').fill('Morgan Patel Edited');
-      await page.waitForFunction(() => document.getElementById('manager-name')?.value === 'Morgan Patel Edited' && document.getElementById('manager-name')?.dataset?.demoUserEdited === '1', null, { timeout: 5000 });
-      await page.locator('#btn-next-panel1').click();
-      await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none' && document.getElementById('manager-name')?.value === 'Morgan Patel Edited'; }, null, { timeout: 5000 });
-      const kpiInput = page.locator(portalOutboundKpiSel).first();
-      await kpiInput.waitFor({ state: 'visible', timeout: 5000 });
-      await kpiInput.fill('333');
-      await page.waitForFunction(selector => { const el = document.querySelector(selector); return el && el.value === '333' && el.dataset.demoUserEdited === '1'; }, portalOutboundKpiSel, { timeout: 5000 });
-      await sleep(3800);
-      flow.preserved = await page.evaluate(() => {
-        const snapshot = window.__portalDemoSnapshot();
-        return {
-          ...snapshot,
-          managerEdited: document.getElementById('manager-name')?.dataset?.demoUserEdited || '',
-          panel1Display: getComputedStyle(document.getElementById('panel-1')).display,
-          panel2Display: getComputedStyle(document.getElementById('panel-2')).display,
-          bodyReadOnly: document.body.classList.contains('demo-review-readonly'),
+          kpi: { rows: rows.length, controls: controls.length, disabled: controls.filter(item => item.disabled).length, readOnly: controls.filter(item => item.readOnly).length },
+          outboundFound: Boolean(document.querySelector(outboundSel)),
           archiveState: document.getElementById('conn-archive')?.getAttribute('data-state') || '',
           archiveText: (document.getElementById('conn-archive')?.innerText || '').trim(),
-          lastReviewDate: document.getElementById('last-review-date')?.value || ''
+          archiveLinks: document.querySelectorAll('#sp-file-links a.archive-file-link').length,
+          bypass: window.__LOCAL_APP_BYPASS__ === true,
+          startupState: document.documentElement.dataset.startupState || ''
         };
-      });
-      await page.locator('#btn-show-comparison-top').click();
-      await page.waitForFunction(() => { const modal = document.getElementById('comparison-modal'); const frame = document.getElementById('comparison-iframe'); return modal && modal.dataset.open === 'true' && getComputedStyle(modal).display !== 'none' && frame && (frame.getAttribute('src') || '').startsWith('blob:') && getComputedStyle(frame).display !== 'none'; }, null, { timeout: 8000 });
-      await sleep(400);
-      flow.preview = await page.evaluate(portalModalSnapshot);
-      await page.locator('#comparison-mode-native').click();
-      await sleep(600);
-      flow.native = await page.evaluate(() => {
-        const modal = document.getElementById('comparison-modal');
-        const frame = document.getElementById('comparison-iframe');
+      }, { editIds: portalEditIds, kpiRowsSel: portalKpiRowsSel, outboundSel: portalOutboundKpiSel });
+      await openPortalStepTwo(page);
+      const stepTwoSnapshot = () => page.evaluate(({ outboundSel }) => {
+        const outbound = document.querySelector(outboundSel);
         return {
-          nativeActive: document.getElementById('comparison-mode-native')?.classList.contains('active') === true,
-          binaryActive: document.getElementById('comparison-mode-binary')?.classList.contains('active') === true,
-          iframeSrc: frame ? frame.src : '',
-          iframeDisplay: frame ? getComputedStyle(frame).display : '',
-          modalDisplay: getComputedStyle(modal).display,
-          modalOpen: modal.dataset.open || '',
-          subtitle: (document.getElementById('comparison-subtitle')?.innerText || '').trim(),
-          fallback: Boolean(document.getElementById('ultra-parsed-fallback-v526'))
+          panel1Display: getComputedStyle(document.getElementById('panel-1')).display,
+          panel2Display: getComputedStyle(document.getElementById('panel-2')).display,
+          manager: document.getElementById('manager-name')?.value ?? '',
+          outboundValue: outbound ? outbound.value : '',
+          outboundUserEdited: outbound?.dataset?.userEdited || '',
+          kpiRows: document.querySelectorAll('#panel-2 tr[data-column-key]').length
         };
-      });
+      }, { outboundSel: portalOutboundKpiSel });
+      await page.locator(portalOutboundKpiSel).first().fill('333');
+      await page.waitForFunction(selector => document.querySelector(selector)?.value === '333', portalOutboundKpiSel, { timeout: 5000 });
+      flow.step2 = await stepTwoSnapshot();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'shelf-check' } })));
+      await page.waitForTimeout(400);
+      flow.step2Refresh = await stepTwoSnapshot();
       flow.ok = true;
       return flow;
     } catch (error) {
@@ -663,6 +507,12 @@ try {
       await context.close().catch(() => {});
     }
   })();
+  const portalEdit = portalFormFlow.editability;
+  check('Portal review form fields and KPI controls are editable', portalFormFlow.ok && portalEdit?.bypass === true && portalEdit.startupState === 'page1-ready-v156' && portalEdit.fieldValues['manager-name'] === 'Test Manager' && portalEdit.fields.length === portalEditIds.length && portalEdit.fields.every(field => field.found && field.disabled === false && field.readOnly === false) && portalEdit.readonlyIds.length === 0 && portalEdit.reviewer?.readOnly === true && portalEdit.reviewer?.disabled === false && portalEdit.reviewer?.value === 'Test Manager' && portalEdit.submitDisabled === true && JSON.stringify(portalEdit.disabledIds) === JSON.stringify(['btn-submit-final']) && portalEdit.kpi.rows === 13 && portalEdit.kpi.controls === 65 && portalEdit.kpi.disabled === 0 && portalEdit.kpi.readOnly === 0 && portalEdit.outboundFound === true && ((portalEdit.archiveState === 'idle' && portalEdit.archiveText === 'Archive: Idle') || (portalEdit.archiveState === 'warning' && portalEdit.archiveText === 'Archive: Not Found')) && portalEdit.archiveLinks === 0, JSON.stringify({ ok: portalFormFlow.ok, error: portalFormFlow.error, edit: portalEdit, pageErrors: portalFormFlow.pageErrors }));
+  const portalStepTwo = portalFormFlow.step2;
+  const portalStepTwoRefresh = portalFormFlow.step2Refresh;
+  check('Portal Continue opens Step 2 and keeps field and KPI edits after a KPI table refresh', portalFormFlow.ok && portalStepTwo?.panel1Display === 'none' && portalStepTwo.panel2Display !== 'none' && portalStepTwo.manager === 'Test Manager' && portalStepTwo.outboundValue === '333' && portalStepTwo.outboundUserEdited === 'true' && portalStepTwo.kpiRows === 13 && portalStepTwoRefresh?.panel2Display !== 'none' && portalStepTwoRefresh.manager === 'Test Manager' && portalStepTwoRefresh.outboundValue === '333' && portalStepTwoRefresh.outboundUserEdited === 'true' && portalFormFlow.pageErrors.length === 0, JSON.stringify({ ok: portalFormFlow.ok, error: portalFormFlow.error, step2: portalStepTwo, refreshed: portalStepTwoRefresh, pageErrors: portalFormFlow.pageErrors }));
+
   const runPortalTypingFlow = async pagePath => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.route('**/*', route => {
@@ -671,26 +521,16 @@ try {
       return route.abort();
     });
     const page = await context.newPage();
-    await page.addInitScript(() => {
-      window.__portalRestoreCount = 0;
-      window.__portalLastRestoreAt = 0;
-      window.addEventListener('saved-review-restored', () => {
-        window.__portalRestoreCount += 1;
-        window.__portalLastRestoreAt = performance.now();
-      }, true);
-    });
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     const typedPlan = 'Shelf typed plan check 42';
-    const flow = { ok: false, pagePath, url: '', typedPlan, typed: null, kpiTamper: null, refreshed: null, pageErrors };
+    const flow = { ok: false, pagePath, url: '', typedPlan, typed: null, refreshed: null, pageErrors };
     try {
       await page.goto(base + pagePath, { waitUntil: 'commit', timeout: 15000 });
       flow.url = page.url();
-      await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
-      await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
-      await page.locator('#btn-next-panel1').click();
-      await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none'; }, null, { timeout: 5000 });
-      await page.waitForFunction(() => { const frame = document.getElementById('eom-smart-plan-isolated-editor'); try { return frame?.contentDocument?.body?.dataset?.v343Sync === 'true'; } catch (_) { return false; } }, null, { timeout: 5000 });
+      await preparePortalForm(page);
+      await openPortalStepTwo(page);
+      await page.waitForFunction(() => { const frame = document.getElementById('eom-smart-plan-isolated-editor'); try { return frame?.contentDocument?.body?.dataset?.v343Sync === 'true'; } catch (_) { return false; } }, null, { timeout: 10000 });
       const planBody = page.frameLocator('#eom-smart-plan-isolated-editor').locator('body');
       await planBody.click();
       await page.keyboard.press('Control+A');
@@ -709,23 +549,15 @@ try {
           frameText,
           bound: (() => { try { return frame?.contentDocument?.body?.dataset?.v343Sync || ''; } catch (_) { return ''; } })(),
           panel2Display: getComputedStyle(document.getElementById('panel-2')).display,
-          outboundValue: kpi ? kpi.value : ''
+          outboundValue: kpi ? kpi.value : '',
+          outboundUserEdited: kpi?.dataset?.userEdited || ''
         };
       }, portalOutboundKpiSel);
+      await page.locator(portalOutboundKpiSel).first().fill('333');
+      await page.waitForFunction(selector => { const el = document.querySelector(selector); return el && el.value === '333' && el.dataset.userEdited === 'true'; }, portalOutboundKpiSel, { timeout: 5000 });
       flow.typed = await snapshot();
-      flow.kpiTamper = await page.evaluate(selector => {
-        const el = document.querySelector(selector);
-        if (!el) return { found: false, original: '', tampered: '' };
-        const original = el.value;
-        delete el.dataset.demoUserEdited;
-        el.value = 'Shelf refresh marker 777';
-        return { found: true, original, tampered: el.value };
-      }, portalOutboundKpiSel);
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('kpi-table-ready', { detail: { source: 'shelf-check' } })));
-      await page.waitForFunction(({ selector, original }) => {
-        const el = document.querySelector(selector);
-        return el !== null && el.value === original;
-      }, { selector: portalOutboundKpiSel, original: flow.kpiTamper.original }, { timeout: 5000 });
+      await page.waitForTimeout(400);
       flow.refreshed = await snapshot();
       flow.ok = true;
       return flow;
@@ -738,119 +570,9 @@ try {
   };
   const portalTypingFlow = await runPortalTypingFlow('/live/index.html');
   const portalAliasTypingFlow = await runPortalTypingFlow('/live/PerformanceReviewPortal.html');
-  const portalEdit = portalDemoFlow.editability;
-  check('Portal demo review fields and KPI controls are editable', portalDemoFlow.ok && portalEdit.bypass === true && portalEdit.demoActive === true && portalEdit.bodyReadOnly === false && portalEditIds.every(id => portalEdit.fieldValues[id]) && portalEdit.fields.length === portalEditIds.length && portalEdit.fields.every(field => field.found && field.disabled === false && field.readOnly === false) && portalEditIds.every(id => !portalEdit.readonlyIds.includes(id)) && portalEdit.reviewer?.readOnly === true && portalEdit.reviewer?.disabled === false && portalEdit.submitDisabled === true && JSON.stringify(portalEdit.disabledIds) === JSON.stringify(['btn-submit-final']) && portalEdit.kpi.rows === 13 && portalEdit.kpi.controls === 65 && portalEdit.kpi.disabled === 0 && portalEdit.kpi.readOnly === 0 && portalEdit.outboundValue !== '', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, edit: portalEdit, pageErrors: portalDemoFlow.pageErrors }));
-  const portalArchive = portalDemoFlow.archive;
-  const portalArchiveLink = portalArchive?.links?.[0] || {};
-  check('Portal prior-review PDF shows Archive: Found and lists in the archive control', portalDemoFlow.ok && portalArchive.modalDisplay === 'flex' && portalArchive.pillState === 'ok' && portalArchive.pillText === 'Archive: Found' && portalArchive.summaryDisplay !== 'none' && portalArchive.summaryText === 'Prior review found: EOM_JordanAvery_Sept2026_PriorReview.pdf' && portalArchive.lastReviewDate.startsWith('September 1, 2026') && portalArchive.links.length === 1 && portalArchiveLink.name === 'EOM_JordanAvery_Sept2026_PriorReview.pdf' && /\bfa-file-pdf\b/.test(portalArchiveLink.icon) && portalArchiveLink.target === '_blank', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, archive: portalArchive, pageErrors: portalDemoFlow.pageErrors }));
-  const portalArchiveClick = portalDemoFlow.archiveClick;
-  const portalPriorPdfUrl = base + '/demo-review-jordan-avery-september-2026-prior.pdf';
-  check('Portal archive PDF entry opens the PDF preview in the comparison modal', portalDemoFlow.ok && portalArchiveLink.hrefAttr === '/demo-review-jordan-avery-september-2026-prior.pdf' && portalArchiveLink.hrefProp === portalPriorPdfUrl && portalArchiveClick.historyDisplay === 'none' && portalArchiveClick.modalDisplay !== 'none' && portalArchiveClick.dataOpen === 'true' && portalArchiveClick.modalRect?.width >= 400 && portalArchiveClick.modalRect?.height >= 400 && portalArchiveClick.modalInViewport === true && portalArchiveClick.closeVisible === true && portalArchiveClick.iframeSrc.startsWith('blob:') && portalArchiveClick.iframeDisplay === 'block' && portalArchiveClick.iframeRect?.width >= 300 && portalArchiveClick.iframeRect?.height >= 300 && portalArchiveClick.pdfMatches === true && portalArchiveClick.subtitle === 'Live preview from SharePoint archive' && portalArchiveClick.nativeActive === true && portalArchiveClick.newTabs === 0 && portalArchiveClick.navigationDownloads.length === 0 && portalArchiveClick.location === base + '/live/index.html', JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, link: portalArchiveLink, click: portalArchiveClick, priorPdf: { length: priorPdf.length, head: priorPdfHead }, pageErrors: portalDemoFlow.pageErrors }));
-  const portalKeep = portalDemoFlow.preserved;
-  const portalFieldsPreserved = Boolean(portalEdit && portalKeep) && portalFieldIds.every(id => id === 'manager-name' ? portalKeep.fieldValues[id] === 'Morgan Patel Edited' : portalKeep.fieldValues[id] === portalEdit.fieldValues[id] && portalKeep.fieldValues[id] !== '');
-  const portalKpiKeys = portalEdit ? Object.keys(portalEdit.kpiValues) : [];
-  const portalKpisPreserved = Boolean(portalKeep) && portalKpiKeys.length === 13 && portalKpiKeys.every(key => portalKeep.kpiValues[key] && (key === 'outbound calls' ? portalKeep.kpiValues[key].current === '333' && portalKeep.kpiValues[key].parsed === portalEdit.kpiValues[key].parsed : portalKeep.kpiValues[key].current === portalEdit.kpiValues[key].current && portalKeep.kpiValues[key].parsed === portalEdit.kpiValues[key].parsed));
-  const portalFilledBefore = portalEdit ? portalKpiKeys.filter(key => portalEdit.kpiValues[key].current !== '' || portalEdit.kpiValues[key].parsed !== '').length : 0;
-  const portalFilledAfter = portalKeep ? portalKpiKeys.filter(key => portalKeep.kpiValues[key] && (portalKeep.kpiValues[key].current !== '' || portalKeep.kpiValues[key].parsed !== '')).length : 0;
-  check('Portal demo edits keep field and KPI values after Continue and refreshes', portalDemoFlow.ok && portalEdit.fieldValues['manager-name'] === 'Morgan Patel' && portalKeep.managerEdited === '1' && portalFieldsPreserved && portalKpisPreserved && portalFilledBefore >= 8 && portalFilledAfter === portalFilledBefore && portalKeep.outboundValue === '333' && portalKeep.outboundEdited === '1' && portalKeep.panel1Display === 'none' && portalKeep.panel2Display !== 'none' && portalKeep.bodyReadOnly === false && portalKeep.archiveState === 'ok' && portalKeep.archiveText === 'Archive: Found' && portalKeep.lastReviewDate.startsWith('September 1, 2026'), JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, filledBefore: portalFilledBefore, filledAfter: portalFilledAfter, fieldsPreserved: portalFieldsPreserved, kpisPreserved: portalKpisPreserved, preserved: portalKeep, baseFields: portalEdit?.fieldValues, pageErrors: portalDemoFlow.pageErrors }));
-  const portalEarlyPlan = portalDemoFlow.earlyPlan;
-  const portalPlanText = portalEdit ? String(portalEdit.planText || '') : '';
-  const portalPlanEditorText = portalEdit ? String(portalEdit.planEditorText || '') : '';
-  const portalPlanKept = portalKeep ? String(portalKeep.planText || '') : '';
-  const portalPlanEditorKept = portalKeep ? String(portalKeep.planEditorText || '') : '';
-  const planMatchesDemo = value => expectedDemoPlan.length > 0 && normalizeDemoPlan(value) === expectedDemoPlan;
-  check('Portal demo review shows and keeps the sample plan text on first load', portalDemoFlow.ok && portalEarlyPlan?.editorFound === true && planMatchesDemo(portalEarlyPlan.textarea) && planMatchesDemo(portalEarlyPlan.editor) && portalEdit?.planEditorFound === true && planMatchesDemo(portalPlanText) && planMatchesDemo(portalPlanEditorText) && planMatchesDemo(portalPlanKept) && planMatchesDemo(portalPlanEditorKept), JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, expected: expectedDemoPlan.slice(0, 90), early: { editorFound: portalEarlyPlan?.editorFound, textarea: String(portalEarlyPlan?.textarea || '').slice(0, 140), editor: String(portalEarlyPlan?.editor || '').slice(0, 140) }, firstLoad: { editorFound: portalEdit?.planEditorFound, textarea: portalPlanText.slice(0, 140), editor: portalPlanEditorText.slice(0, 140) }, afterContinue: { textarea: portalPlanKept.slice(0, 140), editor: portalPlanEditorKept.slice(0, 140) }, pageErrors: portalDemoFlow.pageErrors }));
-  const portalTypingPasses = (flow, expectedPath) => flow.pagePath === expectedPath && flow.url === base + expectedPath && flow.ok && flow.typed?.textarea === flow.typedPlan && flow.typed?.userEdited === 'true' && flow.typed?.frameText === flow.typedPlan && flow.typed?.bound === 'true' && flow.typed?.panel2Display !== 'none' && flow.kpiTamper?.found === true && flow.kpiTamper?.original === flow.typed?.outboundValue && flow.kpiTamper?.tampered !== flow.kpiTamper?.original && flow.refreshed?.outboundValue === flow.kpiTamper?.original && flow.refreshed?.textarea === flow.typedPlan && flow.refreshed?.userEdited === 'true' && flow.refreshed?.frameText === flow.typedPlan && flow.refreshed?.panel2Display !== 'none' && flow.pageErrors.length === 0;
-  check('Portal demo plan editor real typing stays in sync before Continue and survives refresh', portalTypingPasses(portalTypingFlow, '/live/index.html'), JSON.stringify(portalTypingFlow));
-  check('Portal alias page PerformanceReviewPortal.html plan editor real typing stays in sync before Continue and survives refresh', portalTypingPasses(portalAliasTypingFlow, '/live/PerformanceReviewPortal.html'), JSON.stringify(portalAliasTypingFlow));
-  const portalPreview = portalDemoFlow.preview;
-  const portalNative = portalDemoFlow.native;
-  check('Portal archive PDF preview opens in the comparison modal and stays in Actual file mode', portalDemoFlow.ok && portalPreview.modalDisplay !== 'none' && portalPreview.dataOpen === 'true' && portalPreview.iframeSrc.startsWith('blob:') && portalPreview.iframeDisplay === 'block' && portalPreview.pdf?.length === priorPdf.length && portalPreview.pdf?.head === priorPdfHead && portalPreview.subtitle === 'Live preview from SharePoint archive' && portalPreview.nativeActive === true && portalNative.nativeActive === true && portalNative.binaryActive === false && portalNative.iframeSrc === portalPreview.iframeSrc && portalNative.iframeDisplay === 'block' && portalNative.modalDisplay !== 'none' && portalNative.modalOpen === 'true' && portalNative.subtitle === 'Live preview from SharePoint archive' && portalNative.fallback === false && portalDemoFlow.pageErrors.length === 0, JSON.stringify({ ok: portalDemoFlow.ok, error: portalDemoFlow.error, priorPdf: { length: priorPdf.length, head: priorPdfHead }, preview: portalPreview, native: portalNative, pageErrors: portalDemoFlow.pageErrors }));
-
-  const portalRatingFlow = await (async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.route('**/*', route => {
-      const url = new URL(route.request().url());
-      if (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || ['data:', 'blob:', 'about:'].includes(url.protocol)) return route.continue();
-      return route.abort();
-    });
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      window.__portalRestoreCount = 0;
-      window.__portalLastRestoreAt = 0;
-      window.addEventListener('saved-review-restored', () => {
-        window.__portalRestoreCount += 1;
-        window.__portalLastRestoreAt = performance.now();
-      }, true);
-    });
-    const pageErrors = [];
-    page.on('pageerror', error => pageErrors.push(error.message));
-    const flow = { ok: false, ratings: null, page3: null, reload: null, manual: null, pageErrors };
-    try {
-      await page.goto(base + '/live/index.html', { waitUntil: 'commit', timeout: 15000 });
-      await page.waitForFunction(() => window.__LOCAL_APP_BYPASS__ === true && window.__demoReviewLoader?.state?.active === true && (document.getElementById('manager-name')?.value || '') === 'Morgan Patel' && document.getElementById('conn-archive')?.getAttribute('data-state') === 'ok', null, { timeout: 30000 });
-      await page.waitForFunction(portalArchiveReady, null, { timeout: 20000, polling: 100 });
-      await page.waitForFunction(expected => (document.getElementById('eom-overall-rating')?.value || '') === expected, expectedOverallRating, { timeout: 5000 });
-      flow.ratings = await page.evaluate(() => ({
-        overall: document.getElementById('eom-overall-rating')?.value || '',
-        overallClass: document.getElementById('eom-overall-rating')?.className || '',
-        overallInvalid: document.getElementById('eom-overall-rating')?.getAttribute('aria-invalid') || '',
-        attendance: document.getElementById('eom-attendance-rating')?.value || ''
-      }));
-      await page.locator('#btn-next-panel1').click();
-      await page.waitForFunction(() => { const panel1 = document.getElementById('panel-1'); const panel2 = document.getElementById('panel-2'); return panel1 && panel2 && getComputedStyle(panel1).display === 'none' && getComputedStyle(panel2).display !== 'none'; }, null, { timeout: 5000 });
-      await page.locator('#btn-next-panel2').click();
-      await page.waitForFunction(() => { const panel3 = document.getElementById('panel-3'); const surface = document.getElementById('demo-review-surface'); const frame = document.getElementById('demo-review-frame'); return Boolean(panel3 && getComputedStyle(panel3).display !== 'none' && surface?.classList.contains('is-open') && frame?.getAttribute('src')); }, null, { timeout: 15000 });
-      flow.page3 = await page.evaluate(() => {
-        const surface = document.getElementById('demo-review-surface');
-        const frame = document.getElementById('demo-review-frame');
-        return {
-          panel3: getComputedStyle(document.getElementById('panel-3')).display,
-          demoOpen: surface?.classList.contains('is-open') === true,
-          frameSrc: frame?.getAttribute('src') || '',
-          frameReady: (() => { try { return frame?.contentDocument?.readyState || ''; } catch (_) { return 'blocked'; } })()
-        };
-      });
-      const setAlternateRatings = () => page.evaluate(values => {
-        [['eom-overall-rating', values.overall], ['eom-attendance-rating', values.attendance]].forEach(([id, value]) => {
-          const select = document.getElementById(id);
-          if (!select) return;
-          select.value = value;
-          select.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-      }, { overall: alternateOverall, attendance: alternateAttendance });
-      const manualExpected = { overall: expectedOverallRating, attendance: expectedAttendanceRating };
-      const waitForManualRatings = () => page.waitForFunction(expected => window.__demoReviewLoader?.state?.active === true && (document.getElementById('eom-overall-rating')?.value || '') === expected.overall && (document.getElementById('eom-attendance-rating')?.value || '') === expected.attendance, manualExpected, { timeout: 10000 });
-      const ratingSnapshot = () => page.evaluate(() => ({
-        overall: document.getElementById('eom-overall-rating')?.value || '',
-        overallClass: document.getElementById('eom-overall-rating')?.className || '',
-        overallInvalid: document.getElementById('eom-overall-rating')?.getAttribute('aria-invalid') || '',
-        attendance: document.getElementById('eom-attendance-rating')?.value || '',
-        active: window.__demoReviewLoader?.state?.active === true,
-        surfaceOpen: document.getElementById('demo-review-surface')?.classList.contains('is-open') === true
-      }));
-      await setAlternateRatings();
-      flow.reloadBefore = await ratingSnapshot();
-      await page.locator('#btn-load-demo-review').click();
-      await waitForManualRatings();
-      flow.reload = await ratingSnapshot();
-      await page.locator('#demo-review-close').click();
-      await page.waitForFunction(() => window.__demoReviewLoader?.state?.active === false && !document.getElementById('demo-review-surface')?.classList.contains('is-open'), null, { timeout: 5000 });
-      await setAlternateRatings();
-      flow.manualBefore = await ratingSnapshot();
-      await page.locator('#btn-load-demo-review').click();
-      await waitForManualRatings();
-      flow.manual = await ratingSnapshot();
-      flow.ok = true;
-      return flow;
-    } catch (error) {
-      flow.error = error.message;
-      return flow;
-    } finally {
-      await context.close().catch(() => {});
-    }
-  })();
-  check('Portal demo fills ratings on shelf load and manual load and reaches Page 3 with one click', portalRatingFlow.ok && portalRatingFlow.ratings?.overall === expectedOverallRating && portalRatingFlow.ratings?.attendance === expectedAttendanceRating && portalRatingFlow.ratings?.overallClass.includes(expectedOverallClass) && portalRatingFlow.ratings?.overallInvalid === '' && portalRatingFlow.page3?.panel3 !== 'none' && portalRatingFlow.page3?.demoOpen === true && portalRatingFlow.page3?.frameSrc.includes('demo-review-october-2026-review.html') && portalRatingFlow.page3?.frameReady === 'complete' && portalRatingFlow.reloadBefore?.overall === alternateOverall && portalRatingFlow.reloadBefore?.attendance === alternateAttendance && portalRatingFlow.reload?.overall === expectedOverallRating && portalRatingFlow.reload?.attendance === expectedAttendanceRating && portalRatingFlow.reload?.overallClass.includes(expectedOverallClass) && portalRatingFlow.reload?.overallInvalid === '' && portalRatingFlow.reload?.active === true && portalRatingFlow.manualBefore?.overall === alternateOverall && portalRatingFlow.manualBefore?.attendance === alternateAttendance && portalRatingFlow.manual?.overall === expectedOverallRating && portalRatingFlow.manual?.attendance === expectedAttendanceRating && portalRatingFlow.manual?.overallClass.includes(expectedOverallClass) && portalRatingFlow.manual?.overallInvalid === '' && portalRatingFlow.manual?.active === true && portalRatingFlow.manual?.surfaceOpen === true && portalRatingFlow.pageErrors.length === 0, JSON.stringify(portalRatingFlow));
+  const portalTypingPasses = (flow, expectedPath) => flow.pagePath === expectedPath && flow.url === base + expectedPath && flow.ok && flow.typed?.textarea === flow.typedPlan && flow.typed?.userEdited === 'true' && flow.typed?.frameText === flow.typedPlan && flow.typed?.bound === 'true' && flow.typed?.panel2Display !== 'none' && flow.typed?.outboundValue === '333' && flow.typed?.outboundUserEdited === 'true' && flow.refreshed?.textarea === flow.typedPlan && flow.refreshed?.userEdited === 'true' && flow.refreshed?.frameText === flow.typedPlan && flow.refreshed?.outboundValue === '333' && flow.refreshed?.outboundUserEdited === 'true' && flow.refreshed?.panel2Display !== 'none' && flow.pageErrors.length === 0;
+  check('Portal plan editor real typing stays in sync and survives a KPI table refresh', portalTypingPasses(portalTypingFlow, '/live/index.html'), JSON.stringify(portalTypingFlow));
+  check('Portal alias page PerformanceReviewPortal.html plan editor real typing stays in sync and survives a KPI table refresh', portalTypingPasses(portalAliasTypingFlow, '/live/PerformanceReviewPortal.html'), JSON.stringify(portalAliasTypingFlow));
 
   const manifest = JSON.parse(readFileSync(join(ROOT, 'release', 'packages', 'MANIFEST.json'), 'utf8'));
   const manifestFiles = name => (manifest.packages.find(pkg => pkg.name === name)?.files || []).map(file => (typeof file === 'string' ? file : file && file.file)).filter(Boolean);
