@@ -175,7 +175,7 @@ const APPS = [
       {
         id: 'local', label: 'Local test data', note: 'No sign-in. Local Power BI-style report with test data only.',
         root: 'release/action-tracker', prefix: '/action-tracker/', entry: 'index.html', query: '?demo=1',
-        files: ['index.html', 'styles.css', 'app.js', 'test-data.json']
+        files: ['index.html', 'styles.css', 'app.js', 'dv-live.js', 'test-data.json']
       }
     ]
   },
