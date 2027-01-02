@@ -324,6 +324,9 @@ try {
     ].filter(Boolean).join("; ");
     steps.push({ n, title: step.title, text: step.text, image, action });
     console.log(`${pad(n)} ${step.title} -> ${image}`);
+    for (const [i, section] of sections.entries()) {
+      if (section.afterStep === n) await captureSection(section, i);
+    }
   }
 
   // Reset the filters before the section tour, so the list shows the full set.
@@ -333,7 +336,7 @@ try {
   }
 
   for (const [i, section] of sections.entries()) {
-    if (section.before !== "steps") await captureSection(section, i);
+    if (section.before !== "steps" && section.afterStep === undefined) await captureSection(section, i);
   }
 
   const meta = {

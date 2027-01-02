@@ -1,0 +1,22 @@
+# Review results — final verification
+
+- **Phase**: review
+- **Guardrails**:
+  - `node tools/check-performance-reporting.mjs` → **146/146 passed** (log: `Documentation/playwright-reporting-checks.log`).
+  - `bun x playwright test tests/performance-review-portal.spec.js --reporter=line` (server on 127.0.0.1:4414) → **29 passed** (log: `Documentation/portal-playwright.log`).
+  - `git diff --name-only -- PerformanceReviewPortal.html index.html performance-review-*.js` → empty; Portal files clean.
+  - RSI held-out **6/6**, generated **3/3**.
+- **Documentation package**:
+  - `Documentation/PerformanceReview-Tour-guide.pptx` (and identical `-detailed-guide.pptx`): 40 slides (title, 23 steps, 15 sections, closing), every step/section slide has picture + alt text + notes, every section has a zoom crop and ≥5 fields, mirror hashes match.
+  - Video: `demo.webm` (VP9) and `demo.mp4` (H.264), both 1500×950, 25 fps, 219.76 s; captions generated from the same `steps.json`/`sections.json` as `tour-script.md` and the deck; storyboard sampled across the full duration.
+  - Screenshots: 23 step PNGs, 15 full section PNGs, 15 zoom PNGs; `preview.html`; `verification.txt`; capture/build/test logs.
+  - Formatted email: `completion-email.html` + `completion-email.eml` (local artifacts; not sent).
+  - Tour spec: `guide/performance-review/guide.json` updated for current Portal build and combined Reporting steps/sections; `tools/guide_deck.mjs` gained optional `section.afterStep` support so Portal sections capture before navigating to Reporting.
+- **Visual review**: inspected contact sheets and zoom crops; fixed stale Portal section copy (Saved reviews, Completed reviews, Review archive, Header), removed an outdated Portal demo-review section selector, scrolled phone KPI table and Reporting feedback/card targets into view so every zoom shows the named control. Contact sheets confirmed Portal → Reporting progression and captions.
+- **Failures found and fixed during review**:
+  - Stale `guide.json` steps 9–10 (`#btn-load-demo-review` removed in current Portal build) → updated to `Review & Confirm` + `#page3-actual-review-document`.
+  - Closing slide had 6 rows overflowing slide bounds → reduced to 5 rows and rebuilt deck.
+  - Email checks table had a missing quote in one style attribute → fixed HTML and regenerated EML.
+  - New check script timeout assumed 16 visible timeline cards; default review limit is 10 → assert `> 1` after clearing search.
+  - Test fixture comment change broke existing `Strong` search checks → kept the `Strong` phrase in Portal feedback fallback.
+- **Remaining risks**: live Dataverse was stubbed, not read from the tenant; Portal has no direct link to Reporting so the guide navigates by URL; video includes an initial boot/loading frame at 0 s.

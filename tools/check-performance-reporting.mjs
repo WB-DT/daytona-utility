@@ -33,6 +33,12 @@ const rosterSelectText = (SOURCE.match(/const ROSTER_SELECT = \[([\s\S]*?)\];/) 
 check('roster select includes employee number, gold star, department name, and primary email', ['cr714_employeenumber', 'cr714_goldstar', 'cr714_departmentname', 'cr714_primaryemail'].every(field => rosterSelectText.includes(field)));
 const reviewSelectText = (SOURCE.match(/const REVIEW_BASE_SELECT[\s\S]*?const ROSTER_SELECT/) || [''])[0];
 check('every review fallback select keeps review date and type', reviewSelectText.includes('cr714_employeeperformancereviewid,cr714_employeename,cr714_employeeid,cr714_reviewdate,cr714_reviewtype') && reviewSelectText.includes('cr714_employeeperformancereviewid,cr714_employeename,cr714_employeeid,cr714_reviewdate\'') && (reviewSelectText.match(/cr714_reviewdate/g) || []).length >= 3 && (reviewSelectText.match(/cr714_reviewtype/g) || []).length >= 2);
+const reviewSelectBlock = (SOURCE.match(/const REVIEW_SELECTS = \[([\s\S]*?)\];/) || ['', ''])[1];
+const reviewSelectEntries = [...reviewSelectBlock.matchAll(/`([^`]+)`|'([^']+)'/g)].map(match => match[1] || match[2]);
+const portalSelectFields = ['cr714_jobtitle', 'cr714_department', 'cr714_managername', 'cr714_seniormanagername', 'cr714_approvalstatus', 'cr714_monthlyopportunities', 'cr714_yearlyopportunities', 'cr714_bestpractices', 'cr714_smartplan', 'cr714_actionplan', 'cr714_employeevoiceeom', 'cr714_extendedemployeevoice'];
+check('rich review selects include Portal context and feedback fields', reviewSelectEntries.length >= 7 && reviewSelectEntries.slice(0, 2).every(entry => portalSelectFields.every(field => entry.includes(field))));
+check('review selects never request generated full review or final summary', reviewSelectEntries.every(entry => !entry.includes('cr714_fullreview') && !entry.includes('cr714_finalsummary')) && !/const REVIEW_SELECTS[\s\S]*?cr714_fullreview/.test(SOURCE.slice(SOURCE.indexOf('const REVIEW_SELECTS'), SOURCE.indexOf('const EXTENDED_RATING_FIELDS'))));
+check('Reporting renders Portal feedback and uses the review-period month helper', SOURCE.includes('Portal feedback') && SOURCE.includes('data-feedback="portal"') && SOURCE.includes('reviewPeriodText') && SOURCE.includes('Portal approval status'));
 check('MSAL loader sets subresource integrity and anonymous CORS', /MSAL_SRI = 'sha384-[A-Za-z0-9+/=]+'/.test(SOURCE) && SOURCE.includes('script.integrity = MSAL_SRI') && SOURCE.includes("script.crossOrigin = 'anonymous'"));
 check('theme switching disables transitions and mobile tabs wrap instead of clipping', SOURCE.includes('html.theme-switching *') && /@media \(max-width: 620px\)[\s\S]*\.tabbar \{[^}]*flex-wrap: wrap/.test(SOURCE));
 
@@ -351,8 +357,15 @@ function makeReview(name, index) {
     cr714_overallrating: index === 0 ? 'exceeds' : 'meets',
     [`cr714_overallrating${FV}`]: index === 0 ? 'Exceeds Expectations' : 'Meets Expectations',
     cr714_attendancerating: index === 0 ? 'exceeds' : 'meets',
-    cr714_reviewercomments: isBlake ? '<img src=x onerror="window.__xss=1">Strong account follow-through this period.' : 'Consistent work and clear notes this period.',
-    cr714_downloadedreviewcopy_name: `Review_${name.replace(/\s+/g, '_')}_${index === 0 ? 'EOM' : 'EOQ'}.docx`
+    cr714_reviewercomments: isBlake ? '' : 'Consistent work and clear notes this period.',
+    cr714_downloadedreviewcopy_name: `Review_${name.replace(/\s+/g, '_')}_${index === 0 ? 'EOM' : 'EOQ'}.docx`,
+    ...(isBlake ? {
+      cr714_jobtitle: 'Inside Sales Representative', cr714_department: 'Account Management 1',
+      cr714_managername: 'Devon Ingram', cr714_seniormanagername: 'Indigo Kelp', cr714_approvalstatus: 'Ready for Employee Approval',
+      cr714_monthlyopportunities: '<img src=x onerror="window.__xss=1">Strong account follow-through: Grow the clinic account into 2027.',
+      cr714_yearlyopportunities: 'Keep account notes current.', cr714_bestpractices: 'Log follow-ups the same day.',
+      cr714_smartplan: 'Review open quotes each Monday.', cr714_employeevoiceeom: 'I will finish renewals before month end.'
+    } : {})
   };
   const kpiNames = ['Outbound Calls', 'Average Talk Time', '% Call Time Notes', 'Call Notes Invoices', 'Availability per Shift', 'Working Days / Hours', 'Auxiliary Accuracy', 'Average Break'];
   kpiNames.forEach((kpiName, k) => {
@@ -429,8 +442,26 @@ check('live activity query uses today bounds and shared entity fields', /cr714_a
 await live.locator('#review-timeline [data-review-open]').first().click();
 await live.waitForFunction(() => document.getElementById('review-dialog')?.open === true);
 const liveDialogHtml = await live.locator('#review-dialog-body').innerHTML();
+const liveDialogText = await live.locator('#review-dialog-body').innerText();
+const lowerLiveDialog = liveDialogText.toLowerCase();
 check('live review dialog shows the categorical rating label and raw ISO review date', liveDialogHtml.includes('Exceeds Expectations') && !liveDialogHtml.includes('No overall rating') && !liveDialogHtml.includes('1999'));
+const monthLabelFor = (iso, shift) => { const [year, month] = String(iso).slice(0, 10).split('-').map(Number); return new Date(year, month - 1 + shift, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); };
+const blakeEomRow = reviewRows.find(row => row.cr714_employeename === 'Blake Hollis' && row.cr714_reviewtype === 'eom');
+const expectedThisMonth = monthLabelFor(blakeEomRow.cr714_reviewperiodstart, 0);
+const expectedLastMonth = monthLabelFor(blakeEomRow.cr714_reviewperiodstart, -1);
+const reviewDateMonth = monthLabelFor(blakeEomRow.cr714_reviewdate, 0);
+check('live period banners use the Portal review-period month', liveDialogText.includes(`This month - ${expectedThisMonth}`) && liveDialogText.includes(`Last month - ${expectedLastMonth}`) && (expectedThisMonth === reviewDateMonth || !liveDialogText.includes(`This month - ${reviewDateMonth}`)), JSON.stringify({ expectedThisMonth, expectedLastMonth, reviewDateMonth }));
+check('live review dialog shows Portal feedback, context and the empty-comments fallback', ['portal feedback', 'opportunities this month', 'grow the clinic account into 2027.', 'smart action plan', 'employee voice / commitment', 'job title', 'inside sales representative', 'department', 'account management 1', 'manager', 'devon ingram', 'senior manager', 'indigo kelp', 'portal approval status', 'ready for employee approval', 'no reviewer comments are stored on this record.'].every(label => lowerLiveDialog.includes(label)) && liveDialogHtml.includes('&lt;img src=x') && !liveDialogHtml.includes('<img src=x'));
 await live.keyboard.press('Escape');
+await live.locator('#review-search').fill('Grow the clinic account');
+await live.waitForFunction(() => document.querySelectorAll('#review-timeline [data-review-id]').length === 1);
+const feedbackSearchText = await live.locator('#review-timeline').innerText();
+check('live review search matches Portal feedback text when reviewer comments are empty', await live.locator('#review-timeline [data-review-id]').count() === 1 && feedbackSearchText.includes('Blake Hollis') && feedbackSearchText.includes('Grow the clinic account into 2027.'), feedbackSearchText.slice(0, 300));
+const [liveCsvDownload] = await Promise.all([live.waitForEvent('download'), live.locator('#export-reviews').click()]);
+const liveCsv = readFileSync(await liveCsvDownload.path(), 'utf8');
+check('CSV Comments falls back to Portal feedback and keeps the header contract', liveCsv.includes('Grow the clinic account into 2027.') && liveCsv.includes('Opportunities This Month:') && liveCsv.split(/\r?\n/)[0].endsWith(',Attendance Rating,KPI Results,Exceeds,Meets,Below'), liveCsv.slice(0, 500));
+await live.locator('#review-search').fill('');
+await live.waitForFunction(() => document.querySelectorAll('#review-timeline [data-review-id]').length > 1);
 await live.locator('#tab-leaderboard').click();
 check('live pause control is enabled', !(await live.locator('#lb-pause').isDisabled()));
 await live.locator('#lb-pause').click();
